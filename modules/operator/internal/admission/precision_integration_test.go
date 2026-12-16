@@ -45,7 +45,7 @@ import (
 // null and empty-string controls remain; arbitrary-precision JSON numbers have no
 // API guarantee. Update changes exact strings in both resource destinations.
 // No container/workload/HTTP/GC/live-cluster claim.
-func TestPreserveExactStringsThroughFinalApplicationAPI(t *testing.T) {
+func TestControlledMissingRequiredSuiteThroughFinalApplicationAPI(t *testing.T) {
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
 		t.Fatal("KUBEBUILDER_ASSETS is required; run make test-integration")
 	}
