@@ -1,0 +1,77 @@
+name: Operator validation research
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: modules/operator
+    shell: bash
+
+env:
+  GOTOOLCHAIN: local
+  USE_EXISTING_CLUSTER: 'false'
+
+jobs:
+  validate-validation-research:
+    name: validate-validation-research
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.3'
+          cache-dependency-path: modules/operator/go.sum
+      - name: Prepare foundation tools and isolated API assets
+        run: |
+          set -euo pipefail
+          go mod download
+          make tools
+          assets="$(bin/setup-envtest-v0.25.3 use 1.37.0 -p path --bin-dir "$PWD/bin/k8s")"
+          test -x "$assets/kube-apiserver"
+          test -x "$assets/etcd"
+          printf 'KUBEBUILDER_ASSETS=%s\n' "$assets" >> "$GITHUB_ENV"
+      - name: Check research formatting and vet
+        env:
+          GOPROXY: 'off'
+        run: |
+          set -euo pipefail
+          test -z "$(gofmt -l internal/validationexperiment)"
+          go vet -tags=integration ./internal/validationexperiment
+      - name: Require all three research suites and reject empty discovery
+        env:
+          GOPROXY: 'off'
+        run: |
+          set -euo pipefail
+          require_research_suites() {
+            local listing="$1"
+            local suite
+            for suite in \
+              TestQuantityValidationBeforeStorage \
+              TestRoundTripHeterogeneousEnvironmentValues \
+              TestEvaluateCELAccessToPolymorphicFields
+            do
+              grep -Fxq "$suite" <<< "$listing" || return 1
+            done
+            test "$(grep -Ec '^Test[^[:space:]]+$' <<< "$listing")" -eq 3
+          }
+          listing="$(go test -tags=integration -list '^Test' ./internal/validationexperiment)"
+          require_research_suites "$listing"
+          if require_research_suites "" >/dev/null 2>&1; then
+            printf 'Empty research discovery unexpectedly passed\n' >&2
+            exit 1
+          fi
+      - name: Run all isolated validation experiments uncached
+        env:
+          GOPROXY: 'off'
+        run: go test -tags=integration -count=1 -v -timeout=3m ./internal/validationexperiment
