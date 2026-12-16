@@ -1,0 +1,15 @@
+[
+  {"name":"SKIPPED","secret":true},
+  {"name":"EMPTY","value":""},
+  {"name":"NULL_VALUE","value":null},
+  {"name":"FLAG","value":false},
+  {"name":"BIG","value":9007199254740993},
+  {"name":"LIST","value":[1,2]},
+  {"name":"OBJECT","value":{"mode":"fast"}},
+  {"name":"DUP","value":"public-1","overwrite":true},
+  {"name":"DUP","value":"secret-1","secret":true,"overwrite":true},
+  {"name":"DUP","value":"public-last","overwrite":true},
+  {"name":"DUP","value":"secret-last","secret":"true","overwrite":false},
+  {"name":"NUM_SECRET","value":"fixture-only","secret":1},
+  {"name":"STRING_ONE","value":"plain","secret":"1"}
+]
