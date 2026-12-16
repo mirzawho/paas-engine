@@ -36,10 +36,16 @@ import (
 	ctrladmission "sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 )
 
-// TestPreserveLosslessNumbersThroughFinalApplicationAPI describes: Preserve lossless numbers through final Application API
+// TestPreserveExactStringsThroughFinalApplicationAPI describes: Preserve exact strings through final Application API
 //
-// Issue #5 AC-3 and original lossless-number contract: send raw JSON requests through the delivered final Application CRD and production TLS validating admission in an isolated real API. Valid raw numeric env values 9007199254740993, 9223372036854775809 and 1.0000000000000000000000000000000001 must retain their exact mathematical values after Create/Get and a valid Update/Get (also exercise nested array/object values). Keep client encoding/decoding raw (json.RawMessage or json.Number), never float64, and compare independently specified expected numeric values without deriving expectations from retrieved data. Strings are a control, not substitutes for numeric inputs. Use Get responses for resourceVersion and verify actual accepted Spec/generation. If the current final API normalizes numbers, real assertions must fail and return precise behavioral RED evidence; do not merely log limitations, skip, substitute strings or weaken expectations. This missing criterion is known blocked; do not modify production, public API or architecture to make it pass. No container/workload/HTTP/GC/cluster claim. Preserve all existing tests.
-func TestPreserveLosslessNumbersThroughFinalApplicationAPI(t *testing.T) {
+// Owner-approved 2026-12-16 contract: exact values use JSON strings. Assert decoded
+// contents through the final CRD, production TLS admission, Create/Get, Update/Get,
+// typed client, Select and generated resources, including nested mixed JSON.
+// Escaping and object key order are not contractual. Ordinary numeric, boolean,
+// null and empty-string controls remain; arbitrary-precision JSON numbers have no
+// API guarantee. Update changes exact strings in both resource destinations.
+// No container/workload/HTTP/GC/live-cluster claim.
+func TestPreserveExactStringsThroughFinalApplicationAPI(t *testing.T) {
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
 		t.Fatal("KUBEBUILDER_ASSETS is required; run make test-integration")
 	}
@@ -127,6 +133,7 @@ func TestPreserveLosslessNumbersThroughFinalApplicationAPI(t *testing.T) {
 	}
 	httpClient.Timeout = 10 * time.Second
 	// Emit only synthetic env values, never API endpoints, credentials or metadata.
+	var assertEnv func([]byte)
 	observe := func(stage string, raw []byte) {
 		t.Helper()
 		var object struct {
@@ -142,6 +149,9 @@ func TestPreserveLosslessNumbersThroughFinalApplicationAPI(t *testing.T) {
 		}
 		for _, entry := range object.Spec.Env {
 			t.Logf("TRACE %s %s=%s", stage, entry.Name, entry.Value)
+		}
+		if assertEnv != nil {
+			assertEnv(raw)
 		}
 	}
 	observeAdmission := func(operation admissionv1.Operation) {
@@ -257,29 +267,80 @@ func TestPreserveLosslessNumbersThroughFinalApplicationAPI(t *testing.T) {
 		observe(phase+"/direct-etcd-stored-JSON", raw)
 		return true
 	}
-	const inputEnv = `[
+	const createEnv = `[
 		{"name":"INT64","value":9007199254740993},
-		{"name":"BEYOND_INT64","value":9223372036854775809},
-		{"name":"DECIMAL","value":1.0000000000000000000000000000000001,"secret":true},
-		{"name":"ARRAY","value":[9007199254740993,{"large":9223372036854775809,"decimal":1.0000000000000000000000000000000001}],"secret":true},
-		{"name":"OBJECT","value":{"numbers":[9007199254740993,9223372036854775809,1.0000000000000000000000000000000001]}},
-		{"name":"STRING_CONTROLS","value":["9007199254740993","9223372036854775809","1.0000000000000000000000000000000001"]}
+		{"name":"INTEGER","value":42,"secret":1e0},
+		{"name":"DECIMAL_NUMBER","value":3.125},
+		{"name":"BOOLEAN_TRUE","value":true,"secret":false},
+		{"name":"BOOLEAN_FALSE","value":false,"secret":"true"},
+		{"name":"NULL","value":null},
+		{"name":"EMPTY","value":"","secret":true},
+		{"name":"LARGE_STRING","value":"9223372036854775809","secret":"1"},
+		{"name":"DECIMAL_STRING","value":"1.0000000000000000000000000000000001","secret":true},
+		{"name":"EXPONENT_STRING","value":"1.2300e+2","secret":1},
+		{"name":"TRAILING_STRING","value":"123.4500","secret":"1.0"},
+		{"name":"ESCAPED_CM","value":"\u03bb \"quoted\" \\ path\nline","secret":"1e0"},
+		{"name":"ESCAPED_SECRET","value":"\u03bb \"quoted\" \\ path\nline","secret":"true"},
+		{"name":"ARRAY","value":["9223372036854775809",{"large":"9223372036854775809","decimal":"1.0000000000000000000000000000000001","forms":["1.2300e+2","123.4500"],"escaped":"\u03bb \"quoted\" \\ path\nline"},42,true,null,""],"secret":true},
+		{"name":"OBJECT","value":{"1.2300e+2":{"strings":["9223372036854775809","1.0000000000000000000000000000000001","1.2300e+2","123.4500"],"escaped":"\u03bb \"quoted\" \\ path\nline"},"controls":[3.125,false,null,""]},"secret":"10e-1"}
 	]`
-	spec := func(image string) json.RawMessage {
+	const updateEnv = `[
+		{"name":"INT64","value":9007199254740993},
+		{"name":"INTEGER","value":42,"secret":1e0},
+		{"name":"DECIMAL_NUMBER","value":3.125},
+		{"name":"BOOLEAN_TRUE","value":true,"secret":false},
+		{"name":"BOOLEAN_FALSE","value":false,"secret":"true"},
+		{"name":"NULL","value":null},
+		{"name":"EMPTY","value":"","secret":true},
+		{"name":"LARGE_STRING","value":"9223372036854775811","secret":"1"},
+		{"name":"DECIMAL_STRING","value":"1.0000000000000000000000000000000002","secret":true},
+		{"name":"EXPONENT_STRING","value":"2.3400e+2","secret":1},
+		{"name":"TRAILING_STRING","value":"123.4600","secret":"1.0"},
+		{"name":"ESCAPED_CM","value":"λ \u0022quoted\u0022 \u005c path\u000aline","secret":"1e0"},
+		{"name":"ESCAPED_SECRET","value":"λ \u0022quoted\u0022 \u005c path\u000aline","secret":"true"},
+		{"name":"ARRAY","value":["9223372036854775811",{"escaped":"λ \u0022quoted\u0022 \u005c path\u000aline","forms":["2.3400e+2","123.4600"],"decimal":"1.0000000000000000000000000000000002","large":"9223372036854775811"},42,true,null,""],"secret":true},
+		{"name":"OBJECT","value":{"controls":[3.125,false,null,""],"1.2300e+2":{"escaped":"λ \u0022quoted\u0022 \u005c path\u000aline","strings":["9223372036854775811","1.0000000000000000000000000000000002","2.3400e+2","123.4600"]}},"secret":"10e-1"}
+	]`
+	spec := func(image, env string) json.RawMessage {
 		return encode(map[string]any{
 			"image":     image,
 			"resources": map[string]string{"cpu": "100m", "memory": "64Mi"},
-			"env":       json.RawMessage(inputEnv),
+			"env":       json.RawMessage(env),
 		})
 	}
 	// Expectations are independently specified, never reconstructed from API output.
-	expected := []struct{ name, value string }{
-		{"INT64", `9007199254740993`},
-		{"BEYOND_INT64", `9223372036854775809`},
-		{"DECIMAL", `1.0000000000000000000000000000000001`},
-		{"ARRAY", `[9007199254740993,{"large":9223372036854775809,"decimal":1.0000000000000000000000000000000001}]`},
-		{"OBJECT", `{"numbers":[9007199254740993,9223372036854775809,1.0000000000000000000000000000000001]}`},
-		{"STRING_CONTROLS", `["9007199254740993","9223372036854775809","1.0000000000000000000000000000000001"]`},
+	type expectation struct {
+		name, created, updated, flag string
+		secret                       bool
+	}
+	expected := []expectation{
+		{"INT64", `9007199254740993`, `9007199254740993`, "", false},
+		{"INTEGER", `42`, `42`, `1`, true},
+		{"DECIMAL_NUMBER", `3.125`, `3.125`, "", false},
+		{"BOOLEAN_TRUE", `true`, `true`, `false`, false},
+		{"BOOLEAN_FALSE", `false`, `false`, `"true"`, true},
+		{"NULL", `null`, `null`, "", false},
+		{"EMPTY", `""`, `""`, `true`, true},
+		{"LARGE_STRING", `"9223372036854775809"`, `"9223372036854775811"`, `"1"`, false},
+		{"DECIMAL_STRING", `"1.0000000000000000000000000000000001"`, `"1.0000000000000000000000000000000002"`, `true`, true},
+		{"EXPONENT_STRING", `"1.2300e+2"`, `"2.3400e+2"`, `1`, true},
+		{"TRAILING_STRING", `"123.4500"`, `"123.4600"`, `"1.0"`, false},
+		{"ESCAPED_CM", `"λ \"quoted\" \\ path\nline"`, `"λ \"quoted\" \\ path\nline"`, `"1e0"`, false},
+		{"ESCAPED_SECRET", `"λ \"quoted\" \\ path\nline"`, `"λ \"quoted\" \\ path\nline"`, `"true"`, true},
+		{"ARRAY",
+			`["9223372036854775809",{"forms":["1.2300e+2","123.4500"],"decimal":"1.0000000000000000000000000000000001","large":"9223372036854775809","escaped":"λ \"quoted\" \\ path\nline"},42,true,null,""]`,
+			`["9223372036854775811",{"forms":["2.3400e+2","123.4600"],"decimal":"1.0000000000000000000000000000000002","large":"9223372036854775811","escaped":"λ \"quoted\" \\ path\nline"},42,true,null,""]`,
+			`true`, true},
+		{"OBJECT",
+			`{"controls":[3.125,false,null,""],"1.2300e+2":{"escaped":"λ \"quoted\" \\ path\nline","strings":["9223372036854775809","1.0000000000000000000000000000000001","1.2300e+2","123.4500"]}}`,
+			`{"controls":[3.125,false,null,""],"1.2300e+2":{"escaped":"λ \"quoted\" \\ path\nline","strings":["9223372036854775811","1.0000000000000000000000000000000002","2.3400e+2","123.4600"]}}`,
+			`"10e-1"`, false},
+	}
+	expectedValue := func(want expectation, updated bool) string {
+		if updated {
+			return want.updated
+		}
+		return want.created
 	}
 	decodeValue := func(t *testing.T, raw []byte) any {
 		t.Helper()
@@ -329,11 +390,57 @@ func TestPreserveLosslessNumbersThroughFinalApplicationAPI(t *testing.T) {
 			}
 		default:
 			if !reflect.DeepEqual(want, got) {
-				t.Errorf("%s: string control changed: got %v, want %v", path, got, want)
+				t.Errorf("%s: decoded value changed: got %#v, want %#v", path, got, want)
 			}
 		}
 	}
-	check := func(t *testing.T, raw []byte, image string, generation int64) string {
+	checkValues := func(t *testing.T, raw []byte, updated, subtests bool) {
+		t.Helper()
+		var object struct {
+			Spec struct {
+				Env []struct {
+					Name   string          `json:"name"`
+					Value  json.RawMessage `json:"value"`
+					Secret json.RawMessage `json:"secret"`
+				} `json:"env"`
+			} `json:"spec"`
+		}
+		if err := json.Unmarshal(raw, &object); err != nil {
+			t.Fatal("exact-string Application value decoding failed")
+		}
+		if len(object.Spec.Env) != len(expected) {
+			t.Errorf("env length %d, want %d", len(object.Spec.Env), len(expected))
+		}
+		for i, want := range expected {
+			checkEntry := func(t *testing.T) {
+				t.Helper()
+				if i >= len(object.Spec.Env) {
+					t.Error("expected env entry is missing")
+					return
+				}
+				got := object.Spec.Env[i]
+				if got.Name != want.name {
+					t.Errorf("env name/order: got %q, want %q", got.Name, want.name)
+				}
+				compare(t, want.name+".value", decodeValue(t, []byte(expectedValue(want, updated))), decodeValue(t, got.Value))
+				if want.flag == "" {
+					if len(got.Secret) != 0 {
+						t.Errorf("%s: absent secret flag became %s", want.name, got.Secret)
+					}
+				} else {
+					compare(t, want.name+".secret", decodeValue(t, []byte(want.flag)), decodeValue(t, got.Secret))
+				}
+			}
+			if subtests {
+				t.Run(want.name, checkEntry)
+			} else {
+				checkEntry(t)
+			}
+		}
+	}
+	updating := false
+	assertEnv = func(raw []byte) { checkValues(t, raw, updating, false) }
+	check := func(t *testing.T, raw []byte, image string, generation int64, updated bool) string {
 		t.Helper()
 		var stored struct {
 			Metadata struct {
@@ -343,10 +450,6 @@ func TestPreserveLosslessNumbersThroughFinalApplicationAPI(t *testing.T) {
 			Spec struct {
 				Image     string            `json:"image"`
 				Resources map[string]string `json:"resources"`
-				Env       []struct {
-					Name  string          `json:"name"`
-					Value json.RawMessage `json:"value"`
-				} `json:"env"`
 			} `json:"spec"`
 		}
 		if err := json.Unmarshal(raw, &stored); err != nil {
@@ -358,29 +461,16 @@ func TestPreserveLosslessNumbersThroughFinalApplicationAPI(t *testing.T) {
 		if stored.Spec.Image != image || stored.Spec.Resources["cpu"] != "100m" || stored.Spec.Resources["memory"] != "64Mi" {
 			t.Error("accepted image/resources Spec was not preserved")
 		}
-		if len(stored.Spec.Env) != len(expected) {
-			t.Errorf("stored env length %d, want %d", len(stored.Spec.Env), len(expected))
-		}
-		for i, want := range expected {
-			t.Run(want.name, func(t *testing.T) {
-				if i >= len(stored.Spec.Env) {
-					t.Error("expected env entry is missing")
-					return
-				}
-				got := stored.Spec.Env[i]
-				if got.Name != want.name {
-					t.Errorf("env name/order: got %q, want %q", got.Name, want.name)
-				}
-				compare(t, "value", decodeValue(t, []byte(want.value)), decodeValue(t, got.Value))
-			})
-		}
+		checkValues(t, raw, updated, true)
 		return stored.Metadata.ResourceVersion
 	}
 	kube, err := client.New(cfg, client.Options{Scheme: scheme})
 	if err != nil {
 		t.Fatal("precision typed API client setup failed")
 	}
-	tracePipeline := func(phase string) {
+	type generatedSnapshot struct{ name, uid, version, value string }
+	beforeGenerated := make(map[string]generatedSnapshot)
+	tracePipeline := func(phase string, updated bool) {
 		t.Helper()
 		var application paasv1alpha1.Application
 		key := client.ObjectKey{Namespace: "default", Name: "precision-roundtrip"}
@@ -400,17 +490,44 @@ func TestPreserveLosslessNumbersThroughFinalApplicationAPI(t *testing.T) {
 		if err != nil {
 			t.Fatal("precision production env.Select failed")
 		}
+		if len(selected) != len(expected) {
+			t.Errorf("env.Select returned %d entries, want %d", len(selected), len(expected))
+		}
+		expectByName := make(map[string]expectation)
+		for _, want := range expected {
+			expectByName[want.name] = want
+		}
+		checkText := func(stage, name, text string) {
+			t.Helper()
+			want := expectByName[name]
+			wantDecoded := decodeValue(t, []byte(expectedValue(want, updated)))
+			if expectedText, ok := wantDecoded.(string); ok {
+				if text != expectedText {
+					t.Errorf("%s %s: decoded text=%q, want %q", stage, name, text, expectedText)
+				}
+			} else {
+				compare(t, stage+"."+name, wantDecoded, decodeValue(t, []byte(text)))
+				var compact bytes.Buffer
+				if err := json.Compact(&compact, []byte(text)); err != nil || compact.String() != text {
+					t.Errorf("%s %s: non-string value is not compact JSON", stage, name)
+				}
+			}
+		}
 		byName := make(map[string]environmentvalues.Result)
-		for i, value := range selected {
-			var compact bytes.Buffer
-			if err := json.Compact(&compact, items[i].Value); err != nil {
-				t.Fatal("precision typed value compaction failed")
+		for _, value := range selected {
+			want, found := expectByName[value.Name]
+			if !found {
+				t.Errorf("env.Select returned unexpected name %q", value.Name)
+				continue
 			}
-			// Downstream integrity is separate from the original exact-number assertions.
-			if value.Value != compact.String() {
-				t.Errorf("trace %s/%s: env.Select changed the already-observed typed value", phase, value.Name)
+			if _, duplicate := byName[value.Name]; duplicate {
+				t.Errorf("env.Select returned duplicate name %q", value.Name)
 			}
-			t.Logf("TRACE %s/env.Select %s=%s secret=%t", phase, value.Name, value.Value, value.Secret)
+			if value.Secret != want.secret || value.Overwrite {
+				t.Errorf("env.Select %s: secret=%t overwrite=%t, want secret=%t overwrite=false", value.Name, value.Secret, value.Overwrite, want.secret)
+			}
+			checkText("env.Select", value.Name, value.Value)
+			t.Logf("TRACE %s/env.Select %s=%q secret=%t", phase, value.Name, value.Value, value.Secret)
 			byName[value.Name] = value
 		}
 		reconciler := &applicationcontroller.Reconciler{Client: kube, APIReader: kube, Scheme: scheme, IngressClassName: "traefik"}
@@ -438,13 +555,19 @@ func TestPreserveLosslessNumbersThroughFinalApplicationAPI(t *testing.T) {
 		if len(references) != len(selected) {
 			t.Error("trace generated Pod template env reference count changed")
 		}
+		seenReferences := make(map[string]bool)
 		for _, reference := range references {
 			want, found := byName[reference.Name]
 			if !found || reference.Value != "" || reference.ValueFrom == nil {
 				t.Error("trace generated Pod template lacks a dedicated key reference")
 				continue
 			}
+			if seenReferences[reference.Name] {
+				t.Errorf("generated Pod template duplicated env reference %q", reference.Name)
+			}
+			seenReferences[reference.Name] = true
 			var got, kind string
+			var generated client.Object
 			switch {
 			case !want.Secret && reference.ValueFrom.ConfigMapKeyRef != nil && reference.ValueFrom.SecretKeyRef == nil:
 				ref := reference.ValueFrom.ConfigMapKeyRef
@@ -453,7 +576,12 @@ func TestPreserveLosslessNumbersThroughFinalApplicationAPI(t *testing.T) {
 					t.Fatal("precision generated ConfigMap Get failed")
 				}
 				checkOwner(&source)
-				got, kind = source.Data[ref.Key], "ConfigMap"
+				generated = &source
+				value, exists := source.Data[ref.Key]
+				if !exists {
+					t.Errorf("generated ConfigMap lacks key %q", ref.Key)
+				}
+				got, kind = value, "ConfigMap"
 				if ref.Key != reference.Name {
 					t.Error("trace ConfigMap key reference changed")
 				}
@@ -464,7 +592,12 @@ func TestPreserveLosslessNumbersThroughFinalApplicationAPI(t *testing.T) {
 					t.Fatal("precision generated synthetic Secret Get failed")
 				}
 				checkOwner(&source)
-				got, kind = string(source.Data[ref.Key]), "Secret"
+				generated = &source
+				value, exists := source.Data[ref.Key]
+				if !exists {
+					t.Errorf("generated Secret lacks key %q", ref.Key)
+				}
+				got, kind = string(value), "Secret"
 				if ref.Key != reference.Name {
 					t.Error("trace Secret key reference changed")
 				}
@@ -475,7 +608,23 @@ func TestPreserveLosslessNumbersThroughFinalApplicationAPI(t *testing.T) {
 			if got != want.Value {
 				t.Errorf("trace %s/%s: generated source differs from env.Select", phase, reference.Name)
 			}
-			t.Logf("TRACE %s/generated-%s %s=%s; Pod-template key reference and controller owner checked", phase, kind, reference.Name, got)
+			// Check the owner contract directly, not just adjacent-stage integrity.
+			checkText("generated-"+kind, reference.Name, got)
+			if !updated {
+				beforeGenerated[reference.Name] = generatedSnapshot{generated.GetName(), string(generated.GetUID()), generated.GetResourceVersion(), got}
+			} else {
+				before, found := beforeGenerated[reference.Name]
+				// Generation-scoped replacement and an in-place version advance
+				// both prove a fresh source; do not mandate either mechanism.
+				if !found || (generated.GetName() == before.name && string(generated.GetUID()) == before.uid && generated.GetResourceVersion() == before.version) {
+					t.Errorf("generated %s %s did not advance for the updated Spec", kind, reference.Name)
+				}
+				entry := expectByName[reference.Name]
+				if entry.created != entry.updated && got == before.value {
+					t.Errorf("generated %s %s retained the old exact-string value", kind, reference.Name)
+				}
+			}
+			t.Logf("TRACE %s/generated-%s %s=%q; Pod-template key reference, controller owner and resource update checked", phase, kind, reference.Name, got)
 		}
 	}
 	const collection = "/apis/paas.mhmirzaei.ir/v1alpha1/namespaces/default/applications"
@@ -483,7 +632,7 @@ func TestPreserveLosslessNumbersThroughFinalApplicationAPI(t *testing.T) {
 	application := encode(map[string]any{
 		"apiVersion": "paas.mhmirzaei.ir/v1alpha1", "kind": "Application",
 		"metadata": map[string]string{"name": name, "namespace": "default"},
-		"spec":     spec("nginx:latest"),
+		"spec":     spec("nginx:latest", createEnv),
 	})
 	createdResponse := request(http.MethodPost, collection, application, http.StatusCreated)
 	observeAdmission(admissionv1.Create)
@@ -493,17 +642,18 @@ func TestPreserveLosslessNumbersThroughFinalApplicationAPI(t *testing.T) {
 	observe("Create/raw-Get", created)
 	var createVersion string
 	t.Run("CreateGet", func(t *testing.T) {
-		createVersion = check(t, created, "nginx:latest", 1)
+		createVersion = check(t, created, "nginx:latest", 1, false)
 	})
-	tracePipeline("Create")
-	// Resubmit the original raw numbers, not the possibly normalized stored Spec.
+	tracePipeline("Create", false)
+	// Supply independently defined new string contents, not retrieved expectations.
 	// Reconcile writes Status, so refresh resourceVersion from a real Get.
 	beforeUpdate := request(http.MethodGet, collection+"/"+name, nil, http.StatusOK)
 	var update map[string]json.RawMessage
 	if err := json.Unmarshal(beforeUpdate, &update); err != nil {
 		t.Fatal("precision Update JSON construction failed")
 	}
-	update["spec"] = spec("nginx:stable")
+	update["spec"] = spec("nginx:stable", updateEnv)
+	updating = true
 	updatedResponse := request(http.MethodPut, collection+"/"+name, encode(update), http.StatusOK)
 	observeAdmission(admissionv1.Update)
 	observe("PUT/raw-response", updatedResponse)
@@ -511,12 +661,12 @@ func TestPreserveLosslessNumbersThroughFinalApplicationAPI(t *testing.T) {
 	updated := request(http.MethodGet, collection+"/"+name, nil, http.StatusOK)
 	observe("Update/raw-Get", updated)
 	t.Run("UpdateGet", func(t *testing.T) {
-		updateVersion := check(t, updated, "nginx:stable", 2)
+		updateVersion := check(t, updated, "nginx:stable", 2, true)
 		if updateVersion == createVersion {
 			t.Error("valid Spec update did not change resourceVersion")
 		}
 	})
-	tracePipeline("Update")
+	tracePipeline("Update", true)
 	if createStorageObserved && updateStorageObserved {
 		t.Log("TRACE storage bound: exact synthetic Application key read directly through the existing Etcd HTTP gateway after Create and Update; no other storage keys read")
 	} else {

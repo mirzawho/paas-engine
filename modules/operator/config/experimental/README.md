@@ -2,6 +2,8 @@
 
 **Research only; not the final Application CRD or an installation guide.** This report addresses [issue #4](https://github.com/mirzawho/paas-engine/issues/4). The experimental schema deliberately accepts some contract-invalid inputs. Never apply it to a product or existing cluster. The tests create isolated API servers/Etcd; they do not execute Pods, a controller, an admission webhook, or application HTTP. This README does not replace the root `docs/operator.md` product guide.
 
+**Owner decision addendum (2026-12-16):** the [current numeric contract](../../../../docs/operator.md#numeric-contract-decision) requires JSON strings for exact values, including nested string contents, using the standard Kubernetes/existing CRD architecture. Ordinary JSON numbers remain accepted with unchanged conversion and native limitations; no arbitrary-precision number guarantee or lexical JSON formatting guarantee is made. This supersedes the old numeric requirement, not its failed evidence. The three research suites, 48 input cases, 18 ordered values and three schema variants are unchanged. Webhook, `baseEnv` and configuration approval remain separate; no new CI or phase success is claimed.
+
 ## Evidence, source, and version boundary
 
 - [Raw API experiments](../../internal/validationexperiment/api_test.go): copied unchanged from `f63f85a561fb9307d4eecd5f9125305aae6090995da9863924f2b48d1d78c8c2`; SHA256 `7911ed094d63db51c3855b30e85c726b8ef6ce46cd6b1ff0b5d8557a7e3599d7`.
@@ -73,7 +75,7 @@ The valid reversed-order Update reuses the actual Get resourceVersion, changes C
 
 These are findings about these specific representations on API 1.37.0, not proof that every Structural Schema/CEL encoding is impossible. Admission validation cannot be replaced with a reconcile-time check: an invalid accepted Spec has already crossed the requested pre-storage boundary.
 
-## Numeric finding: unresolved contract, not an approved reduced contract
+## Numeric finding: historical failure and subsequent owner decision
 
 | Scalar input | Isolated API 1.37.0 Get, reproduced in the fresh run | Historically reported k3s v1.37.1+k3s1 Get, after Create and valid Update |
 |---|---|---|
@@ -83,11 +85,11 @@ These are findings about these specific representations on API 1.37.0, not proof
 
 The historical k3s probe used an isolated research kind, not the experimental or final Application API. It corroborates this narrow numeric observation at the destination version; it does not extend the full 48-case matrix to that server.
 
-Separately, the enabled strict final-Application regression in [PR #21 CI](https://github.com/mirzawho/paas-engine/actions/runs/49774565171) has **eight failing numeric leaf subtests and 12 exact-number assertion mismatches**, across Create/Get and Update/Get including nested values. Those failures are not fixed, excluded, or converted into expected passes by this research delivery. The ordinary research tests report failed hypotheses; they are not replacements for that strict regression.
+Separately, the historical strict final-Application regression in [PR #21 CI](https://github.com/mirzawho/paas-engine/actions/runs/49774565171) had **eight failing numeric leaf subtests and 12 exact-number assertion mismatches**, across Create/Get and Update/Get including nested values. Those failures were not fixed, excluded, or converted into expected passes by the research delivery. The ordinary research tests report failed hypotheses; they were not replacements for that strict regression. The later owner-authorized contract change does not alter that run's result.
 
 That separate diagnostic observed exact outbound numeric JSON but changed numbers already in validating-admission `request.Object.Raw` **before the production Handler**. A direct exact-key Etcd gateway read confirmed the rounded stored JSON; typed Get, conversion/selection, and ConfigMap/Secret copies introduced no additional observed numeric change. Thus a proposed validating webhook at that observed boundary cannot recover digits it never receives. This is a measured boundary in a specific path/version, not a universal impossibility claim or a newly proven fix.
 
-Same-wire architecture alternatives remain research questions: determine whether an earlier raw-body-aware server/decoder extension, a different storage/serialization path, or a compatible API-serving architecture can preserve the original numeric values without changing the accepted wire contract. Those alternatives have not been implemented or proven here and require explicit architectural authorization. Quoting numbers, wrapping/re-encoding numeric values, or reducing precision changes the contract and is not an authorized repair. String input preserves text but does not satisfy the original numeric-input criterion.
+Before the decision, same-wire architecture alternatives were unresolved research questions: an earlier raw-body-aware server/decoder extension, a different storage/serialization path, or a compatible API-serving architecture had not been implemented or proven. Quoting numbers would have changed the old contract, not repaired it. **Owner decision (2026-12-16):** use [exact JSON strings](../../../../docs/operator.md#numeric-contract-decision), preserving decoded contents at top level and inside arrays/objects. Retain the standard Kubernetes/existing CRD architecture; do not pursue an API-server codec fork, custom API server or custom storage path for this requirement. Numeric-looking strings are not reinterpreted; arrays/objects retain compact semantic JSON conversion rather than source-byte formatting. The old eight-subtest/twelve-mismatch failure remains real, not a codec fix or a newly passing run.
 
 ## Proposed enforcement and owner decisions
 
@@ -95,7 +97,7 @@ Retain the demonstrated Structural Schema/native Quantity CEL checks where suffi
 
 Such a choice adds an admission endpoint/Service, a validating configuration, internal TLS certificates and CA trust, scoped bootstrap permissions, secure key storage, certificate lifecycle/rotation work, and availability obligations. `failurePolicy: Fail` prevents admission when the endpoint is unavailable or untrusted; it also makes that outage an Application write outage. Reconcile-only validation is not an alternative to rejecting invalid input before storage. This report does not add a webhook, TLS/bootstrap resources, or cluster installation steps.
 
-Owner decisions are still needed for the validation architecture and any same-wire precision-preserving approach. The original lossless-number criterion remains unmet, so dependent issue #5 finalization remains blocked; reporting the failed hypothesis under issue #4 is independently deliverable after the runnable issue #3 foundation. No contract waiver, final CRD approval, or whole-phase acceptance follows from this report.
+The [2026-12-16 owner decision](../../../../docs/operator.md#numeric-contract-decision) settles numeric representation; a same-wire arbitrary-precision-number solution is no longer required. It authorizes contract/test/docs changes, not new validation architecture. Webhook approval and other material decisions remain outstanding independently of numeric representation. Historically, the unmet lossless-number criterion blocked dependent issue #5 finalization while issue #4's failed-hypothesis report was independently deliverable after issue #3. Issue #4 remains a closed historical delivery; neither the new decision nor research success establishes final CRD acceptance, current CI success or whole-phase completion.
 
 ## Reproduction scope
 

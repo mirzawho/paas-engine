@@ -1,15 +1,19 @@
 package env
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 )
 
 // TestConvertValuesWithoutPrecisionLoss describes: Convert values without precision loss
 //
-// Issue #7 AC-1/2: strings unchanged, bool/number text, compact JSON arrays/objects, null text, missing value skipped, empty string retained, arbitrary precision numbers preserved. Use raw JSON input independently of Kubernetes API.
+// Issue #7 AC-1/2: exercise local raw-JSON conversion independently of the
+// Kubernetes API. Select retains raw numeric text; this helper-level regression
+// does not promise arbitrary-precision JSON numbers through the Application API.
 func TestConvertValuesWithoutPrecisionLoss(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -83,6 +87,13 @@ func TestSelectExactSecretRepresentations(t *testing.T) {
 		{"just below one", "0.9999999999999999999999999999999999", false},
 		{"exact true string", `"true"`, true},
 		{"one string", `"1"`, false},
+		{"decimal one string", `"1.0"`, false},
+		{"exponent one string", `"1e0"`, false},
+		{"scaled one string", `"10e-1"`, false},
+		{"beyond int64 string", `"9223372036854775809"`, false},
+		{"precise decimal string", `"1.0000000000000000000000000000000001"`, false},
+		{"exponent-like string", `"1.2300e+2"`, false},
+		{"trailing zero string", `"123.4500"`, false},
 		{"uppercase string", `"TRUE"`, false},
 		{"title case string", `"True"`, false},
 		{"leading space string", `" true"`, false},
@@ -204,5 +215,87 @@ func TestSelectLastWinningGroupItemDeterministically(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestPreserveNumericLookingStringContents describes: Preserve numeric looking string contents
+//
+// Owner-approved 2026-12-16 numeric contract: preserve decoded string contents without numeric reinterpretation, including beyond-int64 integer text, high-precision decimal text, exponent-like text, trailing zeros, escaped content and supported nested array/object strings. Top-level strings become their decoded content; containers follow existing compact JSON serialization, compared semantically without imposing source escaping or object key order. Numeric-looking secret strings remain ConfigMap except exact string true. Retain ordinary numeric conversion and all existing secret-selection/precedence regressions.
+func TestPreserveNumericLookingStringContents(t *testing.T) {
+	cases := []struct {
+		name, input, want string
+		container         bool
+	}{
+		{"large integer", `"9223372036854775809"`, "9223372036854775809", false},
+		{"precise decimal", `"1.0000000000000000000000000000000001"`, "1.0000000000000000000000000000000001", false},
+		{"exponent-like", `"1.2300e+2"`, "1.2300e+2", false},
+		{"trailing zeros", `"123.4500"`, "123.4500", false},
+		{"escaped content", `"\u03bb \"quoted\" \\ path\nline"`, "λ \"quoted\" \\ path\nline", false},
+		{"equivalent escaping", `"λ \u0022quoted\u0022 \u005c path\u000aline"`, "λ \"quoted\" \\ path\nline", false},
+		{"not boolean", `"true"`, "true", false},
+		{"not null", `"null"`, "null", false},
+		{"empty string", `""`, "", false},
+		{"nested array", `[
+			"9223372036854775809", "1.0000000000000000000000000000000001",
+			{"exponent":"1.2300e+2","trailing":"123.4500","escaped":"\u03bb \"quoted\" \\ path\nline"},
+			42, true, null, ""
+		]`, `["9223372036854775809","1.0000000000000000000000000000000001",
+			{"escaped":"λ \u0022quoted\u0022 \u005c path\u000aline","trailing":"123.4500","exponent":"1.2300e+2"},
+			42,true,null,""]`, true},
+		{"nested object", `{
+			"1.2300e+2":{"items":["9223372036854775809","1.0000000000000000000000000000000001","1.2300e+2","123.4500"]},
+			"escaped":"\u03bb \"quoted\" \\ path\nline", "control":[false, null, ""]
+		}`, `{"control":[false,null,""],"escaped":"λ \u0022quoted\u0022 \u005c path\u000aline",
+			"1.2300e+2":{"items":["9223372036854775809","1.0000000000000000000000000000000001","1.2300e+2","123.4500"]}}`, true},
+	}
+	decode := func(t *testing.T, raw string) any {
+		t.Helper()
+		decoder := json.NewDecoder(strings.NewReader(raw))
+		decoder.UseNumber()
+		var value any
+		if err := decoder.Decode(&value); err != nil {
+			t.Fatal(err)
+		}
+		return value
+	}
+	for _, tc := range cases {
+		for _, secret := range []bool{false, true} {
+			destination := "ConfigMap"
+			if secret {
+				destination = "Secret"
+			}
+			t.Run(tc.name+"/"+destination, func(t *testing.T) {
+				rawFlag := json.RawMessage("false")
+				if secret {
+					rawFlag = json.RawMessage("true")
+				}
+				got, err := Select([]Item{{Name: "VALUE", Value: json.RawMessage(tc.input), Secret: rawFlag, Overwrite: true}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(got) != 1 {
+					t.Fatalf("Select() produced %d entries; want one", len(got))
+				}
+				if got[0].Name != "VALUE" || got[0].Secret != secret || !got[0].Overwrite {
+					t.Fatalf("selection metadata = %#v", got[0])
+				}
+				if !tc.container {
+					if got[0].Value != tc.want {
+						t.Errorf("decoded string = %q; want %q", got[0].Value, tc.want)
+					}
+					return
+				}
+				var compact bytes.Buffer
+				if err := json.Compact(&compact, []byte(got[0].Value)); err != nil {
+					t.Fatal(err)
+				}
+				if compact.String() != got[0].Value {
+					t.Error("container value is not compact JSON")
+				}
+				if !reflect.DeepEqual(decode(t, got[0].Value), decode(t, tc.want)) {
+					t.Errorf("container semantics = %s; want %s", got[0].Value, tc.want)
+				}
+			})
+		}
 	}
 }

@@ -1,6 +1,6 @@
 # Application Operator
 
-This guide describes the implemented Phase 1 Operator and its retained local installation. The implementation branch is `codex/phase-1`, initially based on `053cc06137ea68095ac7c8d03e3d040a40166dc032da02e97d74368ac6b10680`. Current independent live results, historical installation reports, the older successful PR CI run and the failed continuation CI are distinguished below. Two blocked HTTP samples, the unmet lossless-number criterion, and remaining evidence gaps prevent phase completion. The final review scope and remaining limitations are recorded with the exact prepared files.
+This guide describes the implemented Phase 1 Operator and its retained local installation. The implementation branch is `codex/phase-1`, initially based on `053cc06137ea68095ac7c8d03e3d040a40166dc032da02e97d74368ac6b10680`. Current independent live results, historical installation reports, the older successful PR CI run and the failed continuation CI are distinguished below. The [owner's 2026-12-16 numeric contract decision](#numeric-contract-decision) supersedes the arbitrary-precision JSON-number requirement; it does not repair the historical failure or establish current CI success. Two blocked HTTP samples, remaining material decisions and evidence gaps still prevent phase completion. The final review scope and remaining limitations are recorded with the exact prepared files.
 
 The source implements the Application CRD, fail-closed admission, a scoped Manager, Deployment/environment/network reconciliation, latest-Spec Status, and admission bootstrap. Native tests and real isolated API tests cover these paths, including resource events and Manager restart. Historical reports record installation of the coordinated Linux/arm64 package on the evaluated local k3s target under its own ServiceAccount, plus passing nginx HTTP, live networking transitions, process environment/overwrite, and bounded failure/recovery checks. Distinct current independent live assessments are recorded below; they recheck bounded behavior using the retained installation, not a newly built package or fresh installation. Cathub/towaleti HTTP remain unverified. A build, envtest, or successful CI result does not establish actual process environment delivery, installation, or HTTP access.
 
@@ -18,6 +18,32 @@ Application → pre-storage API validation → accepted Spec → Reconcile
 ```
 
 Invalid requests are rejected without persisting a new Spec or changing the prior execution. Deployment delegates execution and recovery to Kubernetes. Creating or updating several resources is not an atomic transaction. The Manager executes this flow within the configured namespace scope.
+
+<a id="numeric-contract-decision"></a>
+
+## Numeric contract decision (2026-12-16)
+
+**Authority: explicit owner product decision on 2026-12-16.** This is a new contract, not a codec fix or a retroactive reinterpretation of failed tests.
+
+- **Previous contract:** preserve arbitrary-precision JSON numbers without information loss through the Kubernetes Application API, including nested numbers. The strict regression genuinely failed: eight numeric leaf subtests and twelve exact-number assertion mismatches. That historical result remains a failure.
+- **Approved contract:** supply exact values as **JSON strings**. Preserve their decoded string contents through the Application API and environment delivery, both as top-level `env[].value` strings and as strings nested inside supported arrays/objects. Numeric-looking strings remain strings; do not parse, round, trim, or coerce them into numbers.
+- Top-level strings become their decoded text. Arrays/objects still become compact JSON semantic strings: nested string contents and JSON kinds are preserved, but escaping, numeric token spelling, object-key order, source/structural JSON whitespace outside decoded string contents, and other lexical formatting are not promised. Embedded, leading and trailing whitespace within decoded string contents remains exact. Exact source JSON bytes are not the contract.
+- Ordinary JSON numbers remain accepted with the existing conversion rules and Kubernetes-native number limitations. No new numeric ranges, rejections, or coercions are introduced. Arbitrary-precision JSON-number preservation through Kubernetes is **no longer required or guaranteed**; quoting an exact value is the approved input contract, not an implementation repair.
+- **Architecture guardrails:** retain the standard Kubernetes API and existing CRD architecture. No API-server codec fork, custom API server, or custom storage/serialization path is authorized or required for this decision.
+- Secret selection, validation, ownership, duplicate precedence, overwrite, rollout and recovery rules are unchanged. Boolean true, numeric one and exact string `"true"` still select Secret; string `"1"` does not. This decision does **not** approve the webhook, `baseEnv`, or installation/configuration choices.
+
+Numeric Secret flags are evaluated after Kubernetes decoding: an original near-one numeric JSON token may normalize to numeric one before the unchanged selector sees it. The decision does not guarantee classification from the original numeric token. Numeric-looking strings such as `"1"`, `"1.0"`, `"1e0"` and near-one text remain strings and select ConfigMap; only exact string `"true"` selects Secret.
+
+Synthetic examples (input JSON → resulting environment text):
+
+| `env[].value` input | Required meaning |
+|---|---|
+| `"9223372036854775809"` | Exact text `9223372036854775809` |
+| `"1.0000000000000000000000000000000001"` | Exact text `1.0000000000000000000000000000000001` |
+| `"0001"` or `"1e+30"` | Exact text `0001` or `1e+30`, without numeric reinterpretation |
+| `["9223372036854775809",{"n":"1.0000000000000000000000000000000001"}]` | Compact JSON with those exact decoded string contents and string kinds; equivalent escaping/key order is allowed |
+
+The updated contract and regression expectations require independent review and actual current-version checks. No new CI, package, installation or whole-phase success is claimed by this decision. Historical reports below retain their original time/version boundaries; their old numeric failures are not evidence that the new string contract has passed. Webhook/`baseEnv`/configuration decisions and the remaining HTTP/evidence blockers are separate.
 
 ## Source development
 
@@ -76,7 +102,7 @@ Live tests clean up only resources newly created by that invocation. Matching pr
 
 ## Application input contract
 
-The following describes the current CRD/webhook implementation and its limitations, not approval of contract changes; the original lossless-number criterion remains unmet. The experimental research schema in the research record below is separate from the product CRD.
+The following describes the current CRD/webhook implementation, with the [approved exact-string contract](#numeric-contract-decision). The decision does not approve the webhook or `baseEnv` design. The experimental research schema in the research record below is separate from the product CRD.
 
 | Field | Required meaning |
 |---|---|
@@ -85,7 +111,7 @@ The following describes the current CRD/webhook implementation and its limitatio
 | `port` | Optional integer; if supplied, `1..65535`. No default or inferred image port. |
 | `domain` | Absent, null, or empty means no domain. A nonempty hostname must contain no protocol/path and requires a valid port. |
 | `env` | Optional ordered list; supplied null is not a list. Duplicate names are permitted. An item without a `value` key is skipped for conversion/name selection; supplied `secret`/`overwrite` fields still require their declared types. A supplied value requires a nonempty name valid both as an environment name and Kubernetes resource key. |
-| `env[].value` | Any JSON type. Strings remain unchanged; booleans/numbers become text; arrays/objects become compact JSON; explicit null becomes the exact text `null`. Numbers use Kubernetes-native precision; submit strings when exact arbitrary-precision text is required. Missing value and empty string are distinct from null. |
+| `env[].value` | Any JSON type. Preserve decoded string contents, including numeric-looking strings and strings nested in arrays/objects. Top-level strings become text; booleans/numbers become text; arrays/objects become compact semantic JSON; explicit null becomes the exact text `null`. Numbers use existing Kubernetes-native precision without an arbitrary-precision guarantee. Missing value and empty string are distinct from null. Lexical JSON formatting is not promised. |
 | `env[].secret` | Optional boolean, number, string, or null. Only boolean true, numeric one, and exact string `"true"` select Secret. Other permitted values select ConfigMap; string `"1"` is not numeric one. No default. |
 | `env[].overwrite` | Optional boolean, default false. Preserve the winning item's setting. It does not authorize mutation of a shared base. |
 | `baseEnv` | Optional single source object with required `kind` (`ConfigMap` or `Secret`) and DNS-subdomain `name`. It refers only to the Application's namespace. The source is consumed through `envFrom` without changing its data, metadata, or ownership. |
@@ -185,7 +211,7 @@ The pure helper's expected selection is:
 | `OBJECT` | `{"mode":"fast"}` | ConfigMap | false |
 | `DUP` | `fixture-only` | Secret | false |
 
-This table does not prove that these values reached a running process. No application source, Command, or Entrypoint changes are required to implement the env contract.
+This table describes direct pure-helper input, not an exact-number API oracle or proof that these values reached a running process. Retain the ordinary numeric `BIG` fixture; use the [exact-string examples](#numeric-contract-decision) when precision must survive Kubernetes. No application source, Command, or Entrypoint changes are required to implement the env contract.
 
 ## Explicit base environment attachment
 
@@ -243,7 +269,7 @@ The commands below are the implemented production path. The coordinated package 
 
 ### Fresh installation path
 
-The following source-build/bootstrap/runtime procedure is separate from the bounded existing-installation repeat below. It was not freshly executed in the current assessment; the strict numeric RED prevents claiming a new successful complete package gate.
+The following source-build/bootstrap/runtime procedure is separate from the bounded existing-installation repeat below. It was not freshly executed in the current assessment. The historical strict numeric RED remains real; the [new contract decision](#numeric-contract-decision) requires current-version validation rather than a claim that a new complete package gate has succeeded.
 
 Prebuilt consumers need ready k3s, kubectl, a compatible Linux node architecture, permission to install CRDs/RBAC, and an approved target scope. Go, Git, Docker with Buildx, and the pinned generators are source-build requirements. HTTP also requires an existing Ingress Controller and reachable entrypoint.
 
@@ -464,11 +490,13 @@ Application deletion must let garbage collection remove only owned dependents, p
 
 Keep confidential environment values, kubeconfig, private addresses, and raw private logs out of examples and reports. Gather only the necessary authorized evidence and sanitize it without changing the result.
 
-Application probes/volumes, private-image support, application HTTPS, user-configurable replicas, manual stop/restart, retry ceilings, and application health guarantees are outside Phase 1. Internal admission TLS is required by the implemented webhook design. Remaining CI paths and the explicitly remaining integrated acceptance checks are incomplete. String input preserves exact text but does not satisfy the original lossless-number criterion. This guide and successful local or PR CI checks do not establish Phase 1 completion.
+Application probes/volumes, private-image support, application HTTPS, user-configurable replicas, manual stop/restart, retry ceilings, and application health guarantees are outside Phase 1. Internal admission TLS is required by the implemented webhook design. Remaining CI paths and the explicitly remaining integrated acceptance checks are incomplete. Exact values now use the [owner-approved string contract](#numeric-contract-decision); that decision neither fixes the old numeric failure nor approves the webhook/`baseEnv`/configuration choices. This guide and successful local or PR CI checks do not establish Phase 1 completion.
 
 ## Current version and execution evidence
 
 ### Continuation based on f63f85a (2026-12-16)
+
+**Contract addendum (2026-12-16):** this subsection records the pre-decision continuation and its real numeric failure. The [later owner decision](#numeric-contract-decision) replaces that numeric requirement with exact strings, not a codec repair. Its updated suite is `TestPreserveExactStringsThroughFinalApplicationAPI`; the workflow retains 25 named required suites. No successful execution of the updated suite or current CI is asserted here.
 
 This continuation is based on `f63f85a561fb9307d4eecd5f9125305aae6090995da9863924f2b48d1d78c8c2` plus three new integration test files, the append-only required-test list extension in [the workflow](../.github/workflows/operator.yml), and this guide's corrections. After publication, the actual head of [PR #21](https://github.com/mirzawho/paas-engine/pull/21) identifies the published continuation revision. Production source, existing tests, and dependencies are unchanged. The earlier stale-CI documentation correction was independently accepted; that does not establish acceptance of this new delta or approval of a numeric-contract change. The successful CI run recorded below covers only the older synthetic PR merge revision, not this continuation.
 
@@ -480,7 +508,7 @@ This continuation is based on `f63f85a561fb9307d4eecd5f9125305aae6090995da986392
 
 The final-API diagnostic trace observes exact outbound numeric literals but rounding already present in CREATE/UPDATE admission `request.Object.Raw`, before the production Handler. Direct read-only Etcd gateway reads of only the synthetic Application's exact storage key confirm rounded stored JSON. Raw Get, actual typed-client Get, production env conversion/selection, and generated ConfigMap/Secret values show no additional numeric loss; dedicated Pod-template references and controller ownership were checked, not workload execution. This bounds the first observed change before the Handler, not the exact internal normalization operation or a universal Kubernetes limitation. See the [issue #5 decision brief](https://github.com/mirzawho/paas-engine/issues/5#issuecomment-7767007906).
 
-The original lossless-number criterion remains unmet. The strict test is retained without weakening, substitution, or skips, and all three new suites are included among the 25 named suites required by the existing generic discovery guard. The current full integration gate fails on the precision assertions; consequently the coordinated package gate cannot pass until a contract-compliant fix or an explicit owner contract decision is independently validated. No numeric API change, new Operator image/package build, fresh installation, or phase completion is claimed. The current live evidence and failed continuation CI below are separate results, not satisfaction of the numeric criterion.
+At that continuation revision, the original lossless-number criterion was unmet. The strict test was retained without weakening, substitution, or skips, and all three new suites were included among the 25 named suites required by the existing generic discovery guard. The full integration gate failed on the precision assertions; consequently the coordinated package gate could not pass without a contract-compliant fix or an independently validated explicit owner contract decision. The owner has now made the decision documented above; current-version validation remains required. No numeric API change, new Operator image/package build, fresh installation, or phase completion is claimed. The live evidence and failed continuation CI below are separate results, not satisfaction of the old numeric criterion.
 
 ### Current independently verified live evidence (2026-12-16)
 
@@ -512,7 +540,7 @@ FINAL-LIVE-EVAL independently passed all six targeted follow-up scenarios at `20
 
 The six scenarios group archive/import and basic usage together. Final cleanup verified UID-guarded garbage collection of five newly created fixtures. The retained primary three Applications/Deployments/Pods kept their original UIDs, Specs and Application generation `1`; secondary/example fixture scopes were empty. Roles, RoleBindings and ServiceAccount UIDs were unchanged, and the Operator retained its original Spec/image with one available replica. A new Operator Pod UID was expected from the single serialized restart. An earlier helper convergence race exited `1`; it was a harness failure, not product RED, and the corrected full-convergence wait and independent rerun passed. The old-process sample counts are observations, not a required minimum dwell interval; the corrected wait must not declare success before full convergence.
 
-The final assessment technically accepted the behavior for #6, #9 and #14 and the bounded execution for #17. Independent documentation review technically accepted #17 AC-1–AC-5; actual documentation delivery/merge remains pending, and no whole-phase acceptance follows. The current non-base #9 checks do not approve the separate `baseEnv` attachment design. Numeric precision, webhook and `baseEnv` material decisions remain unapproved. No fresh complete package gate or fresh CRD/RBAC/admission/bootstrap installation is claimed, and the older raw live reports remain unrecovered.
+The final assessment technically accepted the behavior for #6, #9 and #14 and the bounded execution for #17. Independent documentation review technically accepted #17 AC-1–AC-5; actual documentation delivery/merge remains pending, and no whole-phase acceptance follows. The current non-base #9 checks do not approve the separate `baseEnv` attachment design. **Decision addendum (2026-12-16):** the [numeric contract decision](#numeric-contract-decision) is now explicitly owner-approved; webhook, `baseEnv` and configuration choices remain separate and unapproved by it. Earlier live evidence does not establish the updated string-contract checks. No fresh complete package gate or fresh CRD/RBAC/admission/bootstrap installation is claimed, and the older raw live reports remain unrecovered.
 
 ### Current target numeric comparison
 
@@ -524,15 +552,31 @@ Independent NUMERIC-TARGET-CONFIRM at `2026-12-16T11:10:38Z`–`2026-12-16T11:10
 | `9223372036854775809` | `9223372036854776000` |
 | `1.0000000000000000000000000000000001` | `1` |
 
-Nested numeric values showed the same loss; string controls remained exact. The first observed changed boundary in **this live probe** is the raw server write response: it did not instrument admission or storage. The separate isolated `1.37.0` trace above observed loss before the production Handler and rounded Etcd bytes. Neither result proves universal impossibility or approves a replacement numeric contract. The live probe preserved the source and retained resource identities/Specs and completed UID-guarded fixture garbage collection. Sanitized result SHA256: `d57abce03e8c6d6510bb61549e70303ceca35d11b313bd721b2d74bdcfe6b6bb`; [current target confirmation](https://github.com/mirzawho/paas-engine/issues/5#issuecomment-7768619153). The [issue #5 decision brief](https://github.com/mirzawho/paas-engine/issues/5#issuecomment-7767007906) remains the unresolved architectural decision; no new API or test expectation is introduced here.
+Nested numeric values showed the same loss; string controls remained exact. The first observed changed boundary in **this live probe** is the raw server write response: it did not instrument admission or storage. The separate isolated `1.37.0` trace above observed loss before the production Handler and rounded Etcd bytes. Neither result proves universal impossibility or itself approves a replacement numeric contract. The live probe preserved the source and retained resource identities/Specs and completed UID-guarded fixture garbage collection. Sanitized result SHA256: `d57abce03e8c6d6510bb61549e70303ceca35d11b313bd721b2d74bdcfe6b6bb`; [current target confirmation](https://github.com/mirzawho/paas-engine/issues/5#issuecomment-7768619153). **Decision addendum (2026-12-16):** the [issue #5 decision brief](https://github.com/mirzawho/paas-engine/issues/5#issuecomment-7767007906) is historical decision input, now resolved for numeric representation by the [owner's string contract and standard-CRD guardrails](#numeric-contract-decision). These probe results remain unchanged; they are not new string-contract acceptance evidence.
+
+### Independent string-contract verification (2026-12-16)
+
+STRING-CONTRACT-LIVE-1 independently accepted the exercised string/selector/process scope at `2026-12-16T12:41:09Z`–`2026-12-16T12:41:34Z` on the selected local `v1.37.1+k3s1` arm64 target. It used the unchanged retained Operator image config `sha256:b229027b2bcb8a9882c3005e1621f0b8b0188b1ac8bf02c8a71e7151dbc8b231` and synthetic runtime fixture config `sha256:e999e9eb233bbac3fa53dedab5dc15271452d4515898dafe423e48bcde50fe4f`, not a new package or installation.
+
+| Exercised scope | Independent observation and boundary |
+|---|---|
+| One fresh Application, raw Create and valid PUT | Generation `1`→`2`, ten synthetic keys in each execution, and a fresh current owned Pod after Update. Decoded top-level strings and nested semantic string contents reached generated sources and actual process bytes exactly; nested JSON was compact. |
+| Exact values and selectors | Large text `9223372036854775809`→`9223372036854775811`, precise decimal text, exponent-like text, trailing zeros, Unicode/quotes/backslash/newline and nested forms passed. Ordinary `3.125`, false and null controls passed. Boolean true, numeric one and exact string `"true"` selected Secret; all seven tested numeric-looking string flags selected ConfigMap. This does not promise classification of an original near-one numeric token before Kubernetes normalization. |
+| Evidence and cleanup | All 188 recorded product assertions passed, covering raw types/values, generated data, actual process values/bytes, destinations, literal exclusion and compact JSON. UID-guarded fixture deletion/GC restored the baseline; retained sample and Operator Specs/identities were preserved. |
+
+Sanitized result SHA256: `8a580a4845a30f51740ab2ad980350ad012495f7cb7ee55d5ffb1c380b38d505`. This is current scoped live evidence for the [new string contract](#numeric-contract-decision), not a codec fix, a fresh installation, new CI success, whole-phase/PR acceptance, or approval of webhook, `baseEnv` or configuration choices. The historical numeric failures above remain unchanged.
 
 ### Independently delivered prerequisites
 
 The [#2 readiness assessment](https://github.com/mirzawho/paas-engine/issues/2#issuecomment-7767857830), [#3 foundation (PR #23)](https://github.com/mirzawho/paas-engine/pull/23), [#7 pure env helper (PR #22)](https://github.com/mirzawho/paas-engine/pull/22), and [#4 validation research (PR #24)](https://github.com/mirzawho/paas-engine/pull/24) were assessed/delivered independently. Research merged normally into `main` as `17bae58556ca157d7dd269b0a171e8759586b388ac91fb3d86f02bcb719743e3` at `2026-12-16T11:16:11Z`, with three delivery CI checks green and independent final review. Its three suites/51 research subcases passed; observation-oriented research success does not make the strict product numeric regression pass. This full branch normally integrates that delivered main: the research test/schema were already byte-identical, so only its research README/workflow were newly added. All 52 original runtime paths, existing tests/fixtures, strict precision expectations and the 25-suite product guard remain unchanged. These deliveries do not approve material decisions, establish a fresh full package gate or complete Phase 1.
 
+**Decision addendum (2026-12-16):** the unchanged-expectations statement above describes that integration, not the later [owner-authorized string-contract update](#numeric-contract-decision). Issues #4 and #7 remain closed historical deliveries; this decision does not automatically reopen them or retroactively change their evidence. The research suites/schema remain unchanged; the final-API suite and its one required-name entry are updated for the new contract without reducing the 25-suite guard.
+
 ### Current continuation CI
 
 [Run 49774565171](https://github.com/mirzawho/paas-engine/actions/runs/49774565171), job `validate-and-package`, **failed** for published head `f5e1fe3454560ede62606fa73a48e1ba237c022c7d46dcfd9d975a43b43ce877`, testing synthetic PR merge `2d6a11a3eb3fa4973ce3576a5bc75c54a1453944ab9e6da1af1c9e0ee2677761`. The compile/test/package step failed on eight strict numeric leaf subtests and twelve exact-number mismatches; coordinated artifact upload was skipped. This is actual continuation CI failure, not an expected pass. The older successful run below is historical and does not cover this head or a later preparation revision. Independent helper/foundation CI success does not establish full Operator or Phase acceptance.
+
+**Decision addendum (2026-12-16):** that run remains failed under its then-required contract. The [new owner decision](#numeric-contract-decision) is not a fix to its codec or result. Current-version independent validation and CI must actually run successfully before any new success claim; none is recorded here.
 
 ### Historical package and CI evidence
 
@@ -578,13 +622,13 @@ In the following evidence table, image/archive/manifest identities refer to the 
 | Actual preparation error | With only ConfigMap-create withheld, deleted source and Pod produced actual `CreateContainerConfigError`; App remained False/PermissionDenied and replicas 1/Always. Exact Role restoration recovered source/process/latest Ready without Spec change. |
 | CI | PR `validate-and-package` succeeded in the run above. Workflow and local required-test success/failure paths have separate historical checks. Main/dispatch runs and a controlled remote missing-suite failure were not run. The actual Required Status Checks query reports `main` unprotected; no settings were changed. No approval or merge is claimed. |
 
-No build, local acceptance result, PR CI success, or this guide establishes whole-phase completion. Cathub/towaleti HTTP and the unrun CI paths remain outstanding; downloaded CI package inspection does not replace installation or live acceptance evidence. The native-number precision, webhook, and `baseEnv` descriptions document implemented methods; explicit owner-approval provenance relative to issues #5 and #10 has not been recovered, so these descriptions do not settle those contracts. Independent document/disclosure review remains required for this exact guide revision; this correction does not authorize publication or establish whole-phase completion.
+No build, local acceptance result, PR CI success, or this guide establishes whole-phase completion. Cathub/towaleti HTTP and the unrun CI paths remain outstanding; downloaded CI package inspection does not replace installation or live acceptance evidence. **Decision addendum (2026-12-16):** the [exact-string/native-number contract](#numeric-contract-decision) now has explicit owner approval; the historical numeric failures above remain failures. Webhook, `baseEnv` and configuration approval are not supplied by that decision. Independent document/disclosure review remains required for this exact guide revision; this correction does not authorize publication or establish whole-phase completion.
 
 ## Validation design and research record
 
 Experimental Create/Get/Update requests against isolated API Server `1.37.0` exercised native Quantity CEL comparisons, including CPU `100m`/`0.1`, memory `64Mi`, and rejected invalid boundaries. Rejected updates preserved the experimental resource's prior stored Spec and generation. These API-only checks do not prove preservation of a running Application's execution.
 
-The following matrix summarizes the [API experiments](../modules/operator/internal/validationexperiment/api_test.go) and [experimental schema](../modules/operator/config/experimental/application.yaml), not a final CRD. The evidence comprises 48 input cases, an 18-item heterogeneous round trip with a reversed-order update, and three rejected CRD variants. Passing research tests establish that their assertions succeeded; numeric round-trip differences are logged observations that were reviewed separately. Neither result establishes full product validation. The original lossless-number criterion remains unmet; the counterexamples document the current implementation limitation, not an approved replacement contract.
+The following matrix summarizes the [API experiments](../modules/operator/internal/validationexperiment/api_test.go) and [experimental schema](../modules/operator/config/experimental/application.yaml), not a final CRD. The evidence comprises 48 input cases, an 18-item heterogeneous round trip with a reversed-order update, and three rejected CRD variants. Passing research tests establish that their assertions succeeded; numeric round-trip differences are logged observations that were reviewed separately. Neither result establishes full product validation. **Decision addendum (2026-12-16):** the matrix retains the original investigated contract and failed numeric hypothesis as history. The [owner's new exact-string contract](#numeric-contract-decision) supersedes that number requirement without changing these experiments or their outcomes.
 
 | Rule | Tested inputs | Investigated contract | Observed API Server `1.37.0` | Conclusion / limits |
 |---|---|---|---|---|
@@ -613,7 +657,7 @@ That experiment used an isolated research kind, not the final Application API. I
 
 CEL rules referring to the opaque polymorphic fields were rejected by the experimental schema. These findings apply to that tested representation and version; they are not proof that every possible schema is impossible.
 
-The current implementation uses Kubernetes-native JSON number precision, a limitation rather than an approved replacement for the original lossless-number criterion. JSON strings preserve arbitrary-precision text, including inside arrays/objects, but do not satisfy that numeric criterion. The signed-int64 fixture above survives the observed path, but that is not a general arbitrary-precision guarantee. The original lossless-number criterion remains unmet. The pure env helper retains the raw bytes it receives; it cannot reverse API normalization.
+Before the owner decision, Kubernetes-native JSON number precision was an implementation limitation, not an approved replacement for the original lossless-number criterion; strings did not satisfy that old numeric-input criterion. **Decision addendum (2026-12-16):** exact values now use [JSON strings, including inside arrays/objects](#numeric-contract-decision), with standard Kubernetes/existing CRD architecture and unchanged ordinary-number conversion. The signed-int64 fixture above survives the observed path, but that is not a general arbitrary-precision guarantee. The original numeric hypothesis remains disproved; the pure env helper retains the JSON it receives and cannot reverse API normalization. No lexical JSON formatting guarantee or codec repair is implied.
 
 A Validating Admission Webhook is the implemented pre-storage input-validation method; explicit owner-approval provenance has not been recovered. It requires an admission Service and TLS endpoint with a fail-closed ValidatingWebhookConfiguration. A separate bootstrap Job and ServiceAccount prepare self-signed admission PKI and its trust configuration inside the cluster; private keys and generated credentials must not enter source or the installation package. TLS provisioning, certificate lifecycle, bootstrap permissions, and webhook availability are installation obligations. An unavailable webhook prevents Application admission. Reconcile-time validation does not replace admission rejection. Admission validation and bootstrap are implemented and covered by native and isolated API tests. Historical reports describe exercising actual installation, the Operator ServiceAccount, and API admission TLS, with valid creates and invalid updates passing through the endpoint.
 

@@ -77,7 +77,7 @@ jobs:
             TestDeliveredHTTPSampleFixturesMatchTheIssueContract \
             TestConvergeNetworkLifecycleThroughKubernetesAPI \
             TestReportLatestExecutionStatusThroughKubernetesAPI \
-            TestPreserveLosslessNumbersThroughFinalApplicationAPI
+            TestPreserveExactStringsThroughFinalApplicationAPI
       - name: Compile, test and build coordinated package
         env:
           IMAGE: paas-engine/operator:${{ github.sha }}

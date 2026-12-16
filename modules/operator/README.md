@@ -2,8 +2,11 @@
 
 This Phase 1 branch includes the Application API and Operator implementation.
 Use the single [Operator guide](../../docs/operator.md) for its contract,
-installation, usage, evidence, and unresolved limitations, including numeric
-precision. The independent [foundation delivery](https://github.com/mirzawho/paas-engine/pull/23)
+installation, usage, evidence, and unresolved limitations. Its
+[owner-approved numeric contract](../../docs/operator.md#numeric-contract-decision)
+requires JSON strings for exact values, including nested string contents;
+ordinary JSON numbers retain existing Kubernetes-native limitations. This is
+not a codec fix or current CI success. The independent [foundation delivery](https://github.com/mirzawho/paas-engine/pull/23)
 and [pure env helper delivery](https://github.com/mirzawho/paas-engine/pull/22)
 provide the development baseline retained below. Their acceptance does not
 establish runtime/API acceptance or whole-phase completion.
@@ -76,4 +79,5 @@ from the earlier foundation checks. The smoke command above selects an isolated
 local API server/etcd and verifies startup/shutdown only, not CRD behavior,
 running Pods, HTTP, or real rollout timing. Setup/import/tool failures are
 environment/build failures, not behavioral RED. Full integration/package gates
-remain subject to the strict numeric regression documented in the Operator guide.
+require actual current-version validation of the approved string contract;
+the guide retains the genuinely failed historical strict numeric regression.
