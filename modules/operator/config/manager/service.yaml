@@ -1,0 +1,14 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: operator-webhook
+  namespace: paas-system
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: paas-engine-operator
+  ports:
+    - name: webhook
+      port: 443
+      targetPort: webhook
+      protocol: TCP

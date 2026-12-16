@@ -1,0 +1,11 @@
+[
+  {"name":"EMPTY","value":"","destination":"ConfigMap","overwrite":false},
+  {"name":"NULL_VALUE","value":"null","destination":"ConfigMap","overwrite":false},
+  {"name":"FLAG","value":"false","destination":"ConfigMap","overwrite":false},
+  {"name":"BIG","value":"9007199254740993","destination":"ConfigMap","overwrite":false},
+  {"name":"LIST","value":"[1,2]","destination":"ConfigMap","overwrite":false},
+  {"name":"OBJECT","value":"{\"mode\":\"fast\"}","destination":"ConfigMap","overwrite":false},
+  {"name":"DUP","value":"secret-last","destination":"Secret","overwrite":false},
+  {"name":"NUM_SECRET","value":"fixture-only","destination":"Secret","overwrite":false},
+  {"name":"STRING_ONE","value":"plain","destination":"ConfigMap","overwrite":false}
+]

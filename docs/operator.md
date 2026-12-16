@@ -1,0 +1,459 @@
+# Application Operator
+
+This guide describes the locally implemented and installed Phase 1 Operator. The implementation branch is `codex/phase-1`, initially based on `053cc06137ea68095ac7c8d03e3d040a40166dc032da02e97d74368ac6b10680`. The installed local package has the evidence recorded below. Two blocked HTTP samples and external CI prevent phase completion. The final review scope and remaining limitations are recorded with the exact prepared files.
+
+The source implements the Application CRD, fail-closed admission, a scoped Manager, Deployment/environment/network reconciliation, latest-Spec Status, and admission bootstrap. Native tests and real isolated API tests cover these paths, including resource events and Manager restart. The coordinated Linux/arm64 package is installed on the evaluated local k3s target under its own ServiceAccount. Nginx HTTP, live networking transitions, process environment/overwrite, and bounded failure/recovery checks have passed. Cathub/towaleti HTTP and external CI remain unverified. A build or envtest result does not establish actual process environment delivery, installation, or HTTP access.
+
+## Purpose and architecture
+
+The Operator manages already built application images using Go `1.27` and controller-runtime. The API is namespace-scoped `Application` at `paas.mhmirzaei.ir/v1alpha1`, with an independent Status subresource. It does not replace a Builder, Core, Registry, or Ingress Controller.
+
+The required flow is:
+
+```text
+Application → pre-storage API validation → accepted Spec → Reconcile
+  → dedicated ConfigMap/Secret → Deployment
+  → optional Service → optional standard Ingress
+  → Status for the latest evaluated Spec
+```
+
+Invalid requests are rejected without persisting a new Spec or changing the prior execution. Deployment delegates execution and recovery to Kubernetes. Creating or updating several resources is not an atomic transaction. The Manager executes this flow within the configured namespace scope.
+
+## Source development
+
+All paths below are relative to the product root unless a command explicitly changes directory. The module is [modules/operator/](../modules/operator/).
+
+| Component | Pinned baseline |
+|---|---|
+| Go language requirement | `1.27.0` |
+| controller-runtime | `v0.25.3` |
+| Kubernetes API modules | `v0.37.0` |
+| controller-gen | `v0.23.0` |
+| setup-envtest | `v0.25.3` |
+| kustomize | `v5.8.3` |
+| Isolated envtest API Server | `1.37.0` |
+| Validated image-build tools | Docker CLI `29.9.2`, daemon `27.5.1`, Buildx `v0.39.1` |
+
+The upstream controller-runtime and controller-tools module requirements align with Kubernetes `v0.37.0` and require Go `1.26.0`; the project retains its explicit Go `1.27` requirement. Compatibility with another destination version requires assessment. Envtest patch-version results must not be generalized to an untested k3s server.
+
+The [Makefile](../modules/operator/Makefile) exports `GOTOOLCHAIN=local`, preventing automatic Go toolchain switching. Dependency versions and retrieved checksums are recorded in [go.mod](../modules/operator/go.mod) and [go.sum](../modules/operator/go.sum). Tool binaries and API-server assets remain in ignored `modules/operator/bin/` and are not source deliverables.
+
+The following individual commands have been exercised during local development. Use focused targets as needed; the package target below already runs its required checks:
+
+```sh
+cd modules/operator
+make tools
+make generate manifests
+make build test vet
+make envtest-smoke
+make test-integration
+```
+
+`make tools` retrieves the pinned tools; retrieval needs authorization and network access. `make generate manifests` generates DeepCopy, the Application CRD, and marker-derived RBAC. `make build` compiles the Operator and its tools; image/package production is a separate step. `make test` executes unit tests. `make envtest-smoke` starts and stops an isolated API Server and etcd. `make test-integration` supplies pinned envtest assets and runs tests tagged `integration`; reported experimental limitations are not claims of final API acceptance. Both envtest targets stop if asset preparation fails.
+
+To inspect formatting without rewriting files, run from the module:
+
+```sh
+gofmt -l api cmd internal tools
+```
+
+The live-target research test has an additional `k3s` build tag and explicit target configuration. It is not part of ordinary unit or isolated integration execution. Running it requires separately approved cluster access and mutations; do not enable it against an inferred default context.
+
+## Live acceptance fixtures
+
+The ordinary envtest target runs an isolated API server, not Pods or HTTP. The opt-in live tests use `integration,k3s` tags, an explicit `PHASE1_K3S_CONTEXT`, matching `PHASE1_OPERATOR_IMAGE`, and `PHASE1_RUNTIME_IMAGE`; their target guard restricts this acceptance harness to the evaluated local baseline. This is a test-scope guard, not a claim that other Kubernetes versions are unsupported.
+
+The runtime fixture under `modules/operator/internal/acceptance/testdata/runtime/` is test-only. Its default process returns only a fixed synthetic key allowlist; controlled modes exercise exit and bounded OOM behavior. The evaluated v1/v2 fixture images have the same rootfs and runtime binary (`sha256:32e1e4363bc857960a9af19fd0022ca4fa031fa4a55ce969e1769802c9d3acd1`); v2 uses distinct test metadata identity. The outage-registry fixture adds its own metadata label so a registry-pulled image never shares the preloaded fixture's config ID. This avoids cross-test pull-authorization history without changing kubelet policies or records. See [Kubernetes image credential verification](https://kubernetes.io/docs/concepts/containers/images/#ensure-image-pull-credential-verification).
+
+The registry identity regression is run explicitly because Go's ordinary `./...` traversal excludes `testdata`:
+
+```sh
+cd modules/operator
+go test ./internal/acceptance/testdata/registry -count=1
+```
+
+Live tests clean up only resources newly created by that invocation. Matching pre-existing samples are verified and preserved; newly created samples are also subject to UID-guarded cleanup. The three currently retained samples were submitted before the recorded test runs. Keep raw captures outside source and treat live mutations as a separately authorized operation. No test fixture is included in the Operator image or installation package.
+
+## Application input contract
+
+The generated CRD and validating webhook implement this contract. The experimental research schema in the research record below is separate from the product CRD.
+
+| Field | Required meaning |
+|---|---|
+| `image` | Required nonempty, non-null string with valid Docker image reference syntax; existence of a registry tag is not checked by input validation. |
+| `resources.cpu`, `resources.memory` | Required nonempty, non-null Kubernetes Quantity strings. Numeric floors are CPU `100m` and memory `64Mi`; CPU `0.1` equals `100m`. Requests and limits must equal the corresponding Spec value. These floors are not defaults or guarantees that an image will run. Do not add custom MB/GB units. |
+| `port` | Optional integer; if supplied, `1..65535`. No default or inferred image port. |
+| `domain` | Absent, null, or empty means no domain. A nonempty hostname must contain no protocol/path and requires a valid port. |
+| `env` | Optional ordered list; supplied null is not a list. Duplicate names are permitted. An item without a `value` key is skipped for conversion/name selection; supplied `secret`/`overwrite` fields still require their declared types. A supplied value requires a nonempty name valid both as an environment name and Kubernetes resource key. |
+| `env[].value` | Any JSON type. Strings remain unchanged; booleans/numbers become text; arrays/objects become compact JSON; explicit null becomes the exact text `null`. Numbers use Kubernetes-native precision; submit strings when exact arbitrary-precision text is required. Missing value and empty string are distinct from null. |
+| `env[].secret` | Optional boolean, number, string, or null. Only boolean true, numeric one, and exact string `"true"` select Secret. Other permitted values select ConfigMap; string `"1"` is not numeric one. No default. |
+| `env[].overwrite` | Optional boolean, default false. Preserve the winning item's setting. It does not authorize mutation of a shared base. |
+| `baseEnv` | Optional single source object with required `kind` (`ConfigMap` or `Secret`) and DNS-subdomain `name`. It refers only to the Application's namespace. The source is consumed through `envFrom` without changing its data, metadata, or ownership. |
+
+Do not add defaults for port, domain, the env list itself, or secret.
+
+For duplicate names, select the Secret group if present, then the last item in the winning group. Convert only that winning value. Each name produces one value and destination. The selection helper and reconciler implement these conversion/selection rules and use dedicated ConfigMap/Secret key references in Pod templates.
+
+`secret: true` does not hide a value stored inside Application. Confidential values must be supplied to Pods through Secret references, never literal Pod-template `env.value`, annotations, Logs, Events, or Status. Examples below contain only synthetic data.
+
+With an attached base containing a same-name key, absent/false overwrite preserves the base value; true prioritizes the selected new value for this Application alone through an explicit dedicated key reference. Base data, metadata, ownership, and other consumers remain unchanged. Without a same-name base key, the selected value uses a dedicated key reference regardless of overwrite. False does not permanently freeze dedicated managed data. Native, isolated Manager, and live process checks cover both ConfigMap and Secret bases, reference wiring, transitions and per-Application isolation.
+
+## Complete example inputs
+
+These are complete synthetic inputs. Include `operator-example` in the installation target namespace list before submitting them. All five resource documents below passed actual API/admission server dry-run; none were persisted by that check. Actual process behavior is covered separately by the recorded synthetic matrix and sample execution.
+
+The namespace-bootstrap helper itself is implemented: it creates a missing namespace without an owner, leaves existing namespace data and ownership unchanged, rejects terminating namespaces, preserves API error classification, and rereads after a create race. Nine unit cases and three real-API scenarios on isolated API Server `1.37.0` exercise this subset. The bootstrap executable uses this helper. Those checks do not prove the actual Operator ServiceAccount's access or complete installation.
+
+The required web example is:
+
+```yaml
+apiVersion: paas.mhmirzaei.ir/v1alpha1
+kind: Application
+metadata:
+  name: example-web
+  namespace: operator-example
+spec:
+  image: nginx:latest
+  resources:
+    cpu: "100m"
+    memory: "128Mi"
+  port: 80
+  domain: app.example.test
+```
+
+An independent example without network resources is:
+
+```yaml
+apiVersion: paas.mhmirzaei.ir/v1alpha1
+kind: Application
+metadata:
+  name: example-no-network
+  namespace: operator-example
+spec:
+  image: nginx:latest
+  resources:
+    cpu: "100m"
+    memory: "128Mi"
+```
+
+An independent environment example is:
+
+```yaml
+apiVersion: paas.mhmirzaei.ir/v1alpha1
+kind: Application
+metadata:
+  name: example-env
+  namespace: operator-example
+spec:
+  image: nginx:latest
+  resources:
+    cpu: "100m"
+    memory: "128Mi"
+  env:
+    - name: SKIPPED
+    - name: EMPTY
+      value: ""
+    - name: NULL_VALUE
+      value: null
+    - name: FLAG
+      value: false
+    - name: BIG
+      value: 9007199254740993
+    - name: LIST
+      value: [1, 2]
+    - name: OBJECT
+      value: {mode: fast}
+    - name: DUP
+      value: fixture-public
+      overwrite: true
+    - name: DUP
+      value: fixture-only
+      secret: "true"
+      overwrite: false
+```
+
+The pure helper's expected selection is:
+
+| Name | Final text | Destination | Winning overwrite |
+|---|---|---|---|
+| `SKIPPED` | No entry | — | — |
+| `EMPTY` | Empty string | ConfigMap | false |
+| `NULL_VALUE` | `null` | ConfigMap | false |
+| `FLAG` | `false` | ConfigMap | false |
+| `BIG` | `9007199254740993` | ConfigMap | false |
+| `LIST` | `[1,2]` | ConfigMap | false |
+| `OBJECT` | `{"mode":"fast"}` | ConfigMap | false |
+| `DUP` | `fixture-only` | Secret | false |
+
+This table does not prove that these values reached a running process. No application source, Command, or Entrypoint changes are required to implement the env contract.
+
+## Explicit base environment attachment
+
+This complete synthetic example attaches an existing same-namespace ConfigMap. Include `operator-example` in the configured installation scope first. The actual acceptance suite has checked two-consumer ConfigMap base preservation and per-Application overwrite using synthetic process values. This guide example is independently complete; exact example commands still need their own evidence.
+
+```yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: shared-example
+  namespace: operator-example
+data:
+  COLOR: blue
+  SHARED: unchanged
+---
+apiVersion: paas.mhmirzaei.ir/v1alpha1
+kind: Application
+metadata:
+  name: example-overwrite
+  namespace: operator-example
+spec:
+  image: nginx:latest
+  resources:
+    cpu: "100m"
+    memory: "128Mi"
+  baseEnv:
+    kind: ConfigMap
+    name: shared-example
+  env:
+    - name: COLOR
+      value: green
+      overwrite: true
+    - name: SHARED
+      value: ignored-by-default
+```
+
+The process should receive `COLOR=green` and `SHARED=unchanged`. The ConfigMap remains `COLOR=blue`, and an independent consumer retains blue. A Secret base uses the same attachment object with `kind: Secret`. The Operator neither discovers unrelated sources nor adopts the attached source. A missing required base prevents successful preparation; supplying it later permits reconciliation without a Spec change.
+
+## Operator configuration
+
+| Flag | Meaning |
+|---|---|
+| `--namespaces` | Required comma-separated DNS namespace names; whitespace is trimmed and duplicates removed. Empty entries are rejected. |
+| `--ingress-class` | Required nonempty resource name; identifies the external IngressClass. |
+| `--bootstrap-only` | Prepare missing namespaces, internal admission TLS, and the validating webhook; then exit. |
+| `--cert-dir` | Admission certificate mount directory; default `/tmp/k8s-webhook-server/serving-certs`. |
+| `--webhook-port` | Internal HTTPS listener, default `9443`. |
+| `--health-address` | Health listener, default `:8081`; `/healthz` and `/readyz`. |
+
+Runtime uses in-cluster credentials from its own ServiceAccount. It has no implicit kubeconfig/default-context fallback. Admission TLS is internal infrastructure, separate from application HTTPS, which is outside Phase 1. Bootstrap creates a one-year self-signed certificate and reuses valid managed material. Rerunning bootstrap repairs invalid or expired managed material; rerunning while it remains valid does not renew it. Automatic renewal and a proactive rotation procedure are not implemented or exercised. An unavailable or untrusted admission endpoint fails Application create/update closed; Status remains a separate subresource.
+
+## Build and installation
+
+The commands below are the implemented production path. The coordinated package build and staged installation below have succeeded on the evaluated local target. Broader phase acceptance remains incomplete; the evidence section records limits. A local package does not depend on publishing a GitHub workflow. CI artifacts are available only after an authorized successful workflow run; no published run or download is claimed here.
+
+Prebuilt consumers need ready k3s, kubectl, a compatible Linux node architecture, permission to install CRDs/RBAC, and an approved target scope. Go, Git, Docker with Buildx, and the pinned generators are source-build requirements. HTTP also requires an existing Ingress Controller and reachable entrypoint.
+
+For a source build, run from the product root after selecting an image tag and an identifiable source revision. A dirty checkout requires an explicit content-snapshot identifier; a clean checkout may use its commit. Use a unique tag for the evaluated source. The defaults are Linux/arm64, namespace `phase1-acceptance`, and ingress class `traefik`; override them for the destination.
+
+```sh
+cd modules/operator
+make tools
+make vet
+make package IMAGE="<OPERATOR_IMAGE>" SOURCE_REVISION="<SOURCE_REVISION>" \
+  TARGET_NAMESPACES="phase1-acceptance,phase1-secondary,operator-example" \
+  INGRESS_CLASS="<INGRESS_CLASS>" PLATFORM="linux/arm64"
+```
+
+Replace bracketed parameters before executing. `make package` validates rendering, runs native/envtest/build checks, builds a multi-stage image, and saves three coordinated files under `modules/operator/bin/package/`: `operator-image.tar`, `install.yaml`, and `metadata.txt`. The metadata records source, exact image ID/reference, platform, builder digest, and tool versions. No registry push or deployment occurs. `make render IMAGE="<OPERATOR_IMAGE>"` renders a standalone `modules/operator/bin/install.yaml`; it does not replace a coordinated package. Never mix that standalone render with an unrelated archive.
+
+The builder is Go `1.27.3` pinned by image digest; the final scratch image contains the trimmed Linux binary and uses UID/GID `65532`. Tool files, source, compiler, kubeconfig, and TLS private keys are excluded from the final image. Archive inspection and actual nonroot execution passed; independent installed-version review verified the matching image and scoped ServiceAccount.
+
+Select the explicitly authorized context and keep it explicit on every command. Arrange the archive on each target node, then use that node's bundled containerd client. On the tested k3s version the `k3s ctr` applet is unavailable; the bundled `ctr` binary works with the explicit socket and Kubernetes namespace:
+
+```sh
+sudo ctr --address /run/k3s/containerd/containerd.sock --namespace k8s.io \
+  images import operator-image.tar
+sudo ctr --address /run/k3s/containerd/containerd.sock --namespace k8s.io \
+  images list
+```
+
+For containerized nodes, execute these same runtime commands through the approved node-container access mechanism. Verify the exact image reference from `metadata.txt` exists in the node's runtime. A host Docker image is insufficient. The manifest uses `imagePullPolicy: Never` for the locally imported Operator image.
+
+Run the following from the product root. Prepare only a missing system namespace; do not apply a Namespace object over an existing namespace. Namespace read/create failures must stop the procedure.
+
+```sh
+set -eu
+system_namespace="$(kubectl --context "<KUBE_CONTEXT>" get namespace paas-system --ignore-not-found -o name)"
+if [ -z "$system_namespace" ]; then
+  kubectl --context "<KUBE_CONTEXT>" create namespace paas-system
+fi
+kubectl --context "<KUBE_CONTEXT>" apply \
+  -l paas.mhmirzaei.ir/install-stage=bootstrap \
+  -f modules/operator/bin/package/install.yaml
+kubectl --context "<KUBE_CONTEXT>" -n paas-system wait --for=condition=Complete \
+  job/operator-bootstrap --timeout=180s
+kubectl --context "<KUBE_CONTEXT>" apply \
+  -l paas.mhmirzaei.ir/install-stage=runtime \
+  -f modules/operator/bin/package/install.yaml
+kubectl --context "<KUBE_CONTEXT>" wait --for=condition=Established \
+  crd/applications.paas.mhmirzaei.ir --timeout=120s
+kubectl --context "<KUBE_CONTEXT>" -n paas-system rollout status \
+  deployment/operator --timeout=180s
+kubectl --context "<KUBE_CONTEXT>" -n paas-system get deployment operator \
+  -o jsonpath='{.spec.template.spec.serviceAccountName}'
+```
+
+The bootstrap Job uses its own ServiceAccount to create missing target namespaces without adopting existing ones, prepare internal TLS in a Secret, and configure fail-closed admission. Only after bootstrap completes should the runtime stage, including the CRD and namespace Roles/RoleBindings, be applied. Wait for the CRD after that apply.  The Operator ServiceAccount is `operator` in `paas-system`; its resource/Status permissions are Roles in the selected namespaces. It has no bootstrap or blanket cluster-admin binding.
+
+This is the initial-install procedure. The fixed-name bootstrap Job is immutable after creation. Before changing bootstrap image/settings or repairing invalid/expired managed certificates, an administrator must inspect the existing managed Job and deliberately recreate that Job; do not delete foreign objects or namespaces to overcome an install conflict. Job recreation alone does not rotate valid certificates. Runtime rollout and admission trust must be checked again after certificate repair; expiry can cause an admission outage until repair completes.
+
+For ordinary HTTP use, determine `<HTTP_ENTRYPOINT>` from the installed Ingress Controller. The environment administrator maintains hosts mappings such as `<HTTP_ENTRYPOINT> nginx.local cathub.local towaleti.local`. This procedure does not edit `/etc/hosts`. No application HTTPS, special env, public domain, or URL suffix with internal port is required.
+
+## Usage and Status
+
+After installation and namespace preparation, execute the delivered fixture from the product root:
+
+```sh
+kubectl --context "<KUBE_CONTEXT>" create -f modules/operator/config/samples/application-nginx.yaml
+kubectl --context "<KUBE_CONTEXT>" get -f modules/operator/config/samples/application-nginx.yaml -o json
+kubectl --context "<KUBE_CONTEXT>" -n phase1-acceptance patch application nginx \
+  --type=merge -p '{"spec":{"resources":{"cpu":"200m"}}}'
+kubectl --context "<KUBE_CONTEXT>" -n phase1-acceptance get application nginx \
+  -o jsonpath='{.metadata.generation}{"\n"}{.status}{"\n"}'
+```
+
+The valid edit must persist CPU `200m`, retain the other valid fields, and roll out equal requests/limits for the latest generation. Invalid creates persist nothing; invalid updates are rejected before persistence and leave the prior valid Spec, generation, and execution unchanged. The same API create/valid-edit/Status/invalid-edit behavior passed on a separate synthetic no-network runtime fixture. The three HTTP sample files were separately created unchanged; no claim is made that the nginx CPU-edit command was used for its HTTP measurement.
+
+To remove only this synthetic Application after the test, use:
+
+```sh
+kubectl --context "<KUBE_CONTEXT>" delete -f modules/operator/config/samples/application-nginx.yaml
+```
+
+This is not an Operator, CRD, or Namespace removal procedure. Recreate the exact sample file before measuring its mandatory acceptance fixture; the `200m` edit is a separate usage exercise.
+
+Status exposes `status.observedGeneration` and a `Ready` condition in `status.conditions`, including its own `observedGeneration`. Ready requires converged required resources, a current owned nonterminating execution Pod, observed Deployment generation, and a complete available latest rollout. Deployment enforces `minReadySeconds: 10`. Application and Deployment generations are independent. An old healthy rollout or stale availability with no current execution is insufficient. Ready does not guarantee application health or HTTP.
+
+Status writes use the subresource only on change. Current reasons are `Ready`, `Progressing`, `OwnershipConflict`, `PermissionDenied`, `ReconcileFailed`, `ImagePullFailed`, `ContainerPreparationFailed`, `CrashLoopBackOff`, `OOMKilled`, and `ProcessExited`. Messages exclude environment values and raw container errors. Failure attribution follows Pod → ReplicaSet → Deployment → Application controller UIDs and the current template, so old execution failures do not diagnose a new one. Native, isolated API and live checks cover these rules. HTTP remains an independent observation; the two blocked sample outcomes remain explicit.
+
+## Networking and three acceptance samples
+
+The required network modes are Deployment only without port/domain, Deployment plus Service with port only, and Deployment plus Service and standard Ingress with port and a nonempty domain. The Service uses TCP ClusterIP with matching Service/target ports; Ingress uses `/` and `Prefix`, with `ingressClassName` supplied by `--ingress-class`. Removing networking must retain the Deployment. Only owned network resources may be changed or deleted. The Ingress Controller itself is external to this Operator.
+
+The exact delivered fixtures are:
+
+| File under `modules/operator/config/samples/` | Image | CPU / memory | Internal port | HTTP URL |
+|---|---|---|---|---|
+| [application-nginx.yaml](../modules/operator/config/samples/application-nginx.yaml) | `nginx:latest` | `100m` / `128Mi` | 80 | `http://nginx.local/` |
+| [application-cathub.yaml](../modules/operator/config/samples/application-cathub.yaml) | `ghcr.io/mirzawho/cathub:latest` | `500m` / `512Mi` | 4000 | `http://cathub.local/` |
+| [application-towaleti.yaml](../modules/operator/config/samples/application-towaleti.yaml) | `ghcr.io/mirzawho/towaleti:latest` | `500m` / `512Mi` | 9000 | `http://towaleti.local/` |
+
+All three use synthetic namespace `phase1-acceptance`, which must be prepared and included in installation scope before submitting these files. Quantities are fixture values, not API defaults. Ports are internal; do not append `4000` or `9000` to the domain HTTP URLs.
+
+Nginx HTTP has **PASSED** through its own Ingress/Service with latest-Spec Ready. Cathub and towaleti are **BLOCKED**; neither has a running image ID or HTTP/page result. Their exact input files were accepted and stored unchanged. No fixture image/resource values were altered. The earlier node/host registry timeouts were followed by successful host registry access. Current manifest inspection identifies cathub latest as Linux/amd64 only (manifest index `sha256:b6caaa3ca2b48cdff908bdfe64416f16096d4bdc89c0390e55584f8532db45de`), whereas the evaluated node is arm64. Towaleti rejects anonymous registry access; the available GitHub credential lacks package-read scope. These are image-platform/access prerequisites, not successful HTTP acceptance. Each must independently return HTTP `200` through its own Ingress → Service → Pod chain. Nginx additionally requires `Welcome to nginx!`; cathub and towaleti require their own application pages without an invented fixed phrase. A redirect, wrong application, default-controller page, timeout, or `200` alone without routing/page evidence is not success. Record actual image IDs/digests, accepted Spec, owner UID chain, Operator revision, latest-Spec readiness, and HTTP results separately for every sample. `latest` is not a version identifier.
+
+For a designated local test origin without a desktop port-80 listener, a temporary forwarding of the **Ingress Controller Service** can preserve the exact domain URL and Host. Identify its namespace, Service and HTTP port through the approved environment; this is not application Pod forwarding. In one terminal:
+
+```sh
+kubectl --context "<KUBE_CONTEXT>" -n "<INGRESS_NAMESPACE>" port-forward \
+  --address 127.0.0.1 "service/<INGRESS_SERVICE>" "<LOCAL_PORT>:<SERVICE_HTTP_PORT>"
+```
+
+In another terminal, with an available unprivileged local port replacing the parameter:
+
+```sh
+curl --noproxy '*' --connect-to "nginx.local:80:127.0.0.1:<LOCAL_PORT>" http://nginx.local/
+```
+
+Use the corresponding domain for each other sample. Inspect status and page independently from Ready, and stop the forwarding process after the test. The recorded local acceptance used this path through the real Traefik Service, preserving Ingress → Service → Pod routing.
+
+## Ownership, recovery, and deletion requirements
+
+Reconciliation checks controller-owner API group/kind, name, UID, and matching namespace before changing or deleting managed resources, including create races. Labels or matching names alone never grant ownership.
+
+The reconciler preserves ownerless, foreign-owned, and old-UID resources. Labels/names alone never grant ownership. A create race requires a reread and ownership recheck. It must preserve allocated fields and unrelated metadata, correct manual changes only to managed fields, and recreate required deleted dependents after fresh ownership checks. Same-named Applications in separate namespaces must remain independent.
+
+The required execution policy is Kubernetes `Always` recovery. Zero/nonzero exits, OOMKilled, image errors, and container preparation failures must not zero replicas or introduce an Operator stop latch, retry counter, or retry ceiling. Removing a temporary cause can permit recovery without changing Spec. Kubernetes backoff is not a guarantee that resource consumption stops.
+
+Application deletion must let garbage collection remove only owned dependents, preserve the namespace and foreign resources, and avoid new execution. Deleting the Operator or CRD is a different operation and is not included here. Native and isolated API tests cover reconciliation and recreation after resource deletion and Manager restart. Independent live tests observed zero/nonzero exits, bounded OOM, Kubernetes restart counts, same-Spec base-update and image-availability recovery, Operator restart, per-resource recreation, two-namespace/fresh-UID isolation, and real garbage collection preserving namespaces and foreign fixtures.
+
+## Troubleshooting and limitations
+
+| Observation | Required interpretation and next check |
+|---|---|
+| API kind unavailable | Verify the explicit context and API version, apply the runtime stage, and wait for the CRD to become Established. |
+| Image-pull error | Check image existence, access, architecture, and connectivity within authorized scope. A host image store does not establish node runtime availability. |
+| Pending / ContainerCreating | Inspect scheduling, capacity, and preparation; these states alone do not prove permanent failure. |
+| CrashLoopBackOff / OOMKilled | Inspect the application's own failure and resource needs. Required Kubernetes retries continue; do not assume an Operator stop action or change fixtures silently to claim success. |
+| Ownership conflict | Preserve the conflicting resource and resolve ownership through an authorized action; do not adopt it or choose an alternative name automatically. |
+| Insufficient permissions | Verify the actual Operator ServiceAccount and scoped RBAC; administrator success does not prove runtime permissions. |
+| Preparation or Status-write failure | Record the failing operation and sanitized error; do not classify missing prerequisites or denied writes as success. |
+| HTTP failure despite readiness | Verify the application's page, IngressClass, host mapping, and backend chain independently. Ready is not HTTP health. |
+
+Keep confidential environment values, kubeconfig, private addresses, and raw private logs out of examples and reports. Gather only the necessary authorized evidence and sanitize it without changing the result.
+
+Application probes/volumes, private-image support, application HTTPS, user-configurable replicas, manual stop/restart, retry ceilings, and application health guarantees are outside Phase 1. Internal admission TLS is required by the selected webhook design. External CI and the explicitly remaining integrated acceptance checks are incomplete. Exact arbitrary-precision text uses string input rather than a lossless numeric-storage guarantee. This guide and successful local checks do not establish Phase 1 completion.
+
+## Current version and execution evidence
+
+The installed production-input fingerprint is `4b0fb98bf061236489a41bd6b853900b42167ca4884791b18bab4956b6290492`, tagged `paas-engine/operator:phase1-4b0fb98bf061`. It hashes 53 sorted repository-relative production paths, each followed by NUL, file bytes, and NUL: module files excluding tests, testdata, acceptance harness, and experimental schema, plus the workflow. Documentation and mutable live-test code are outside that build-input identity. This local installation predates the PR; its exact build inputs remain identified by the production fingerprint above. Commit and CI evidence will be recorded separately for the published revision.
+
+| Evidence | Observed result |
+|---|---|
+| `make package` | Compile, native tests, pinned envtest, image build/archive and matching manifest succeeded. Generated files reproduced unchanged. |
+| Image config | `sha256:b229027b2bcb8a9882c3005e1621f0b8b0188b1ac8bf02c8a71e7151dbc8b231`; Linux/arm64; UID/GID 65532; source OCI label matches fingerprint. |
+| Archive SHA256 | `87d6e65952bfb288fc137afd53a9753dbd19428e80e2842d0fa2170becf5fa0a`; filesystem contains only `/operator`. |
+| Manifest SHA256 | `7b60f934caf5575cc712155f3621754bcaf201412b8f7f9361338a7c7af96417`; 16 resources, exact image, separate bootstrap/runtime scope. |
+| Actual installation | Local k3s `v1.37.1+k3s1`, Linux/arm64; imported into node containerd `k8s.io`, bootstrap Complete, CRD Established, Operator ready under its own ServiceAccount. |
+| Independent permission check | Required namespace resource/Status operations allowed; default-namespace access, system Secrets, namespace creation and webhook mutation denied for runtime SA. |
+| Actual basic usage | No-network runtime Application became Ready after Deployment availability; CPU `100m`→`200m` rolled out. CPU `99m` update rejected without changing valid Spec/generation/template. |
+| Nginx | Exact fixture stored; latest-Spec Ready; `http://nginx.local/` HTTP 200, 896-byte HTML with `Welcome to nginx!`; own Ingress/Service/current Pod verified. Image digest `sha256:de707b1306d43065f013aa76e07e2730dc380dd813e45cfd4d36a3cd54fc195d`. |
+| HTTP test origin | Temporary real Traefik Service forwarding with exact domain URL and Host preserved; no application Pod forwarding or hosts edits. This does not claim an ordinary desktop port-80 listener. |
+| Live integration batch | Nginx plus networking transitions and process environment/two-consumer overwrite passed in 70.06 seconds. |
+| Failure recovery | Actual exit 0, exit 1 and OOMKilled/137, restart counts, replicas 1/Always; base MODE change recovered without changing Application generation. Only the zero-exit `ProcessExited` Application reason was directly observed; error/OOM sampled reasons were `Progressing`. |
+| Partial permission failure | Only secondary-namespace Ingress create temporarily withheld; Ready False/PermissionDenied and prepared resources preserved. Exact original Role restored; same Spec recovered. |
+| Unready latest rollout | New valid image tag unavailable while old healthy Pod remained; latest Ready stayed False. Adding the fixture under that local runtime tag recovered the new execution at unchanged Spec/generation. |
+| Ownership and GC | Detached Service was left unchanged with OwnershipConflict. Deleting its App collected owned descendants while preserving detached Service, foreign synthetic ConfigMap and namespace. Two-namespace and fresh-UID isolation passed. |
+| Operator restart/resource recreation | During a controlled Operator pause an owned Deployment was removed. Original Operator configuration/replicas restored; same App Spec recreated the execution. Independent deletion of owned ConfigMap, Secret, Service and Ingress produced fresh UIDs and convergence. |
+| Secret base and env transitions | Actual two-consumer Secret-base isolation, env removal and ConfigMap↔Secret transitions passed through fresh processes. Old owned sources were absent after valid rollout. |
+| Domain/image/port changes | Actual hostname change, then nginx image/port 80 change passed HTTP with stable Deployment UID. Independent corrected-case recheck passed in 26.35 seconds with the equivalent isolated v2 fixture; HTTP converged after two requests. HTTP convergence is separate from API Ready. |
+| Value disclosure checks | Unique synthetic sentinels absent from actual Status, templates/annotations, relevant Events and bounded current Operator logs. Values intentionally stored in Application Spec were excluded from that check. This is bounded evidence, not a no-disclosure guarantee. |
+| Registry service recovery | Isolated node-local registry returned HTTP 503; kubelet pull failed and App stayed non-Ready. Restoring only service availability recovered the same App UID/Spec/generation. Served config `sha256:49de942fd4b808c8a602635b250027c2cb4d079b046168eb1cc9ea2d71561ca7` was absent beforehand; the single layer was already cached, so fresh layer transfer is not claimed. After cleanup a fresh preloaded v2 workload became Ready. Fixture process/files/references were removed; no kubelet policies or records changed. |
+| Guide validation | All five YAML resource documents accepted by actual API/admission server dry-run; none persisted. Documented shell blocks parsed with `bash -n`; product links resolved. This does not claim that every illustrative command was independently executed. |
+| Actual preparation error | With only ConfigMap-create withheld, deleted source and Pod produced actual `CreateContainerConfigError`; App remained False/PermissionDenied and replicas 1/Always. Exact Role restoration recovered source/process/latest Ready without Spec change. |
+| CI | Workflow and local required-test success/failure paths independently checked. Configured job name is `validate-and-package`; no actual GitHub check result is claimed. Remote PR/main/dispatch runs, artifact download, Required Status Checks configuration and merge remain unexecuted. |
+
+No build, local acceptance result, or this guide establishes whole-phase completion. Cathub/towaleti HTTP and external CI evidence remain outstanding. Final document/disclosure review is recorded separately for the exact prepared files; it does not authorize publication or establish whole-phase completion.
+
+## Validation design and research record
+
+Experimental Create/Get/Update requests against isolated API Server `1.37.0` exercised native Quantity CEL comparisons, including CPU `100m`/`0.1`, memory `64Mi`, and rejected invalid boundaries. Rejected updates preserved the experimental resource's prior stored Spec and generation. These API-only checks do not prove preservation of a running Application's execution.
+
+The following matrix summarizes the [API experiments](../modules/operator/internal/validationexperiment/api_test.go) and [experimental schema](../modules/operator/config/experimental/application.yaml), not a final CRD. The evidence comprises 48 input cases, an 18-item heterogeneous round trip with a reversed-order update, and three rejected CRD variants. Passing research tests establish that their assertions succeeded; numeric round-trip differences are logged observations that were reviewed separately. Neither result establishes full product validation. The investigated lossless-number requirement in this matrix is superseded by the numeric representation decision below; the original counterexamples remain evidence of that limitation.
+
+| Rule | Tested inputs | Investigated contract | Observed API Server `1.37.0` | Conclusion / limits |
+|---|---|---|---|---|
+| Image | `nginx:latest`; missing, null, empty, numeric `42`, and `bad image` | Require a nonempty string with valid Docker image reference syntax. | Valid baseline accepted; missing/null/empty/non-string rejected; `bad image` accepted. | Requiredness/type checks work for these cases; image syntax enforcement is incomplete. Full reference grammar was not exercised. |
+| Required Quantities and floors | CPU `100m`, `0.1`, `1e-1`, `100000000n`; memory `64Mi`, `67108864`; CPU `99m`, zero, negative, malformed/empty; memory `63Mi`, zero, negative, `64MB`, empty; missing/null CPU, memory, or resources | Require nonempty, non-null Kubernetes Quantity strings with numeric floors `100m` / `64Mi`. | Equivalent/boundary forms accepted; tested below-floor, zero, negative, malformed, missing, and null forms rejected. | Native Quantity CEL supports the tested numeric comparisons; this is not a custom unit regex or an exhaustive grammar proof. Requests/limits are Controller work, not established here. |
+| Optional port | Absent; integers `1`, `65535`, `0`, `-1`, `65536`; fraction `1.5`; string `"80"`; null | Absent is allowed; supplied values must be integers `1..65535`. | Absent and bounds accepted; out-of-range, fraction, and string rejected; null accepted. | Bounds/type cases work, but null input is an enforcement gap. |
+| Optional domain | Absent, empty, null; `app.example.test` with port `80` and without port; protocol and path variants | Empty/absent/null disables domain; nonempty hostname requires port and excludes protocol/path. | Disabled forms and hostname with port accepted; hostname without port, protocol, and path rejected. | Tested dependency cases work. The experimental hostname pattern has limited grammar coverage; full hostname rules and length boundaries were not established. |
+| Env list and order | Absent list; object instead of list; 18 ordered items with duplicate names, followed by reversed-order valid update | Optional ordered list; preserve duplicates and order. | Absent accepted; non-list rejected; tested length, duplicate order, and reversed update order retained. | List shape/order work for these fixtures. No Controller selection or process delivery is demonstrated. |
+| Value presence and JSON | Missing value, null, empty/nonempty strings, false, integers, high-precision decimal, array, object | Missing remains distinct from null and empty; preserve all JSON values without precision loss. | Presence and tested JSON shapes retained; int64-range large integer retained; beyond-int64 integer and high-precision decimal changed as detailed below. | Arbitrary-precision preservation fails for this representation. Passing pure conversion tests cannot repair stored data. |
+| Conditional env name | Item without value/name; item with value but no name; name `A=B` with value | Ignore missing-value items; require a nonempty name valid for env and resource keys when value exists. | Missing-value item accepted as intended; missing and invalid names with value also accepted. Proposed CEL access to opaque `value` was rejected at CRD compilation. | This experimental schema lacks conditional-name enforcement; the selected webhook must implement it. Alternate conditional-name schemas were not exhausted, and full name grammar was not validated. |
+| Secret kinds | Boolean true/false, numeric `1`/`0`, string `"true"`/`"1"`, null, absent, object, array | Permit only boolean/number/string/null; exact destination selection occurs later. | Tested allowed forms and their presence retained; object/array also accepted. CEL access to opaque `secret` failed; the tested multi-type `anyOf` schema was rejected as nonstructural. | Kind enforcement is incomplete for this schema. API round trips do not prove Secret/ConfigMap selection or creation. |
+| Overwrite and optional defaults | Overwrite absent/true, string `"true"`, null; omitted port/domain and secret | Overwrite is boolean default false; no defaults for port, domain, env list, or secret. | Absent overwrite became false; true retained; string rejected; null accepted. No port/domain defaults observed; absent secret remained absent. | Null overwrite is a gap. Absence of an env-list default is supported by schema review, not a separate stored-absence assertion. External-base semantics are not tested here. |
+| Invalid Create / Update preservation | Each input rejected by the experimental schema; valid baseline Spec/generation compared after rejected updates | Invalid Create persists nothing; invalid Update preserves prior valid Spec, generation, and execution. | Rejected Create followed by Get returned absent; rejected Update preserved stored Spec and generation. | Demonstrated only for actually rejected inputs. Known accepted-invalid gaps remain; prior execution preservation is unverified without a Controller and workloads. |
+
+The preserved-unknown JSON representation did not preserve all arbitrary-precision numbers. The integer `9007199254740993`, which fits in signed int64, survived the tested round trip; the beyond-int64 integer `9223372036854775809` and the decimal `1.0000000000000000000000000000000001` changed. This is a storage/API representation limitation observed through raw JSON requests, not proof that every number beyond float64's exact-integer range changes. The pure env helper avoids float64 conversion, but cannot restore information already changed by API storage.
+
+A bounded raw numeric experiment on the designated k3s API Server `v1.37.1+k3s1` also observed the same preservation/loss distinction through Create/Get and Update/Get, with generations 1 and 2 respectively. Raw requests and response bytes showed:
+
+| Raw input | Raw Get after both operations |
+|---|---|
+| `9007199254740993` | `9007199254740993` |
+| `9223372036854775809` | `9223372036854776000` |
+| `1.0000000000000000000000000000000001` | `1` |
+
+That experiment used an isolated research kind, not the final Application API. It does not establish full validation, Controller behavior, or HTTP acceptance on k3s. A successful research test records these limitations; it does not mean the arbitrary-precision contract is satisfied.
+
+CEL rules referring to the opaque polymorphic fields were rejected by the experimental schema. These findings apply to that tested representation and version; they are not proof that every possible schema is impossible.
+
+Phase 1 uses Kubernetes-native JSON number precision. Values requiring arbitrary-precision exact text must be submitted as JSON strings, including inside arrays/objects when exact numeric text matters. The signed-int64 fixture above survives the observed path, but that is not a general arbitrary-precision guarantee. The previous lossless-number goal is not claimed satisfied. The pure env helper retains the raw bytes it receives; it cannot reverse API normalization.
+
+A Validating Admission Webhook is the selected pre-storage enforcement method for the complete input rules. It requires an admission Service and TLS endpoint with a fail-closed ValidatingWebhookConfiguration. A separate bootstrap Job and ServiceAccount prepare self-signed admission PKI and its trust configuration inside the cluster; private keys and generated credentials must not enter source or the installation package. TLS provisioning, certificate lifecycle, bootstrap permissions, and webhook availability are installation obligations. An unavailable webhook prevents Application admission. Reconcile-time validation does not replace admission rejection. Admission validation and bootstrap are implemented and covered by native and isolated API tests. Actual installation, the Operator ServiceAccount, and API admission TLS have been exercised; valid creates and invalid updates passed through the endpoint.
+
+An optional `spec.baseEnv` attaches one same-namespace ConfigMap or Secret by explicit `kind` and `name`; kind is `ConfigMap` or `Secret`, and name must be a DNS subdomain. There is no cross-namespace lookup or automatic discovery. The Pod consumes this base through `envFrom`, retaining its source unchanged. Dedicated per-key references supply selected Application values only when the selected item's overwrite is true or the base has no same-name key. Native, isolated Manager and live process tests cover attachment, selection, rollout wiring, base events, base preservation, and both base kinds.
+
+The selected runtime design uses one container named `application`, one normal replica, `Always`, and `minReadySeconds: 10`. Resource names and selectors derive from the Application UID, respect Kubernetes length constraints, and stay stable across valid Spec changes. Service is TCP ClusterIP with the same Service and target port. Standard Ingress uses `/` with `Prefix` and the configured class. Status uses `status.observedGeneration` and a `Ready` entry in `status.conditions`.
+
+The required Manager settings are `--namespaces` with a comma-separated namespace list and `--ingress-class`. Runtime permissions use Roles in each configured namespace. The separate bootstrap Job handles namespace creation, admission TLS material, and webhook configuration; it runs before namespace-scoped runtime Roles are applied. Runtime does not require blanket cluster-admin. Manager, admission, reconciliation, and Status are implemented. The coordinated package and actual scoped ServiceAccount execution have passed the evidence checks recorded above.

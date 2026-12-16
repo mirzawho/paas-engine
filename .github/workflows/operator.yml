@@ -1,0 +1,95 @@
+name: Operator
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: modules/operator
+    shell: bash
+
+env:
+  GOTOOLCHAIN: local
+
+jobs:
+  validate-and-package:
+    name: validate-and-package
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.3'
+          cache-dependency-path: modules/operator/go.sum
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Check formatting and vet
+        run: |
+          set -euo pipefail
+          unformatted="$(gofmt -l api cmd internal tools)"
+          if [ -n "$unformatted" ]; then
+            printf '%s\n' "$unformatted"
+            exit 1
+          fi
+          make vet
+      - name: Reject generated-file drift
+        run: |
+          set -euo pipefail
+          make generate manifests
+          git diff --exit-code -- api config/crd/bases config/rbac/role.yaml
+          test -z "$(git ls-files --others --exclude-standard -- api config/crd/bases config/rbac/role.yaml)"
+      - name: Require contract test suites
+        run: |
+          set -euo pipefail
+          go test -tags=integration -list '^Test' ./... | go run ./tools/requiredtests \
+            TestValidateApplicationInputBeforeStorage \
+            TestRejectInvalidAPIRequestsThroughAdmission \
+            TestPrepareAdmissionTLSAndExplicitNamespacesSafely \
+            TestPrepareTargetNamespacesWithoutAdoption \
+            TestBootstrapNamespacesThroughTheKubernetesAPI \
+            TestRequireTheApplicationControllerOwnerAndUID \
+            TestReconcileTheDesiredDeploymentWithoutNetworking \
+            TestReconcileEnvironmentSourcesAndIsolatedOverwrite \
+            TestConvergeOptionalServiceAndIngressResources \
+            TestReportReadinessOnlyForTheLatestConvergedSpec \
+            TestRequireACurrentExecutionPodBeforeReportingReady \
+            TestAttributePodFailuresToTheCurrentUIDChainAndExecution \
+            TestConvertValuesWithoutPrecisionLoss \
+            TestSelectExactSecretRepresentations \
+            TestSelectLastWinningGroupItemDeterministically \
+            TestParseExplicitInstallationScope \
+            TestRunAScopedManagerWithAdmissionAndDeploymentReconciliation \
+            TestRecoverManagedResourcesThroughAPIEventsAndRestart \
+            TestRenderConfigurableCoordinatedInstallManifests \
+            TestRejectInvalidPackageSettings \
+            TestFailTheRequiredTestGateWhenAnyNamedSuiteIsAbsent \
+            TestDeliveredHTTPSampleFixturesMatchTheIssueContract
+      - name: Compile, test and build coordinated package
+        env:
+          IMAGE: paas-engine/operator:${{ github.sha }}
+          SOURCE_REVISION: ${{ github.sha }}
+          PLATFORM: linux/arm64
+          TARGET_NAMESPACES: phase1-acceptance
+          INGRESS_CLASS: traefik
+        run: make package
+      - name: Upload coordinated package
+        if: success()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: operator-${{ github.sha }}-linux-arm64
+          if-no-files-found: error
+          path: |
+            modules/operator/bin/package/operator-image.tar
+            modules/operator/bin/package/install.yaml
+            modules/operator/bin/package/metadata.txt
