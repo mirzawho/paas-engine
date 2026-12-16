@@ -1,8 +1,8 @@
 # Application Operator
 
-This guide describes the implemented Phase 1 Operator and its historically reported local installation. The implementation branch is `codex/phase-1`, initially based on `053cc06137ea68095ac7c8d03e3d040a40166dc032da02e97d74368ac6b10680`. The installed local package has the historical evidence recorded below, separately from the published source and successful PR CI run. Two blocked HTTP samples, the unmet lossless-number criterion, and remaining evidence gaps prevent phase completion. The final review scope and remaining limitations are recorded with the exact prepared files.
+This guide describes the implemented Phase 1 Operator and its retained local installation. The implementation branch is `codex/phase-1`, initially based on `053cc06137ea68095ac7c8d03e3d040a40166dc032da02e97d74368ac6b10680`. Current independent live results, historical installation reports, the older successful PR CI run and the failed continuation CI are distinguished below. Two blocked HTTP samples, the unmet lossless-number criterion, and remaining evidence gaps prevent phase completion. The final review scope and remaining limitations are recorded with the exact prepared files.
 
-The source implements the Application CRD, fail-closed admission, a scoped Manager, Deployment/environment/network reconciliation, latest-Spec Status, and admission bootstrap. Native tests and real isolated API tests cover these paths, including resource events and Manager restart. Historical reports record installation of the coordinated Linux/arm64 package on the evaluated local k3s target under its own ServiceAccount, plus passing nginx HTTP, live networking transitions, process environment/overwrite, and bounded failure/recovery checks. Cathub/towaleti HTTP remain unverified. A build, envtest, or successful CI result does not establish actual process environment delivery, installation, or HTTP access.
+The source implements the Application CRD, fail-closed admission, a scoped Manager, Deployment/environment/network reconciliation, latest-Spec Status, and admission bootstrap. Native tests and real isolated API tests cover these paths, including resource events and Manager restart. Historical reports record installation of the coordinated Linux/arm64 package on the evaluated local k3s target under its own ServiceAccount, plus passing nginx HTTP, live networking transitions, process environment/overwrite, and bounded failure/recovery checks. Distinct current independent live assessments are recorded below; they recheck bounded behavior using the retained installation, not a newly built package or fresh installation. Cathub/towaleti HTTP remain unverified. A build, envtest, or successful CI result does not establish actual process environment delivery, installation, or HTTP access.
 
 ## Purpose and architecture
 
@@ -241,6 +241,10 @@ Runtime uses in-cluster credentials from its own ServiceAccount. It has no impli
 
 The commands below are the implemented production path. The coordinated package build and staged installation below have historical success reports on the evaluated local target. Broader phase acceptance remains incomplete; the evidence section records limits. A local package does not depend on publishing a GitHub workflow. The successful PR CI run uploaded a separate coordinated artifact identified below; download and read-only inspection succeeded, but that package has not been installed or executed.
 
+### Fresh installation path
+
+The following source-build/bootstrap/runtime procedure is separate from the bounded existing-installation repeat below. It was not freshly executed in the current assessment; the strict numeric RED prevents claiming a new successful complete package gate.
+
 Prebuilt consumers need ready k3s, kubectl, a compatible Linux node architecture, permission to install CRDs/RBAC, and an approved target scope. Go, Git, Docker with Buildx, and the pinned generators are source-build requirements. HTTP also requires an existing Ingress Controller and reachable entrypoint.
 
 For a source build, run from the product root after selecting an image tag and an identifiable source revision. A dirty checkout requires an explicit content-snapshot identifier; a clean checkout may use its commit. Use a unique tag for the evaluated source. The defaults are Linux/arm64, namespace `phase1-acceptance`, and ingress class `traefik`; override them for the destination.
@@ -297,6 +301,84 @@ The bootstrap Job uses its own ServiceAccount to create missing target namespace
 
 This is the initial-install procedure. The fixed-name bootstrap Job is immutable after creation. Before changing bootstrap image/settings or repairing invalid/expired managed certificates, an administrator must inspect the existing managed Job and deliberately recreate that Job; do not delete foreign objects or namespaces to overcome an install conflict. Job recreation alone does not rotate valid certificates. Runtime rollout and admission trust must be checked again after certificate repair; expiry can cause an admission outage until repair completes.
 
+### Existing retained installation: bounded idempotent repeat
+
+This is **not** the fresh-install procedure, an upgrade, or permission to execute either one. It describes the narrower operation independently exercised below. If identities/settings differ, stop and obtain a separately approved change plan; do not repair drift, replace images, recreate a Job, or apply the complete manifest to make this case pass.
+
+**Read-only eligibility and security prerequisites:**
+
+1. Confirm the explicitly authorized local target/context, namespace and object identities without switching a default context. Match the retained archive, manifest, node image/config, executable, current Operator Deployment and owned Pod/ReplicaSet chain to the retained identities in the evidence section. Host image presence or an unrelated CI archive is insufficient.
+2. Verify designated bootstrap Job/owned-Pod/ServiceAccount image and argument correspondence, runtime ServiceAccount, and the relevant allowed/denied permissions. Permission-review requests do not execute a bootstrap install. Impersonated permission queries require their own authorization; never infer that authority from administrator access. Do not read Secret data, credentials, environment values or unrelated process state.
+3. Require the Operator's existing Spec/image, one available replica and verified owned Pod before proceeding. Preserve the current namespace, CRD, RBAC, webhook, TLS and bootstrap Job. Use an already available Python 3 interpreter for the standard-library-only guard below; missing tooling is a reason to pause, not install it silently. Keep working captures private and out of source.
+
+**Separately authorized mutations:** the only persisted Kubernetes write in this repeat is the existing `apps/v1 Deployment paas-system/operator`, selected from the exact retained manifest. The separately approved node operation is import of the same retained archive through the bundled containerd command above, followed by node identity verification. Neither operation is authorized by this guide alone. Do not apply all manifest documents, use the bootstrap/runtime label selectors, change scope/class/settings, or infer fresh CRD/RBAC/admission/bootstrap installation from this repeat.
+
+After approval and the read-only checks, replace every placeholder. The guard selects one exact Deployment document, checks server dry-run against the stored complete Spec and UID **before** actual apply, then confirms the same Spec/UID, available replica and Operator Pod UID. Server dry-run is a non-persisting API write request and is part of this authorized mutation phase, not the read-only phase.
+
+```sh
+python3 - "<KUBE_CONTEXT>" "<RETAINED_INSTALL_MANIFEST>" \
+  "<VERIFIED_OPERATOR_POD>" "<PRIVATE_WORK_DIRECTORY>" <<'PY'
+import hashlib, json, pathlib, re, subprocess, sys, tempfile
+context, manifest, pod_name, private_dir = sys.argv[1:]
+raw = pathlib.Path(manifest).read_bytes()
+if hashlib.sha256(raw).hexdigest() != "7b60f934caf5575cc712155f3621754bcaf201412b8f7f9361338a7c7af96417":
+    raise SystemExit("Retained manifest identity differs; no apply")
+documents = [d for d in re.split(r"(?m)^---\s*$", raw.decode())
+             if re.search(r"(?m)^kind: Deployment\s*$", d)]
+if (len(documents) != 1 or "\n  name: operator\n" not in documents[0]
+        or "\n  namespace: paas-system\n" not in documents[0]
+        or not re.search(r"(?m)^apiVersion: apps/v1\s*$", documents[0])):
+    raise SystemExit("Deployment allowlist is ambiguous; no apply")
+if not pathlib.Path(private_dir).is_dir():
+    raise SystemExit("Approved private working directory is unavailable")
+def kub(*args):
+    result = subprocess.run(["kubectl", "--context", context, *args],
+                            capture_output=True, text=True)
+    if result.returncode:
+        raise SystemExit("Approved request failed; inspect privately, do not retry apply blindly")
+    return json.loads(result.stdout)
+def controller(obj):
+    return next((r for r in obj["metadata"].get("ownerReferences", [])
+                 if r.get("controller")), {})
+def available(obj):
+    return (obj["spec"].get("replicas") == 1
+            and obj.get("status", {}).get("availableReplicas") == 1)
+before = kub("-n", "paas-system", "get", "deployment", "operator", "-o", "json")
+pod = kub("-n", "paas-system", "get", "pod", pod_name, "-o", "json")
+owner = controller(pod)
+if owner.get("kind") != "ReplicaSet":
+    raise SystemExit("Verified Operator Pod ownership differs; no apply")
+rs = kub("-n", "paas-system", "get", "replicaset", owner["name"], "-o", "json")
+rs_owner = controller(rs)
+if (rs["metadata"]["uid"] != owner["uid"] or rs_owner.get("kind") != "Deployment"
+        or rs_owner.get("name") != "operator" or rs_owner.get("uid") != before["metadata"]["uid"]
+        or before["spec"]["template"]["spec"].get("serviceAccountName") != "operator"
+        or pod["spec"].get("serviceAccountName") != "operator" or not available(before)):
+    raise SystemExit("Existing identity/availability prerequisite differs; no apply")
+with tempfile.TemporaryDirectory(prefix="operator-repeat-", dir=private_dir) as working:
+    selected = pathlib.Path(working) / "operator-deployment.yaml"
+    selected.write_text(documents[0])
+    selected.chmod(0o600)
+    planned = kub("apply", "--dry-run=server", "-f", str(selected), "-o", "json")
+    expected_identity = ("apps/v1", "Deployment", "paas-system", "operator")
+    identity = (planned.get("apiVersion"), planned.get("kind"),
+                planned["metadata"].get("namespace"), planned["metadata"].get("name"))
+    if (identity != expected_identity or planned["metadata"].get("uid") != before["metadata"]["uid"]
+            or planned["spec"] != before["spec"]):
+        raise SystemExit("Server dry-run changes identity or Spec; actual apply withheld")
+    applied = kub("apply", "-f", str(selected), "-o", "json")
+after = kub("-n", "paas-system", "get", "deployment", "operator", "-o", "json")
+after_pod = kub("-n", "paas-system", "get", "pod", pod_name, "-o", "json")
+if (any(o["spec"] != before["spec"] or o["metadata"]["uid"] != before["metadata"]["uid"]
+        for o in (applied, after))
+        or after_pod["metadata"]["uid"] != pod["metadata"]["uid"] or not available(after)):
+    raise SystemExit("Idempotence/availability changed; stop and report without rollback or broader writes")
+print("Deployment-only idempotence verified; no fresh installation claimed")
+PY
+```
+
+The evaluated helper performed the same document allowlist, dry-run/Spec/UID gate and idempotent apply checks. The guarded example above is an explicit repeat procedure, not a claim that every illustrative command block was separately executed. Retained fixtures, identities and RBAC must remain unchanged; cleanup may remove only newly created task artifacts/resources under their own authorization and UID checks. The complete fresh-install procedure remains a different operation.
+
 For ordinary HTTP use, determine `<HTTP_ENTRYPOINT>` from the installed Ingress Controller. The environment administrator maintains hosts mappings such as `<HTTP_ENTRYPOINT> nginx.local cathub.local towaleti.local`. This procedure does not edit `/etc/hosts`. No application HTTPS, special env, public domain, or URL suffix with internal port is required.
 
 ## Usage and Status
@@ -324,7 +406,7 @@ This is not an Operator, CRD, or Namespace removal procedure. Recreate the exact
 
 Status exposes `status.observedGeneration` and a `Ready` condition in `status.conditions`, including its own `observedGeneration`. Ready requires converged required resources, a current owned nonterminating execution Pod, observed Deployment generation, and a complete available latest rollout. Deployment enforces `minReadySeconds: 10`. Application and Deployment generations are independent. An old healthy rollout or stale availability with no current execution is insufficient. Ready does not guarantee application health or HTTP.
 
-Status writes use the subresource only on change. Current reasons are `Ready`, `Progressing`, `OwnershipConflict`, `PermissionDenied`, `ReconcileFailed`, `ImagePullFailed`, `ContainerPreparationFailed`, `CrashLoopBackOff`, `OOMKilled`, and `ProcessExited`. Messages exclude environment values and raw container errors. Failure attribution follows Pod → ReplicaSet → Deployment → Application controller UIDs and the current template, so old execution failures do not diagnose a new one. Native and isolated API checks cover these rules; corresponding live checks are historically reported. HTTP remains an independent observation; the two blocked sample outcomes remain explicit.
+Status writes use the subresource only on change. Current reasons are `Ready`, `Progressing`, `OwnershipConflict`, `PermissionDenied`, `ReconcileFailed`, `ImagePullFailed`, `ContainerPreparationFailed`, `CrashLoopBackOff`, `OOMKilled`, and `ProcessExited`. Messages exclude environment values and raw container errors. Failure attribution follows Pod → ReplicaSet → Deployment → Application controller UIDs and the current template, so old execution failures do not diagnose a new one. Native and isolated API checks cover these rules; earlier live checks are historically reported. The distinct current live assessments and their failure-attribution limits are recorded below. HTTP remains an independent observation; the two blocked sample outcomes remain explicit.
 
 ## Networking and three acceptance samples
 
@@ -398,11 +480,57 @@ This continuation is based on `f63f85a561fb9307d4eecd5f9125305aae6090995da986392
 
 The final-API diagnostic trace observes exact outbound numeric literals but rounding already present in CREATE/UPDATE admission `request.Object.Raw`, before the production Handler. Direct read-only Etcd gateway reads of only the synthetic Application's exact storage key confirm rounded stored JSON. Raw Get, actual typed-client Get, production env conversion/selection, and generated ConfigMap/Secret values show no additional numeric loss; dedicated Pod-template references and controller ownership were checked, not workload execution. This bounds the first observed change before the Handler, not the exact internal normalization operation or a universal Kubernetes limitation. See the [issue #5 decision brief](https://github.com/mirzawho/paas-engine/issues/5#issuecomment-7767007906).
 
-The original lossless-number criterion remains unmet. The strict test is retained without weakening, substitution, or skips, and all three new suites are included among the 25 named suites required by the existing generic discovery guard. The current full integration gate fails on the precision assertions; consequently the coordinated package gate cannot pass until a contract-compliant fix or an explicit owner contract decision is independently validated. No numeric API change, new image/package build or execution, installation, remote workflow run, new live acceptance result, or phase completion is claimed.
+The original lossless-number criterion remains unmet. The strict test is retained without weakening, substitution, or skips, and all three new suites are included among the 25 named suites required by the existing generic discovery guard. The current full integration gate fails on the precision assertions; consequently the coordinated package gate cannot pass until a contract-compliant fix or an explicit owner contract decision is independently validated. No numeric API change, new Operator image/package build, fresh installation, or phase completion is claimed. The current live evidence and failed continuation CI below are separate results, not satisfaction of the numeric criterion.
+
+### Current independently verified live evidence (2026-12-16)
+
+The [current environment/acceptance assessment](https://github.com/mirzawho/paas-engine/issues/2#issuecomment-7767857830) records independent LIVE-EVAL checks at `2026-12-16T10:35:32Z`–`2026-12-16T10:40:03Z`, tied to source `f5e1fe3454560ede62606fa73a48e1ba237c022c7d46dcfd9d975a43b43ce877`. Its 52 runtime/build-source paths remain unchanged in the integration preparation. This is newly verified execution of the retained installed package, not recovery of the older raw reports or installation of the downloaded CI artifact.
+
+Retained package identity: image config `sha256:b229027b2bcb8a9882c3005e1621f0b8b0188b1ac8bf02c8a71e7151dbc8b231`; executable SHA256 `88d7c5f1dfe1d7092488c50ceffd0ce69577e10da95eb851deedefd0ef56d876`; Operator archive SHA256 `87d6e65952bfb288fc137afd53a9753dbd19428e80e2842d0fa2170becf5fa0a`; manifest SHA256 `7b60f934caf5575cc712155f3621754bcaf201412b8f7f9361338a7c7af96417`. These are the retained local package identities, not the CI archive/manifest identities below. The later follow-up re-imported this same archive; it did not build a new image.
+
+| Initial current independent observation | Result and boundary |
+|---|---|
+| Exact HTTP samples | Nginx returned HTTP `200` with `Welcome to nginx!` through its own routing chain, image digest `sha256:de707b1306d43065f013aa76e07e2730dc380dd813e45cfd4d36a3cd54fc195d`. Cathub returned HTTP `503` with no matching arm64 image; towaleti returned HTTP `503` with registry HTTP `401`. Original fixtures were preserved; neither blocked sample passed HTTP/page acceptance. |
+| Latest readiness | Independently measured `10.258` seconds of continuous readiness and checked Deployment availability/latest-Spec Application Ready. Healthy old A did not make Spec B ready; B stayed unready until a fresh current ownership chain became ready. Ready is not an HTTP-health guarantee. |
+| Process recovery | Exit `0`, exit `1`, and OOM/`137` were observed with replicas `1` and Kubernetes `Always` recovery. The sampled Application reason was `Progressing`; specific exit/OOM Application diagnosis reasons are not claimed as directly observed. |
+| Preparation failure | A temporary namespace-Role restriction produced actual `CreateContainerConfigError` and Application `PermissionDenied`; restoring permission recovered without changing Spec. |
+| Ownership, recreation, and cleanup | Five owned-resource recreation checks, real garbage collection, two-namespace and fresh-UID isolation preserved foreign resources. Three Go suites/two subtests passed in `81.783` seconds, with additional manual scenarios and cleanup of twelve newly created fixtures; retained fixtures were preserved. |
+
+FINAL-LIVE-EVAL independently passed all six targeted follow-up scenarios at `2026-12-16T10:59:50Z`–`2026-12-16T11:02:08Z`, using the same source and unchanged task-only helper SHA256 `ac18b07feedf789837228c569c48944f176171ef7588ad5d65eef42dc08acd4d`. The sanitized six-result record has SHA256 `a9a310de08c498a93311bb22f0337dce09f312cc9df5e42023cd4477e788208b`; it is execution evidence, not a product dependency or an instruction to replay live mutations.
+
+| Final independent follow-up | Result and boundary |
+|---|---|
+| Designated identities and permissions | Twelve bootstrap permission queries passed after matching the retained Job, its owned Pod, designated ServiceAccount, image and bootstrap arguments. The runtime Operator's 27 checked permission expectations also passed. Permission queries did not read Secret contents or execute a new bootstrap installation; administrator access was not substituted for the designated identities. |
+| Non-base environment lifecycle | Explicit `overwrite: false` followed ConfigMap `public-a` → Secret `secret-b` → ConfigMap `public-c` → absent, with Application generations `1`–`4`, fresh processes and current owned key references. The old process and source were observed during `15`, `16`, and `15` samples respectively before natural retirement; no forced source/Pod deletion replaced that check. The independent control's Spec/generation, process, template and owned resource identities stayed unchanged. Synthetic sentinels were absent from checked metadata, Events and bounded logs; this is bounded evidence, not a universal no-disclosure guarantee. |
+| Retained archive/import and existing-installation repeat | Actual node import of the same archive exited `0` in `0.31` seconds. Node containerd/config and ELF identity matched the retained package above. Only `apps/v1 Deployment paas-system/operator` from that same retained manifest was applied, after server dry-run returned the identical stored Spec/UID. Actual apply was idempotent: no template/settings change or rollout. No CRD, RBAC, admission configuration or bootstrap Job was installed anew. |
+| Basic usage under the installed Operator's own SA | Actual kubectl Application create at CPU `100m`, valid edit to `200m`, latest Ready and kubectl Status inspection passed while the Operator reconciled under its own ServiceAccount. Invalid `99m` was rejected while prior Spec/generation, execution template and Pod UID remained intact. The Application input requests are not claimed to have been issued by the runtime SA itself. |
+| Serialized single-Manager restart | The old Manager Pod and its containerd task were both gone before scale-up to one replacement. A fresh owned fixture Service UID converged without an Application Spec/generation, execution-template or workload-Pod change. This was one evaluated serialized restart, not overlapping Managers. |
+| Image-availability recovery | The exact new alias became available through a node-verified fixture image; retry recovered in `24.10` seconds with the same Spec/generation and Application/Deployment/ReplicaSet/Pod UIDs, unchanged pull policy, replicas `1`, and `Always`. No Pod deletion, registry-server repair or node-policy change is claimed. |
+| Actual Operator nonroot identity | Runtime `ContainerStatus.user.linux` reported initial UID/GID `65532:65532`. This was not merely image/config inspection; no Operator exec or `/proc` fallback was used. |
+
+The six scenarios group archive/import and basic usage together. Final cleanup verified UID-guarded garbage collection of five newly created fixtures. The retained primary three Applications/Deployments/Pods kept their original UIDs, Specs and Application generation `1`; secondary/example fixture scopes were empty. Roles, RoleBindings and ServiceAccount UIDs were unchanged, and the Operator retained its original Spec/image with one available replica. A new Operator Pod UID was expected from the single serialized restart. An earlier helper convergence race exited `1`; it was a harness failure, not product RED, and the corrected full-convergence wait and independent rerun passed. The old-process sample counts are observations, not a required minimum dwell interval; the corrected wait must not declare success before full convergence.
+
+The final assessment technically accepted the behavior for #6, #9 and #14 and the bounded execution for #17. Whole-guide/procedure review for #17 remains pending for this document revision; no whole-phase acceptance follows. The current non-base #9 checks do not approve the separate `baseEnv` attachment design. Numeric precision, webhook and `baseEnv` material decisions remain unapproved. No fresh complete package gate or fresh CRD/RBAC/admission/bootstrap installation is claimed, and the older raw live reports remain unrecovered.
+
+### Current target numeric comparison
+
+Independent NUMERIC-TARGET-CONFIRM at `2026-12-16T11:10:38Z`–`2026-12-16T11:10:42Z` exercised the **final Application API** on actual `v1.37.1+k3s1`, not an assumed match to isolated `1.37.0`. Exact outbound JSON bytes were submitted using kubectl `create --raw`/Get and valid `replace --raw`/Get for one fresh Application at generations `1`→`2`. Python integer/Decimal comparisons avoided float conversion.
+
+| Exact numeric input | Actual server write response and subsequent Get, both operations |
+|---|---|
+| `9007199254740993` | `9007199254740993` |
+| `9223372036854775809` | `9223372036854776000` |
+| `1.0000000000000000000000000000000001` | `1` |
+
+Nested numeric values showed the same loss; string controls remained exact. The first observed changed boundary in **this live probe** is the raw server write response: it did not instrument admission or storage. The separate isolated `1.37.0` trace above observed loss before the production Handler and rounded Etcd bytes. Neither result proves universal impossibility or approves a replacement numeric contract. The live probe preserved the source and retained resource identities/Specs and completed UID-guarded fixture garbage collection. Sanitized result SHA256: `d57abce03e8c6d6510bb61549e70303ceca35d11b313bd721b2d74bdcfe6b6bb`. The [issue #5 decision brief](https://github.com/mirzawho/paas-engine/issues/5#issuecomment-7767007906) remains the unresolved architectural decision; no new API or test expectation is introduced here.
+
+### Current continuation CI
+
+[Run 49774565171](https://github.com/mirzawho/paas-engine/actions/runs/49774565171), job `validate-and-package`, **failed** for published head `f5e1fe3454560ede62606fa73a48e1ba237c022c7d46dcfd9d975a43b43ce877`, testing synthetic PR merge `2d6a11a3eb3fa4973ce3576a5bc75c54a1453944ab9e6da1af1c9e0ee2677761`. The compile/test/package step failed on eight strict numeric leaf subtests and twelve exact-number mismatches; coordinated artifact upload was skipped. This is actual continuation CI failure, not an expected pass. The older successful run below is historical and does not cover this head or a later preparation revision. Independent helper/foundation CI success does not establish full Operator or Phase acceptance.
 
 ### Historical package and CI evidence
 
-The installed production-input fingerprint is `4b0fb98bf061236489a41bd6b853900b42167ca4884791b18bab4956b6290492`, tagged `paas-engine/operator:phase1-4b0fb98bf061`. It hashes 53 sorted repository-relative production paths, each followed by NUL, file bytes, and NUL: module files excluding tests, testdata, acceptance harness, and experimental schema, plus the workflow. Documentation and mutable live-test code are outside that build-input identity. This local installation predates the PR; its exact build inputs remain identified by the production fingerprint above. The installation, live results, and API dry-run results below are historical reports; the original independent raw reports have not been recovered. No new installation or live execution is claimed.
+The installed production-input fingerprint is `4b0fb98bf061236489a41bd6b853900b42167ca4884791b18bab4956b6290492`, tagged `paas-engine/operator:phase1-4b0fb98bf061`. It hashes 53 sorted repository-relative production paths, each followed by NUL, file bytes, and NUL: module files excluding tests, testdata, acceptance harness, and experimental schema, plus the workflow. Documentation and mutable live-test code are outside that build-input identity. This local installation predates the PR; its exact build inputs remain identified by the production fingerprint above. The installation, live results, and API dry-run results below are historical reports; the original independent raw reports have not been recovered. They remain distinct from the current independent live assessments above. The historical 53-input fingerprint is not a newly calculated identity for later documentation/workflow additions; the retained executable identity is unchanged and no fresh installation is claimed.
 
 The historical PR source head for successful GitHub [run 49734990760](https://github.com/mirzawho/paas-engine/actions/runs/49734990760) was `f63f85a561fb9307d4eecd5f9125305aae6090995da9863924f2b48d1d78c8c2`, not a later continuation revision. The run completed successfully (`2026-12-16T06:27:23Z`–`2026-12-16T06:31:30Z`); `validate-and-package` and all its steps succeeded. The run API reports that source head as `head_sha`, but the workflow uses `github.sha` for image, source metadata, and artifact naming: the tested synthetic `refs/pull/21/merge` revision is `2d306ad0daf2d229c450da8863803e222cedf85e636a6d878abc0fdfa8f53c0c`, with base `053cc06137ea68095ac7c8d03e3d040a40166dc032da02e97d74368ac6b10680`. Later revisions require their own applicable CI evidence.
 
