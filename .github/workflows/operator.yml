@@ -74,7 +74,10 @@ jobs:
             TestRenderConfigurableCoordinatedInstallManifests \
             TestRejectInvalidPackageSettings \
             TestFailTheRequiredTestGateWhenAnyNamedSuiteIsAbsent \
-            TestDeliveredHTTPSampleFixturesMatchTheIssueContract
+            TestDeliveredHTTPSampleFixturesMatchTheIssueContract \
+            TestConvergeNetworkLifecycleThroughKubernetesAPI \
+            TestReportLatestExecutionStatusThroughKubernetesAPI \
+            TestPreserveLosslessNumbersThroughFinalApplicationAPI
       - name: Compile, test and build coordinated package
         env:
           IMAGE: paas-engine/operator:${{ github.sha }}
