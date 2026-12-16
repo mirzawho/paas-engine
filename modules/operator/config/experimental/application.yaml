@@ -1,0 +1,117 @@
+# Experimental only: deliberately incomplete validation; never install as the product CRD.
+{
+  "apiVersion": "apiextensions.k8s.io/v1",
+  "kind": "CustomResourceDefinition",
+  "metadata": {
+    "name": "applications.paas.mhmirzaei.ir"
+  },
+  "spec": {
+    "group": "paas.mhmirzaei.ir",
+    "scope": "Namespaced",
+    "names": {
+      "plural": "applications",
+      "singular": "application",
+      "kind": "Application",
+      "listKind": "ApplicationList"
+    },
+    "versions": [
+      {
+        "name": "v1alpha1",
+        "served": true,
+        "storage": true,
+        "schema": {
+          "openAPIV3Schema": {
+            "type": "object",
+            "properties": {
+              "spec": {
+                "type": "object",
+                "required": [
+                  "image",
+                  "resources"
+                ],
+                "properties": {
+                  "image": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "resources": {
+                    "type": "object",
+                    "required": [
+                      "cpu",
+                      "memory"
+                    ],
+                    "properties": {
+                      "cpu": {
+                        "type": "string",
+                        "minLength": 1,
+                        "x-kubernetes-validations": [
+                          {
+                            "rule": "isQuantity(self) && quantity(self).compareTo(quantity('100m')) >= 0",
+                            "message": "quantity must be at least 100m"
+                          }
+                        ]
+                      },
+                      "memory": {
+                        "type": "string",
+                        "minLength": 1,
+                        "x-kubernetes-validations": [
+                          {
+                            "rule": "isQuantity(self) && quantity(self).compareTo(quantity('64Mi')) >= 0",
+                            "message": "quantity must be at least 64Mi"
+                          }
+                        ]
+                      }
+                    }
+                  },
+                  "port": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 65535
+                  },
+                  "domain": {
+                    "type": "string",
+                    "nullable": true,
+                    "pattern": "^$|^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$"
+                  },
+                  "env": {
+                    "type": "array",
+                    "x-kubernetes-list-type": "atomic",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "name": {
+                          "type": "string"
+                        },
+                        "value": {
+                          "nullable": true,
+                          "x-kubernetes-preserve-unknown-fields": true
+                        },
+                        "secret": {
+                          "nullable": true,
+                          "x-kubernetes-preserve-unknown-fields": true
+                        },
+                        "overwrite": {
+                          "type": "boolean",
+                          "default": false
+                        }
+                      }
+                    }
+                  }
+                },
+                "x-kubernetes-validations": [
+                  {
+                    "rule": "!has(self.domain) || self.domain == '' || has(self.port)",
+                    "message": "nonempty domain requires port"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "spec"
+            ]
+          }
+        }
+      }
+    ]
+  }
+}
