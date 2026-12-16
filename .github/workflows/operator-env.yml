@@ -1,0 +1,48 @@
+name: Operator env
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: modules/operator
+    shell: bash
+
+env:
+  GOTOOLCHAIN: local
+  GOPROXY: 'off'
+
+jobs:
+  validate-env:
+    name: validate-env
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.3'
+          cache: false
+      - name: Check formatting
+        run: |
+          set -euo pipefail
+          unformatted="$(gofmt -l internal/env)"
+          if [ -n "$unformatted" ]; then
+            printf '%s\n' "$unformatted"
+            exit 1
+          fi
+      - name: Vet env helper
+        run: go vet ./internal/env
+      - name: Build env helper
+        run: go build ./internal/env
+      - name: Test env conversion and selection
+        run: go test -count=1 -v ./internal/env
