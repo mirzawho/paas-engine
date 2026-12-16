@@ -7,7 +7,8 @@ import (
 	"math/big"
 )
 
-// Item retains raw JSON so missing values and numeric precision survive decoding.
+// Item retains the JSON received by this helper, including value presence.
+// It cannot restore numeric precision already lost before API retrieval.
 type Item struct {
 	Name      string          `json:"name"`
 	Value     json.RawMessage `json:"value"`

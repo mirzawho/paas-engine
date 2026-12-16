@@ -1,0 +1,12 @@
+apiVersion: paas.mhmirzaei.ir/v1alpha1
+kind: Application
+metadata:
+  name: towaleti
+  namespace: phase1-acceptance
+spec:
+  image: ghcr.io/mirzawho/towaleti:latest
+  resources:
+    cpu: "500m"
+    memory: "512Mi"
+  port: 9000
+  domain: towaleti.local

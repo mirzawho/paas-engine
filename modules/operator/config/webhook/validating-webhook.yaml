@@ -1,0 +1,27 @@
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingWebhookConfiguration
+metadata:
+  name: operator-validating-webhook
+webhooks:
+  - name: applications.paas.mhmirzaei.ir
+    admissionReviewVersions:
+      - v1
+    failurePolicy: Fail
+    sideEffects: None
+    clientConfig:
+      service:
+        name: operator-webhook
+        namespace: paas-system
+        path: /validate-application
+        port: 443
+    rules:
+      - apiGroups:
+          - paas.mhmirzaei.ir
+        apiVersions:
+          - v1alpha1
+        operations:
+          - CREATE
+          - UPDATE
+        resources:
+          - applications
+        scope: Namespaced

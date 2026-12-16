@@ -1,0 +1,12 @@
+apiVersion: paas.mhmirzaei.ir/v1alpha1
+kind: Application
+metadata:
+  name: nginx
+  namespace: phase1-acceptance
+spec:
+  image: nginx:latest
+  resources:
+    cpu: "100m"
+    memory: "128Mi"
+  port: 80
+  domain: nginx.local

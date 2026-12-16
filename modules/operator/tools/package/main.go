@@ -1,0 +1,43 @@
+package main
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+)
+
+func main() {
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	var settings Settings
+	var namespaces string
+	flags := flag.NewFlagSet("package", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	flags.StringVar(&settings.Image, "image", "", "Operator image reference")
+	flags.StringVar(&namespaces, "namespaces", "", "Comma-separated target namespaces")
+	flags.StringVar(&settings.IngressClass, "ingress-class", "", "Ingress class name")
+	if err := flags.Parse(os.Args[1:]); err != nil || flags.NArg() != 0 {
+		return errors.New("invalid package renderer flags")
+	}
+	settings.Namespaces = strings.Split(namespaces, ",")
+	input, err := io.ReadAll(os.Stdin)
+	if err != nil {
+		return errors.New("installation input could not be read")
+	}
+	output, err := Render(input, settings)
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stdout.Write(output); err != nil {
+		return errors.New("installation output could not be written")
+	}
+	return nil
+}

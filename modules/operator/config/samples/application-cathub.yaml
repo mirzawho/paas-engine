@@ -1,0 +1,12 @@
+apiVersion: paas.mhmirzaei.ir/v1alpha1
+kind: Application
+metadata:
+  name: cathub
+  namespace: phase1-acceptance
+spec:
+  image: ghcr.io/mirzawho/cathub:latest
+  resources:
+    cpu: "500m"
+    memory: "512Mi"
+  port: 4000
+  domain: cathub.local

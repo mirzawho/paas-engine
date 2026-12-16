@@ -1,0 +1,5 @@
+bin/
+.git/
+config/
+tools/
+**/*_test.go
