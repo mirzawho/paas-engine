@@ -11,6 +11,24 @@ and [pure env helper delivery](https://github.com/mirzawho/paas-engine/pull/22)
 provide the development baseline retained below. Their acceptance does not
 establish runtime/API acceptance or whole-phase completion.
 
+**Later delegated design addendum (2026-12-16):** under the owner's explicit
+Phase 1 design/delivery delegation, the [existing product guide's decision
+record](../../docs/operator.md#phase1-design-decisions) now finalizes the bounded
+fail-closed webhook/internal TLS, same-namespace `baseEnv` kind/name, validated
+flags, bootstrap/runtime permission split and `observedGeneration`/`Ready`
+choices. Unsupported reference fields, including any `namespace`, are rejected;
+absent/null means no base. Missing sources fail preparation without fallback.
+The separate numeric decision alone did not approve these choices, and the new
+delegation is not retroactive approval of historical work. Manual invalid/expired
+certificate repair is convergent and outage-tolerant, not proactive/automatic
+renewal or atomic rotation; valid certificates are reused even near expiry.
+Listener readiness is not proof of CA trust or API-server reachability. No new runtime change, test/CI/live
+result, exact-package installation or whole-phase acceptance is claimed here.
+
+The final CI package explicitly targets `phase1-acceptance,phase1-secondary,operator-example`,
+matching the retained authorized scope so HTTP fixtures, managed isolation and
+mandatory guide examples can use the same exact CI archive and manifest.
+
 ## Versions and compatibility
 
 | Component | Pin |

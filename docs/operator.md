@@ -1,6 +1,6 @@
 # Application Operator
 
-This guide describes the implemented Phase 1 Operator and its retained local installation. The implementation branch is `codex/phase-1`, initially based on `053cc06137ea68095ac7c8d03e3d040a40166dc032da02e97d74368ac6b10680`. Current independent live results, historical installation reports, the older successful PR CI run and the failed continuation CI are distinguished below. The [owner's 2026-12-16 numeric contract decision](#numeric-contract-decision) supersedes the arbitrary-precision JSON-number requirement; it does not repair the historical failure or establish current CI success. Two blocked HTTP samples, remaining material decisions and evidence gaps still prevent phase completion. The final review scope and remaining limitations are recorded with the exact prepared files.
+This guide describes the implemented Phase 1 Operator and its retained local installation. The implementation branch is `codex/phase-1`, initially based on `053cc06137ea68095ac7c8d03e3d040a40166dc032da02e97d74368ac6b10680`. The [numeric decision](#numeric-contract-decision) and [later delegated design decisions](#phase1-design-decisions) are dated separately from execution evidence. The latter finalize the existing bounded webhook, base attachment, configuration and Status choices; they do not retroactively approve earlier work or establish new test, CI, package-installation or HTTP success. Historical failures and unperformed checks remain explicit. Current delivery still needs independent review and the remaining execution gates; Phase 1 is not declared complete.
 
 The source implements the Application CRD, fail-closed admission, a scoped Manager, Deployment/environment/network reconciliation, latest-Spec Status, and admission bootstrap. Native tests and real isolated API tests cover these paths, including resource events and Manager restart. Historical reports record installation of the coordinated Linux/arm64 package on the evaluated local k3s target under its own ServiceAccount, plus passing nginx HTTP, live networking transitions, process environment/overwrite, and bounded failure/recovery checks. Distinct current independent live assessments are recorded below; they recheck bounded behavior using the retained installation, not a newly built package or fresh installation. Cathub/towaleti HTTP remain unverified. A build, envtest, or successful CI result does not establish actual process environment delivery, installation, or HTTP access.
 
@@ -44,6 +44,59 @@ Synthetic examples (input JSON → resulting environment text):
 | `["9223372036854775809",{"n":"1.0000000000000000000000000000000001"}]` | Compact JSON with those exact decoded string contents and string kinds; equivalent escaping/key order is allowed |
 
 The updated contract and regression expectations require independent review and actual current-version checks. No new CI, package, installation or whole-phase success is claimed by this decision. Historical reports below retain their original time/version boundaries; their old numeric failures are not evidence that the new string contract has passed. Webhook/`baseEnv`/configuration decisions and the remaining HTTP/evidence blockers are separate.
+
+<a id="phase1-design-decisions"></a>
+
+## Delegated Phase 1 design decisions (2026-12-16)
+
+**Authority and chronology:** the owner subsequently authorized full Phase 1 delivery and delegated finalization of existing bounded choices, without a new architecture, dependencies, API-server codec fork, custom serving or custom storage. Acting as Generator under that authority, this record finalizes the choices below after inspecting source at `d850836deede5397354bfbd6b37b4a89e04fc66506a05cc2ce73ee197bef7bc2`. It is a new dated decision, **not** recovered historical approval, independent acceptance, or evidence that a check ran. Earlier statements below that approval had not been recovered describe the earlier assessment. The numeric decision alone still does not approve these choices; this separate delegation does.
+
+| Decision | Final bounded choice and rationale | Source / affected issue criteria |
+|---|---|---|
+| Pre-storage validation | Retain the standard Application CRD plus the existing validating webhook for complete input checks, including presence-sensitive and heterogeneous fields. Reconcile-time validation is not a substitute. Fail closed on Application create/update; do not intercept the Status subresource. | `internal/admission/validation.go`, `internal/bootstrap/bootstrap.go`; #5 AC-1–AC-6; #15 AC-5; #20 AC-5 |
+| Base attachment | Retain optional `spec.baseEnv: {kind, name}` for exactly one source in the Application namespace, consumed through `envFrom`. No namespace field, discovery, cross-namespace lookup, source adoption or manually attached template reference. | `api/v1alpha1/application_types.go`, `internal/controller/environment.go`; #5 input validation; #10 AC-1–AC-5; #18 AC-4; #20 AC-5 |
+| Configuration / installation | Retain explicit `--namespaces` and `--ingress-class`, the existing validated auxiliary flags, separate bootstrap/runtime ServiceAccounts and staged package installation. Scope cache and runtime Roles to the same configured namespaces. | `internal/operator/config.go`, `cmd/main.go`, `tools/package/render.go`, `config/bootstrap/`, `config/rbac/`; #6 AC-1–AC-5; #15 AC-3–AC-5; #17 AC-1–AC-4 |
+| Status | Finalize `status.observedGeneration` and a primary `Ready` condition with condition `observedGeneration`, reason and safe message, through the Status subresource. Keep current-template and controller-UID-chain attribution, independent generation counters and complete Deployment availability with `minReadySeconds: 10`. No stop field, health guarantee, timer or retry counter. | `api/v1alpha1/application_types.go`, `internal/controller/status.go`; #5 AC-6; #13 AC-1–AC-6; #18 AC-5 |
+| Admission TLS lifecycle | Retain bootstrap-generated internal PKI and administrator-driven invalid/expired certificate repair described below. Reuse valid material, including near expiry. No proactive renewal, automatic renewal controller, atomic repair or zero-downtime guarantee is introduced. | `internal/bootstrap/bootstrap.go`, `internal/operator/manager.go`, `config/manager/`; #5 validation/installability; #6 bootstrap; #15 AC-5; #17 AC-1–AC-4; #20 AC-3–AC-5 |
+
+Source paths in this table are relative to `modules/operator/`. This is the existing product guide's decision record, not a new process or acceptance framework. Existing behavior appears sufficient for these bounded choices; missing coverage must be tested before deciding whether a runtime correction is necessary. A failing meaningful behavior test precedes any such correction. No behavior/API/schema/dependency change is made by this record.
+
+**Delivery configuration addendum:** the final CI package scope is explicitly `phase1-acceptance,phase1-secondary,operator-example`, with the existing synthetic ingress class `traefik`. These are the same three already-authorized scopes of the retained installation. The one workflow setting change lets the exact CI artifact support the required HTTP fixtures, two managed same-name executions and mandatory complete guide examples in `operator-example`, without a local manifest variant or additional privileges beyond the retained scope. The renderer already supports a list and emits one Role/Binding per normalized target. No new CI input, runtime flag, CRD field or permission kind is needed. All three required sample YAMLs remain unchanged in `phase1-acceptance`. This setting change still requires current CI/artifact checks and exact-artifact installation; earlier one-scope CI success does not validate the changed artifact.
+
+### Explicit reference validation and lifecycle
+
+- Absent or explicit null `baseEnv` means no base. A supplied object requires both nonempty `kind` and `name`; kind is exactly `ConfigMap` or `Secret`, and name is a DNS subdomain. Empty/partial objects, wrong types and unsupported fields are invalid before storage. In particular, **any supplied `namespace` field is rejected**, including one equal to the Application namespace. It must not be ignored or reinterpreted as a local reference. The CRD preserves unknown fields on this reference object so the admission validator can reject them. This strict reference shape does not restrict arbitrary JSON inside `env[].value`.
+- Syntactically valid references need not exist at admission time. Existence, read permission and nontermination are reconciliation prerequisites. A missing, denied or terminating source prevents successful preparation and latest-Spec Ready, without updating the prior Deployment template or silently substituting an empty base, another kind, another namespace or a similarly named source. Existing Pods may continue, but their continued availability is not a new successful preparation.
+- A source created or restored later can recover the unchanged Spec. Events match exact kind/name and namespace; direct reads obtain data only for the selected reference. Source resourceVersion changes update the execution template and permit a fresh process without an Application Spec change. Metadata-only updates can therefore roll execution too. Environment changes do not alter an already running process in place.
+- A valid kind/name change selects the new required source. If it is missing, preparation fails rather than falling back to the old reference. Removing the attachment (absent/null) removes its `envFrom` and managed base-version annotation; the remaining selected values are prepared normally and rolled out. Neither operation changes or deletes the external base or another consumer.
+- The base remains unchanged, including data, metadata, immutable setting and OwnerReferences, even when it happens to be Application-owned. Only separate dedicated sources hold effective overlay keys. Existing Secret-group/last-item/winning-overwrite rules remain unchanged: a same-name base key wins for absent/false overwrite; true supplies this Application's selected value through a dedicated key reference. No same-name key means normal selected-input behavior.
+- Base consumption requires `get` plus metadata `list/watch` within configured namespaces; it adds no source-mutation permission. Runtime already needs create/patch/delete for its dedicated ConfigMaps/Secrets. Kubernetes RBAC does not distinguish external bases from dedicated objects of the same kind: **source nonmutation is enforced by reconciliation, not a per-base RBAC denial**. Do not claim object-level write isolation or add cross-namespace/cluster-wide access.
+
+### Admission Service, trust and readiness
+
+Bootstrap prepares the managed Secret `paas-system/operator-webhook-tls` and cluster-scoped `operator-validating-webhook`. Its CA is self-signed; a separate serving certificate/key has server-auth usage and both DNS names `operator-webhook.paas-system.svc` and `operator-webhook.paas-system.svc.cluster.local`. Both certificates expire 365 days after generation, with a five-minute NotBefore allowance. Bootstrap verifies the key pair, current trust/validity and Service names before reuse and publishes that CA in `clientConfig.caBundle`. Private keys exist only in the TLS Secret/mount, not source or package files.
+
+The runtime-stage ClusterIP Service `paas-system/operator-webhook` selects the Operator Pods and routes TCP `443` to named port `webhook` (`9443` in the delivered Deployment). The webhook path is `/validate-application`; timeout is ten seconds and `failurePolicy` is `Fail`. Its rules cover namespace-scoped `applications` CREATE/UPDATE across namespaces, not `applications/status`. Admission scope is broader than the Manager's configured reconciliation scope; installation scope is not user/business authorization.
+
+Bootstrap Job `Complete` means namespace/PKI/trust preparation finished, **not** that the Service exists or runtime admission is reachable. The runtime stage creates the Service, CRD, namespace Roles/Bindings and Deployment only after bootstrap. Wait for CRD Established and runtime rollout; then exercise a synthetic valid and invalid admission request through the API server. Missing cert files or an unusable key pair prevent webhook startup. `/healthz` is process liveness; `/readyz` uses controller-runtime's listener StartedChecker, which performs a local TLS dial without CA/hostname verification. It is **not** a certificate-expiry, CA-trust, Service-routing or API-server reachability check. Expired or mismatched-trust material can leave listener readiness green while actual admission fails.
+
+An unavailable endpoint, expired/untrusted certificate, wrong CA bundle or broken Service route must not allow Application create/update through an admission bypass. Reads, Status writes and existing Kubernetes executions are separate; the Operator does not zero replicas or stop an existing execution because admission is unavailable. Namespace/RBAC/PKI failures stop bootstrap or preparation and must be reported as failures, not installation success.
+
+### Bounded manual certificate repair
+
+Automatic/proactive renewal, expiry scheduling and zero-downtime CA rollover are not provided. The administrator must monitor the **public** certificate expiry through an approved, non-disclosing inspection path and plan for maintenance. Rerunning bootstrap while certificates remain valid reuses them; it is **not renewal**, even near expiry. No valid-Secret retirement/invalidation procedure is introduced to force early rotation.
+
+For invalid/expired **managed** material, deliberately recreate only the inspected completed fixed-name bootstrap Job from the matching package using the [identity/UID guard](#existing-package-preflight); bootstrap repairs the pair and CA trust. Verify the Secret/webhook names, namespace where applicable, managed marker and nontermination before maintenance; refuse foreign/replaced resources. Do not delete/adopt a foreign Secret or webhook or call that conflict success. These are administrator maintenance actions requiring separate execution authorization, not commands to run against an inferred target. No Namespace, CRD, Application or Secret removal is part of this repair.
+
+Use the same coordinated image/settings and bootstrap permissions, wait for Job success, then serialize only the verified Operator Deployment down/up using the [single-Manager procedure](#existing-package-preflight): UID/resourceVersion-guard its scale to zero, wait until all old controlled Pod UIDs **and containerd tasks** are gone, then apply the unchanged matching artifact runtime stage to restore one Manager serving the repaired pair. Do not use an overlapping rolling restart. The pinned server watches mounted cert files, but the procedure does not rely solely on projection/reload timing. Wait for runtime rollout/listener readiness and verify actual API-server admission again (valid request accepted, invalid request rejected before storage, Status still independent). Secret repair and webhook CA patch are separate API writes, **not an atomic transaction**. A permission/conflict failure can leave managed partial repairs and temporary trust mismatch; report the error, restore the authorized prerequisite and rerun bootstrap to converge the managed pair/trust, then repeat runtime/admission checks. Do not demand rollback or invent an all-or-nothing guarantee. This bounded maintenance procedure accepts an Application write outage and must not disable `failurePolicy: Fail`. Do not bypass validation, mutate foreign resources or report success based solely on Job Complete or `/readyz`.
+
+The existing bootstrap tests cover valid no-write reuse and malformed/expired managed repair with coordinated trust. They do not by themselves prove the complete Job-replacement/runtime-restart sequence, Service routing, readiness failure cases or exact-package installation. Targeted synthetic lifecycle coverage and actual authorized package/install evidence remain delivery requirements; this record does **not** claim they passed. Missing valid base references use the existing safe generic `ReconcileFailed` reason, while read denial uses `PermissionDenied`; no new missing-reference Status reason is introduced.
+
+### Evidence and continuation boundary
+
+The authoritative cached PR snapshot for head `d850836deede5397354bfbd6b37b4a89e04fc66506a05cc2ce73ee197bef7bc2` reports all four PR checks successful and artifact download/inspection. Those are prior-head results, not a new execution or validation of this uncommitted decision documentation. Failed numeric runs and the later asset-download failure retain their original outcomes. No current CI, live, fresh-install or whole-phase success is added here.
+
+The retained HTTP sample outcomes below are historical observations, not a fresh external-image availability assessment. Cathub and towaleti need independent current rechecks and the unchanged original HTTP/page/routing criteria; no fixture substitution, rebuild, credential or architecture change is implied. #16 still requires actual authorized main/dispatch runs and a controlled required-check failure; design authority is not execution evidence. Planner owns test-gap assignment, current-version checks, exact-package installation, independent review and later authorized delivery.
 
 ## Source development
 
@@ -102,7 +155,7 @@ Live tests clean up only resources newly created by that invocation. Matching pr
 
 ## Application input contract
 
-The following describes the current CRD/webhook implementation, with the [approved exact-string contract](#numeric-contract-decision). The decision does not approve the webhook or `baseEnv` design. The experimental research schema in the research record below is separate from the product CRD.
+The following describes the current CRD/webhook implementation, with the [approved exact-string contract](#numeric-contract-decision) and [separately finalized bounded design](#phase1-design-decisions). The experimental research schema in the research record below is separate from the product CRD.
 
 | Field | Required meaning |
 |---|---|
@@ -114,7 +167,7 @@ The following describes the current CRD/webhook implementation, with the [approv
 | `env[].value` | Any JSON type. Preserve decoded string contents, including numeric-looking strings and strings nested in arrays/objects. Top-level strings become text; booleans/numbers become text; arrays/objects become compact semantic JSON; explicit null becomes the exact text `null`. Numbers use existing Kubernetes-native precision without an arbitrary-precision guarantee. Missing value and empty string are distinct from null. Lexical JSON formatting is not promised. |
 | `env[].secret` | Optional boolean, number, string, or null. Only boolean true, numeric one, and exact string `"true"` select Secret. Other permitted values select ConfigMap; string `"1"` is not numeric one. No default. |
 | `env[].overwrite` | Optional boolean, default false. Preserve the winning item's setting. It does not authorize mutation of a shared base. |
-| `baseEnv` | Optional single source object with required `kind` (`ConfigMap` or `Secret`) and DNS-subdomain `name`. It refers only to the Application's namespace. The source is consumed through `envFrom` without changing its data, metadata, or ownership. |
+| `baseEnv` | Optional; absent/null means none. Otherwise exactly `kind` (`ConfigMap` or `Secret`) and DNS-subdomain `name` are required. Unsupported fields, including any `namespace`, are rejected before storage. Resolve only in the Application namespace; a missing/unreadable/terminating source fails preparation rather than substituting another base. Consume through `envFrom` without changing source data, metadata, immutable setting or ownership. |
 
 Do not add defaults for port, domain, the env list itself, or secret.
 
@@ -215,7 +268,7 @@ This table describes direct pure-helper input, not an exact-number API oracle or
 
 ## Explicit base environment attachment
 
-This complete synthetic example documents the implemented same-namespace ConfigMap attachment, whose explicit owner-approval provenance has not been recovered. Include `operator-example` in the configured installation scope first. Historical acceptance reports describe two-consumer ConfigMap base preservation and per-Application overwrite using synthetic process values. This guide example is independently complete; exact example commands still need their own evidence.
+This complete synthetic example uses the implemented same-namespace ConfigMap attachment, now finalized by the [separate delegated decision](#phase1-design-decisions). Approval had not been recovered during the earlier assessment; the new decision does not retroactively change that history. Include `operator-example` in the configured installation scope first. Historical acceptance reports describe two-consumer ConfigMap base preservation and per-Application overwrite using synthetic process values. This guide example is independently complete; exact example commands still need their own evidence.
 
 ```yaml
 apiVersion: v1
@@ -261,7 +314,11 @@ The process should receive `COLOR=green` and `SHARED=unchanged`. The ConfigMap r
 | `--webhook-port` | Internal HTTPS listener, default `9443`. |
 | `--health-address` | Health listener, default `:8081`; `/healthz` and `/readyz`. |
 
-Runtime uses in-cluster credentials from its own ServiceAccount. It has no implicit kubeconfig/default-context fallback. Admission TLS is internal infrastructure, separate from application HTTPS, which is outside Phase 1. Bootstrap creates a one-year self-signed certificate and reuses valid managed material. Rerunning bootstrap repairs invalid or expired managed material; rerunning while it remains valid does not renew it. Automatic renewal and a proactive rotation procedure are not implemented or exercised. An unavailable or untrusted admission endpoint fails Application create/update closed; Status remains a separate subresource.
+Runtime uses in-cluster credentials from its own ServiceAccount. It has no implicit kubeconfig/default-context fallback. Admission TLS is internal infrastructure, separate from application HTTPS, which is outside Phase 1. Bootstrap creates a one-year CA/serving pair and reuses valid managed material, including near expiry. Rerunning bootstrap repairs invalid or expired managed material; rerunning while it remains valid does not renew it. The [delegated decision](#phase1-design-decisions) finalizes bounded administrator-driven repair with completed-Job replacement and explicit runtime restart, not proactive/automatic renewal or proof of execution. An unavailable or untrusted admission endpoint fails Application create/update closed; Status remains a separate subresource.
+
+Flag validation runs before in-cluster client setup, including bootstrap mode: reject unknown flags, positional arguments, empty/invalid namespace entries, invalid/blank ingress class, whitespace-only certificate directory, webhook ports outside `1..65535`, and health addresses without a numeric port in `1..65535`. Namespace entries and ingress class are trimmed; namespace duplicates are removed. The certificate path and health host are not discovered or validated as mounted/reachable during parsing. Auxiliary flag changes must be coordinated with certificate mounts, named Service target ports and probes; rendering exposes target namespaces, ingress class and image, not arbitrary port/mount rewrites.
+
+Bootstrap has namespace `get/create`, webhook create and fixed-name get/update/patch, and TLS-Secret create plus fixed-name get/patch in `paas-system`; Kubernetes cannot resource-name-restrict create. Runtime has no bootstrap cluster binding: it reads Applications, Pods and ReplicaSets, writes Status, and manages only its owned dependent fields through namespace Roles. The code's ownership checks remain essential; RBAC is scoped by resource kind/namespace, not Application UID.
 
 ## Build and installation
 
@@ -272,6 +329,8 @@ The commands below are the implemented production path. The coordinated package 
 The following source-build/bootstrap/runtime procedure is separate from the bounded existing-installation repeat below. It was not freshly executed in the current assessment. The historical strict numeric RED remains real; the [new contract decision](#numeric-contract-decision) requires current-version validation rather than a claim that a new complete package gate has succeeded.
 
 Prebuilt consumers need ready k3s, kubectl, a compatible Linux node architecture, permission to install CRDs/RBAC, and an approved target scope. Go, Git, Docker with Buildx, and the pinned generators are source-build requirements. HTTP also requires an existing Ingress Controller and reachable entrypoint.
+
+**Final delivery uses the exact CI package:** download the coordinated three-file artifact from a successful current-version Operator workflow, verify source metadata, archive/config identifiers, manifest hash and both workload image references, then install those exact `operator-image.tar` and `install.yaml` bytes. The delivered CI scope is `phase1-acceptance,phase1-secondary,operator-example`; it supports the required HTTP fixtures, managed two-namespace isolation and complete guide examples with the **same artifact**. Do not render a local replacement, add a namespace, change image/settings, or substitute the retained older package. The source-build example below already uses the same three-namespace scope; source-build instructions are not a substitute for exact-CI-artifact installation evidence.
 
 For a source build, run from the product root after selecting an image tag and an identifiable source revision. A dirty checkout requires an explicit content-snapshot identifier; a clean checkout may use its commit. Use a unique tag for the evaluated source. The defaults are Linux/arm64, namespace `phase1-acceptance`, and ingress class `traefik`; override them for the destination.
 
@@ -301,6 +360,8 @@ For containerized nodes, execute these same runtime commands through the approve
 
 Run the following from the product root. Prepare only a missing system namespace; do not apply a Namespace object over an existing namespace. Namespace read/create failures must stop the procedure.
 
+Before applying to an existing installation, perform the [fixed-name Job and single-Manager preflight](#existing-package-preflight). The commands below assume either an initial install with no prior Manager, or verified completed-Job replacement followed by serialized old-Manager shutdown **after bootstrap completes and before runtime apply**. They are not an instruction to apply over an immutable Job template or to roll a new image alongside an old Manager.
+
 ```sh
 set -eu
 system_namespace="$(kubectl --context "<KUBE_CONTEXT>" get namespace paas-system --ignore-not-found -o name)"
@@ -312,6 +373,8 @@ kubectl --context "<KUBE_CONTEXT>" apply \
   -f modules/operator/bin/package/install.yaml
 kubectl --context "<KUBE_CONTEXT>" -n paas-system wait --for=condition=Complete \
   job/operator-bootstrap --timeout=180s
+# Existing installation: complete the guarded single-Manager shutdown below
+# and confirm old controlled Pods AND containerd tasks are gone before continuing.
 kubectl --context "<KUBE_CONTEXT>" apply \
   -l paas.mhmirzaei.ir/install-stage=runtime \
   -f modules/operator/bin/package/install.yaml
@@ -325,7 +388,23 @@ kubectl --context "<KUBE_CONTEXT>" -n paas-system get deployment operator \
 
 The bootstrap Job uses its own ServiceAccount to create missing target namespaces without adopting existing ones, prepare internal TLS in a Secret, and configure fail-closed admission. Only after bootstrap completes should the runtime stage, including the CRD and namespace Roles/RoleBindings, be applied. Wait for the CRD after that apply.  The Operator ServiceAccount is `operator` in `paas-system`; its resource/Status permissions are Roles in the selected namespaces. It has no bootstrap or blanket cluster-admin binding.
 
-This is the initial-install procedure. The fixed-name bootstrap Job is immutable after creation. Before changing bootstrap image/settings or repairing invalid/expired managed certificates, an administrator must inspect the existing managed Job and deliberately recreate that Job; do not delete foreign objects or namespaces to overcome an install conflict. Job recreation alone does not rotate valid certificates. Runtime rollout and admission trust must be checked again after certificate repair; expiry can cause an admission outage until repair completes.
+This is the staged-install procedure, not an automatic upgrade/pruning mechanism. The fixed-name bootstrap Job template is immutable after creation. Before changing bootstrap image/settings, rerunning preparation for current-package evidence, or repairing invalid/expired managed certificates, use the guarded replacement preflight below; do not delete foreign objects or namespaces to overcome an install conflict. Job recreation alone does not rotate valid certificates. Runtime rollout and actual API-server admission trust must be checked again after certificate repair; expiry can cause an admission outage until repair completes.
+
+<a id="existing-package-preflight"></a>
+
+### Existing-package preflight: completed Job and single Manager
+
+This is a bounded procedure correction, **not an executed installation result** or permission for cluster mutation. The designated live Evaluator must execute it only against the explicitly authorized target and keep the package bytes unchanged.
+
+1. Record the exact new artifact identity and the existing approved package/object identities. Inspect only `batch/v1 Job paas-system/operator-bootstrap`, its controlled Pods, namespace/service account identity, container image/pull policy, complete bootstrap arguments, template, install-stage label and nontermination state. Compare these with the approved prior package/provenance record and verify Job→Pod controller UIDs. Names or labels alone are insufficient. An unrecognized/foreign/replaced Job is a conflict, not a deletion candidate.
+2. Require that the recognized prior Job is **Complete** with no active execution before replacement. Do not remove a running, failed or terminating Job through this shortcut. If the desired image/settings differ, normal apply cannot replace the immutable template. Even if they match, an old Complete condition does not prove a new bootstrap execution; use the same guarded replacement when current-install evidence needs one.
+3. Reread that exact Job and issue a targeted DELETE with Kubernetes `DeleteOptions.preconditions.uid` **and** `resourceVersion` from the verified observation, using foreground propagation. Wait until that Job UID and its owned Pods are absent; if the identity/version changed, stop rather than deleting the replacement. Never use `apply --force`, broad prune/delete, or unguarded name-only deletion. The bootstrap ServiceAccount does not need delete permission; this is the separately authorized installer's action.
+4. Apply the **unchanged new artifact's** bootstrap stage and wait for the new Job UID to complete using that artifact's image/settings and designated bootstrap SA. Do not recreate or remove the TLS Secret for an ordinary package upgrade: valid managed material is reused. For separately authorized invalid/expired certificate repair, combine this exact Job guard with the TLS maintenance procedure above and the serialized runtime replacement below.
+5. Before changing an existing runtime image or restarting after certificate repair, verify the old `apps/v1 Deployment paas-system/operator` identity, UID, full settings/Spec, image, designated ServiceAccount and controlled ReplicaSet/Pod/containerd-task chain against the approved prior package. The current Manager has **no leader election**, and the Deployment does not enforce non-overlap. With a fresh read, UID/resourceVersion-guard a patch of **only that Operator Deployment's** replicas to zero. Wait until every recorded old controlled Pod UID **and its containerd task** is absent before starting a replacement. A foreign/replaced identity or ambiguous response stops the dependent step; reread actual state rather than blindly retrying. This is installer maintenance, not an Application manual-stop feature or a new runtime strategy/privilege. Existing workload Pods must remain unchanged; Application admission may fail closed during the gap, so issue no positive Application mutations and never bypass the webhook. Initial installation with no old Manager does not need this shutdown.
+6. Only after the old Manager's Pods/tasks are gone, apply the **unchanged artifact's runtime stage**, which restores replicas one with the exact candidate image. Retain the verified Deployment UID; wait for CRD Established, observed complete available Operator rollout, the fresh controlled Pod/image/ServiceAccount, listener readiness and actual API-server admission. The same serialized down/up procedure is required after certificate repair; unqualified rolling `rollout restart` is not the maintenance path. No local manifest edit, force apply, strategy change or leader-election feature is introduced.
+7. Verify runtime allowed operations in all three configured namespaces and denied access outside them, along with no namespace-create, system-TLS or webhook-mutation privilege. Preserve namespace metadata and foreign resources. The retained installation already has these same three scopes: **no scope reduction or removed-scope grant cleanup is required or claimed**. Ordinary apply does not prune permissions if a different future installation changes scope; that would require its own authorized plan, not broad pruning here. Bootstrap creates no namespace target label and the package emits no Namespace object.
+
+The exact-artifact apply changes the Operator image while retaining the older installation's three-namespace scope; it is not the Deployment-only idempotent repeat documented next. Source inspection establishes why the Job and single-Manager guards are needed; actual immutable-template rejection, guarded replacement, old-Pod/task absence, designated-SA access and successful installation must be recorded from authorized execution. No such new execution is claimed here.
 
 ### Existing retained installation: bounded idempotent repeat
 
@@ -409,26 +488,26 @@ For ordinary HTTP use, determine `<HTTP_ENTRYPOINT>` from the installed Ingress 
 
 ## Usage and Status
 
-After installation and namespace preparation, execute the delivered fixture from the product root:
+After installation and namespace preparation, save the complete `example-web` YAML above unchanged as `<GUIDE_EXAMPLE_WEB_YAML>`. Confirm that `operator-example/example-web` is absent before creating it; an occupied foreign name is a conflict, not permission to adopt, rename or delete it. Use this fresh guide Application for the create/edit/observe exercise, **not** the retained primary nginx acceptance sample. Replace the local-file placeholder before authorized execution:
 
 ```sh
-kubectl --context "<KUBE_CONTEXT>" create -f modules/operator/config/samples/application-nginx.yaml
-kubectl --context "<KUBE_CONTEXT>" get -f modules/operator/config/samples/application-nginx.yaml -o json
-kubectl --context "<KUBE_CONTEXT>" -n phase1-acceptance patch application nginx \
+kubectl --context "<KUBE_CONTEXT>" create -f "<GUIDE_EXAMPLE_WEB_YAML>"
+kubectl --context "<KUBE_CONTEXT>" get -f "<GUIDE_EXAMPLE_WEB_YAML>" -o json
+kubectl --context "<KUBE_CONTEXT>" -n operator-example patch application example-web \
   --type=merge -p '{"spec":{"resources":{"cpu":"200m"}}}'
-kubectl --context "<KUBE_CONTEXT>" -n phase1-acceptance get application nginx \
+kubectl --context "<KUBE_CONTEXT>" -n operator-example get application example-web \
   -o jsonpath='{.metadata.generation}{"\n"}{.status}{"\n"}'
 ```
 
-The valid edit must persist CPU `200m`, retain the other valid fields, and roll out equal requests/limits for the latest generation. Invalid creates persist nothing; invalid updates are rejected before persistence and leave the prior valid Spec, generation, and execution unchanged. Historical reports record passing API create/valid-edit/Status/invalid-edit behavior on a separate synthetic no-network runtime fixture and separate unchanged creation of the three HTTP sample files; no claim is made that the nginx CPU-edit command was used for its HTTP measurement.
+The valid edit must persist CPU `200m`, retain the other valid fields, and roll out equal requests/limits for the latest generation. Invalid creates persist nothing; invalid updates are rejected before persistence and leave the prior valid Spec, generation, and execution unchanged. Historical reports record passing API create/valid-edit/Status/invalid-edit behavior on a separate synthetic no-network runtime fixture and separate unchanged creation of the three HTTP sample files; they did not claim that a primary-nginx CPU edit supplied its HTTP measurement. The fresh guide example commands above require their own current same-package evidence.
 
-To remove only this synthetic Application after the test, use:
+After verifying that the UID still belongs to this exercise's freshly created Application, remove only that synthetic guide input:
 
 ```sh
-kubectl --context "<KUBE_CONTEXT>" delete -f modules/operator/config/samples/application-nginx.yaml
+kubectl --context "<KUBE_CONTEXT>" delete -f "<GUIDE_EXAMPLE_WEB_YAML>"
 ```
 
-This is not an Operator, CRD, or Namespace removal procedure. Recreate the exact sample file before measuring its mandatory acceptance fixture; the `200m` edit is a separate usage exercise.
+This is not an Operator, CRD, Namespace or retained-sample removal procedure. The primary nginx/cathub/towaleti Specs and UIDs remain unchanged; their exact sample files and HTTP measurements are separate from this fresh `operator-example` usage exercise.
 
 Status exposes `status.observedGeneration` and a `Ready` condition in `status.conditions`, including its own `observedGeneration`. Ready requires converged required resources, a current owned nonterminating execution Pod, observed Deployment generation, and a complete available latest rollout. Deployment enforces `minReadySeconds: 10`. Application and Deployment generations are independent. An old healthy rollout or stale availability with no current execution is insufficient. Ready does not guarantee application health or HTTP.
 

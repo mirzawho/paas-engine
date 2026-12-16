@@ -83,7 +83,7 @@ jobs:
           IMAGE: paas-engine/operator:${{ github.sha }}
           SOURCE_REVISION: ${{ github.sha }}
           PLATFORM: linux/arm64
-          TARGET_NAMESPACES: phase1-acceptance
+          TARGET_NAMESPACES: phase1-acceptance,phase1-secondary,operator-example
           INGRESS_CLASS: traefik
         run: make package
       - name: Upload coordinated package

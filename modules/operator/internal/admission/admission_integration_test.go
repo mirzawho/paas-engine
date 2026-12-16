@@ -5,8 +5,15 @@ package admission
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"io"
+	"math/big"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -16,6 +23,7 @@ import (
 	"time"
 
 	paasv1alpha1 "github.com/mirzawho/paas-engine/modules/operator/api/v1alpha1"
+	admissionv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -53,6 +61,9 @@ func TestRejectInvalidAPIRequestsThroughAdmission(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := paasv1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := admissionv1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
 	serving := environment.WebhookInstallOptions
@@ -182,6 +193,29 @@ func TestRejectInvalidAPIRequestsThroughAdmission(t *testing.T) {
 		{"base-kind", set("baseEnv", `{"kind":"Other","name":"shared"}`)},
 		{"base-name", set("baseEnv", `{"kind":"Secret","name":"InvalidName"}`)},
 		{"base-namespace", set("baseEnv", `{"kind":"ConfigMap","name":"shared","namespace":"another"}`)},
+		{"base-empty", set("baseEnv", `{}`)},
+		{"base-kind-missing", set("baseEnv", `{"name":"shared"}`)},
+		{"base-name-missing", set("baseEnv", `{"kind":"Secret"}`)},
+		{"base-kind-type", set("baseEnv", `{"kind":1,"name":"shared"}`)},
+		{"base-name-type", set("baseEnv", `{"kind":"Secret","name":1}`)},
+		{"base-current-namespace", set("baseEnv", `{"kind":"ConfigMap","name":"shared","namespace":"default"}`)},
+		{"base-empty-namespace", set("baseEnv", `{"kind":"Secret","name":"shared","namespace":""}`)},
+		{"base-null-namespace", set("baseEnv", `{"kind":"Secret","name":"shared","namespace":null}`)},
+		{"base-namespace-ref", set("baseEnv", `{"kind":"Secret","name":"shared","namespaceRef":{"name":"another"}}`)},
+	}
+	// Both local kinds exist: an unsupported namespace signal must be rejected,
+	// not dropped and silently reinterpreted as a reference to either local source.
+	local, err := client.New(cfg, client.Options{Scheme: scheme})
+	if err != nil {
+		t.Fatal("local-source trap client setup failed")
+	}
+	for _, source := range []client.Object{
+		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "shared", Namespace: "default"}, Data: map[string]string{"BASE": "local"}},
+		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "shared", Namespace: "default"}, Data: map[string][]byte{"BASE": []byte("synthetic-local")}},
+	} {
+		if err := local.Create(ctx, source); err != nil {
+			t.Fatal("local-source trap setup failed")
+		}
 	}
 	for _, tc := range invalid {
 		t.Run(tc.name, func(t *testing.T) {
@@ -349,4 +383,114 @@ func TestRejectInvalidAPIRequestsThroughAdmission(t *testing.T) {
 			t.Error("Status subresource write did not persist independently")
 		}
 	})
+	for _, mode := range []string{"untrusted", "unavailable"} {
+		t.Run(mode+" webhook fails closed for otherwise valid Create and Update then recovers", func(t *testing.T) {
+			var configuration admissionv1.ValidatingWebhookConfiguration
+			key := client.ObjectKey{Name: "operator-validating-webhook"}
+			if err := local.Get(ctx, key, &configuration); err != nil {
+				t.Fatal("installed webhook configuration unavailable")
+			}
+			original := configuration.DeepCopy()
+			if mode == "untrusted" {
+				key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+				if err != nil {
+					t.Fatal("synthetic unrelated CA key setup failed")
+				}
+				template := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}
+				der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+				if err != nil {
+					t.Fatal("synthetic unrelated CA setup failed")
+				}
+				configuration.Webhooks[0].ClientConfig.CABundle = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+			} else {
+				listener, err := net.Listen("tcp", "127.0.0.1:0")
+				if err != nil {
+					t.Fatal("unavailable endpoint port setup failed")
+				}
+				endpoint := "https://" + listener.Addr().String() + "/validate-application"
+				if err := listener.Close(); err != nil {
+					t.Fatal("unavailable endpoint port release failed")
+				}
+				configuration.Webhooks[0].ClientConfig.URL = &endpoint
+				configuration.Webhooks[0].ClientConfig.Service = nil
+			}
+			before, status := request(http.MethodGet, collection+"/stable", nil)
+			if status != http.StatusOK {
+				t.Fatal("prior valid Application unavailable")
+			}
+			if err := local.Update(ctx, &configuration); err != nil {
+				t.Fatal("isolated webhook failure setup failed")
+			}
+			restore := func() {
+				t.Helper()
+				var actual admissionv1.ValidatingWebhookConfiguration
+				if err := local.Get(ctx, key, &actual); err != nil {
+					t.Fatal("webhook trust recovery Get failed")
+				}
+				actual.Webhooks = original.Webhooks
+				if err := local.Update(ctx, &actual); err != nil {
+					t.Fatal("webhook trust recovery Update failed")
+				}
+			}
+			defer restore()
+			probe := application("closed-probe-"+mode, validSpec)
+			// Admission configuration propagation is asynchronous. Use dry-run
+			// probes so waiting cannot accidentally persist the failure fixture.
+			await := func(want int) {
+				t.Helper()
+				deadline := time.Now().Add(15 * time.Second)
+				for {
+					body, status := request(http.MethodPost, collection+"?dryRun=All", probe)
+					if status == want {
+						if want == http.StatusInternalServerError && !strings.Contains(string(body), "failed calling webhook") {
+							t.Fatal("denial was not attributed to webhook transport/trust")
+						}
+						return
+					}
+					if time.Now().After(deadline) {
+						t.Fatalf("admission propagation did not reach HTTP %d; last HTTP %d", want, status)
+					}
+					time.Sleep(50 * time.Millisecond)
+				}
+			}
+			await(http.StatusInternalServerError)
+			name := "closed-" + mode
+			_, status = request(http.MethodPost, collection, application(name, validSpec))
+			if status != http.StatusInternalServerError {
+				t.Errorf("unreachable/untrusted admission Create HTTP %d; want fail-closed transport error", status)
+			}
+			if _, status := request(http.MethodGet, collection+"/"+name, nil); status != http.StatusNotFound {
+				t.Error("fail-closed Create persisted an Application")
+			}
+			var update map[string]json.RawMessage
+			if err := json.Unmarshal(before, &update); err != nil {
+				t.Fatal(err)
+			}
+			update["spec"] = set("image", `"nginx:mainline"`)
+			_, status = request(http.MethodPut, collection+"/stable", encode(update))
+			if status != http.StatusInternalServerError {
+				t.Errorf("unreachable/untrusted admission Update HTTP %d; want fail-closed transport error", status)
+			}
+			after, status := request(http.MethodGet, collection+"/stable", nil)
+			if status != http.StatusOK {
+				t.Fatal("prior valid Application unavailable after failed admission")
+			}
+			var a, b stored
+			if json.Unmarshal(before, &a) != nil || json.Unmarshal(after, &b) != nil {
+				t.Fatal("failed-admission snapshot decoding failed")
+			}
+			if a.Metadata.Generation != b.Metadata.Generation || !bytes.Equal(a.Spec, b.Spec) {
+				t.Error("failed admission changed stored Spec or generation")
+			}
+			restore()
+			await(http.StatusCreated)
+			if _, status := request(http.MethodPost, collection, application(name, validSpec)); status != http.StatusCreated {
+				t.Error("restored admission did not accept the previously blocked valid Create")
+			}
+			update["spec"] = set("image", `"nginx:mainline"`)
+			if _, status := request(http.MethodPut, collection+"/stable", encode(update)); status != http.StatusOK {
+				t.Error("restored admission did not accept the previously blocked valid Update")
+			}
+		})
+	}
 }

@@ -366,6 +366,71 @@ func TestReportReadinessOnlyForTheLatestConvergedSpec(t *testing.T) {
 			current.assertCondition(t, false, reason)
 		})
 	}
+	for _, kind := range []string{"ConfigMap", "Secret"} {
+		t.Run("missing base "+kind+" prevents Ready and recovers unchanged Spec", func(t *testing.T) {
+			f := newStatusFixture(t)
+			f.changeSpec(t, func(app *paasv1alpha1.Application) {
+				app.Spec.BaseEnv = &paasv1alpha1.BaseEnvSource{Kind: kind, Name: "required-base"}
+			})
+			generation := f.app.Generation
+			if err := f.reconcile(); err == nil {
+				t.Error("initially missing base reported success")
+			}
+			var missing paasv1alpha1.Application
+			if err := f.kube.Get(context.Background(), client.ObjectKeyFromObject(f.app), &missing); err != nil {
+				t.Fatal(err)
+			}
+			condition := meta.FindStatusCondition(missing.Status.Conditions, "Ready")
+			if condition == nil || condition.Status != metav1.ConditionFalse || condition.Reason != "ReconcileFailed" || condition.ObservedGeneration != generation || missing.Status.ObservedGeneration != generation {
+				t.Error("initial missing source lacks current safe ReconcileFailed Status")
+			}
+			var deployments appsv1.DeploymentList
+			if err := f.kube.List(context.Background(), &deployments); err != nil || len(deployments.Items) != 0 {
+				t.Fatal("initial missing base created an execution with silent fallback")
+			}
+			metadata := metav1.ObjectMeta{Name: "required-base", Namespace: f.app.Namespace, Labels: map[string]string{"example.test/preserve": "external"}}
+			var source client.Object = &corev1.ConfigMap{ObjectMeta: metadata, Data: map[string]string{"BASE": "synthetic-base"}}
+			if kind == "Secret" {
+				source = &corev1.Secret{ObjectMeta: metadata, Data: map[string][]byte{"BASE": []byte("private-env-marker")}}
+			}
+			createAndConverge := func() {
+				t.Helper()
+				source.SetResourceVersion("")
+				if err := f.kube.Create(context.Background(), source); err != nil {
+					t.Fatal(err)
+				}
+				if err := f.reconcile(); err != nil {
+					t.Fatal(err)
+				}
+				f.available(t, nil)
+				if err := f.reconcile(); err != nil {
+					t.Fatal(err)
+				}
+				actual := f.assertCondition(t, true, "Ready")
+				if actual.Generation != generation {
+					t.Error("base recovery required an Application Spec change")
+				}
+			}
+			createAndConverge()
+			before := f.deployment(t)
+			if err := f.kube.Delete(context.Background(), source); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.reconcile(); err == nil {
+				t.Error("deleted required base reported success")
+			}
+			f.assertCondition(t, false, "ReconcileFailed")
+			after := f.deployment(t)
+			if !reflect.DeepEqual(before.Spec, after.Spec) {
+				t.Error("missing base damaged the previous execution")
+			}
+			createAndConverge()
+			actual := source.DeepCopyObject().(client.Object)
+			if err := f.kube.Get(context.Background(), client.ObjectKeyFromObject(source), actual); err != nil || !reflect.DeepEqual(source, actual) {
+				t.Error("recovery modified the externally supplied base")
+			}
+		})
+	}
 	for _, kind := range []string{"Deployment", "Service", "Ingress", "ConfigMap", "Secret", "base ConfigMap", "base Secret"} {
 		t.Run("required "+kind+" retained in deletion prevents Ready", func(t *testing.T) {
 			f := newStatusFixture(t)

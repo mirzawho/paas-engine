@@ -3,11 +3,17 @@ package main
 import (
 	"bytes"
 	"io"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
 
+	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	k8syaml "k8s.io/apimachinery/pkg/util/yaml"
+	"sigs.k8s.io/yaml"
 )
 
 const packageFixture = `apiVersion: apiextensions.k8s.io/v1
@@ -330,6 +336,115 @@ func TestRenderConfigurableCoordinatedInstallManifests(t *testing.T) {
 	if !reflect.DeepEqual(roles, map[string]int{"alpha": 1, "beta": 1}) || !reflect.DeepEqual(bindings, map[string]int{"alpha": 1, "beta": 1}) {
 		t.Error("renderer did not create exactly one runtime Role/RoleBinding per normalized target namespace")
 	}
+	t.Run("actual product manifests separate permissions and wire Service TLS readiness", func(t *testing.T) {
+		read := func(path string, object any) {
+			t.Helper()
+			raw, err := os.ReadFile("../../config/" + path)
+			if err != nil {
+				t.Fatal("product manifest could not be read")
+			}
+			if err := yaml.Unmarshal(raw, object); err != nil {
+				t.Fatal("product manifest could not be decoded")
+			}
+		}
+		var runtimeRole, bootstrapRole rbacv1.Role
+		var bootstrapClusterRole rbacv1.ClusterRole
+		var binding rbacv1.RoleBinding
+		var clusterBinding rbacv1.ClusterRoleBinding
+		read("rbac/role.yaml", &runtimeRole)
+		read("bootstrap/role.yaml", &bootstrapRole)
+		read("bootstrap/cluster_role.yaml", &bootstrapClusterRole)
+		read("rbac/role_binding.yaml", &binding)
+		read("bootstrap/cluster_role_binding.yaml", &clusterBinding)
+		if runtimeRole.Namespace != "phase1-acceptance" || bootstrapRole.Namespace != "paas-system" || binding.Namespace != runtimeRole.Namespace || binding.RoleRef.Kind != "Role" || binding.RoleRef.Name != runtimeRole.Name || len(binding.Subjects) != 1 || binding.Subjects[0].Name != "operator" || binding.Subjects[0].Namespace != "paas-system" {
+			t.Error("runtime or bootstrap namespaced permission scope/identity changed")
+		}
+		if clusterBinding.RoleRef.Name != bootstrapClusterRole.Name || clusterBinding.RoleRef.Kind != "ClusterRole" || len(clusterBinding.Subjects) != 1 || clusterBinding.Subjects[0].Name != "operator-bootstrap" || clusterBinding.Subjects[0].Namespace != "paas-system" {
+			t.Error("bootstrap cluster privileges are not isolated from runtime identity")
+		}
+		// Check actual rules rather than trusting the deliberately synthetic input
+		// fixture above. These are the operations used by the bounded product path.
+		checkRules := func(rules []rbacv1.PolicyRule, allowed map[string]string, named map[string]string) {
+			t.Helper()
+			seen := map[string]bool{}
+			for _, rule := range rules {
+				if len(rule.NonResourceURLs) != 0 {
+					t.Error("unexpected non-resource permission")
+				}
+				for _, group := range rule.APIGroups {
+					for _, resource := range rule.Resources {
+						key := group + "/" + resource
+						verbs, ok := allowed[key]
+						if !ok {
+							t.Errorf("unapproved permission resource %s", key)
+						}
+						for _, verb := range rule.Verbs {
+							if !strings.Contains(" "+verbs+" ", " "+verb+" ") {
+								t.Errorf("unapproved %s verb %s", key, verb)
+							}
+							seen[key+"/"+verb] = true
+							if name := named[key]; name != "" && verb != "create" && !reflect.DeepEqual(rule.ResourceNames, []string{name}) {
+								t.Error("bootstrap named resource access is not bounded")
+							}
+						}
+					}
+				}
+			}
+			for key, verbs := range allowed {
+				for _, verb := range strings.Fields(verbs) {
+					if !seen[key+"/"+verb] {
+						t.Errorf("required permission %s/%s is absent", key, verb)
+					}
+				}
+			}
+		}
+		checkRules(runtimeRole.Rules, map[string]string{
+			"/configmaps": "create delete get list patch watch", "/secrets": "create delete get list patch watch", "/services": "create delete get list patch watch",
+			"/pods": "get list watch", "apps/deployments": "create get list patch watch", "apps/replicasets": "get list watch",
+			"networking.k8s.io/ingresses": "create delete get list patch watch", "paas.mhmirzaei.ir/applications": "get list watch", "paas.mhmirzaei.ir/applications/status": "get patch update",
+		}, nil)
+		checkRules(bootstrapRole.Rules, map[string]string{"/secrets": "create get patch"}, map[string]string{"/secrets": "operator-webhook-tls"})
+		checkRules(bootstrapClusterRole.Rules, map[string]string{"/namespaces": "create get", "admissionregistration.k8s.io/validatingwebhookconfigurations": "create get patch update"}, map[string]string{"admissionregistration.k8s.io/validatingwebhookconfigurations": "operator-validating-webhook"})
+		var deployment appsv1.Deployment
+		var service corev1.Service
+		var job batchv1.Job
+		read("manager/deployment.yaml", &deployment)
+		read("manager/service.yaml", &service)
+		read("bootstrap/job.yaml", &job)
+		pod := deployment.Spec.Template
+		if pod.Spec.ServiceAccountName != "operator" || job.Spec.Template.Spec.ServiceAccountName != "operator-bootstrap" || len(pod.Spec.Containers) != 1 || len(service.Spec.Ports) != 1 {
+			t.Fatal("actual runtime/bootstrap identity or webhook container/Service wiring is missing")
+		}
+		for key, value := range service.Spec.Selector {
+			if pod.Labels[key] != value {
+				t.Error("webhook Service does not select the Operator")
+			}
+		}
+		container := pod.Spec.Containers[0]
+		webhookPort, healthPort := false, false
+		for _, port := range container.Ports {
+			webhookPort = webhookPort || (port.Name == service.Spec.Ports[0].TargetPort.String() && port.ContainerPort == 9443)
+			healthPort = healthPort || (port.Name == "health" && port.ContainerPort == 8081)
+		}
+		if service.Name != "operator-webhook" || service.Namespace != "paas-system" || service.Spec.Ports[0].Port != 443 || !webhookPort || !healthPort {
+			t.Error("actual Service-to-serving-port wiring differs from bootstrap identity")
+		}
+		if container.ReadinessProbe == nil || container.ReadinessProbe.HTTPGet == nil || container.ReadinessProbe.HTTPGet.Path != "/readyz" || container.ReadinessProbe.HTTPGet.Port.String() != "health" {
+			t.Error("runtime readiness probe does not check the admission readiness listener")
+		}
+		mounted := false
+		for _, volume := range pod.Spec.Volumes {
+			if volume.Secret == nil || volume.Secret.SecretName != "operator-webhook-tls" {
+				continue
+			}
+			for _, mount := range container.VolumeMounts {
+				mounted = mounted || (mount.Name == volume.Name && mount.ReadOnly && mount.MountPath == "/tmp/k8s-webhook-server/serving-certs")
+			}
+		}
+		if !mounted || !strings.Contains(strings.Join(container.Args, " "), "--cert-dir=/tmp/k8s-webhook-server/serving-certs") || !strings.Contains(strings.Join(container.Args, " "), "--webhook-port=9443") {
+			t.Error("runtime does not mount and serve bootstrap TLS material")
+		}
+	})
 }
 
 func TestRejectInvalidPackageSettings(t *testing.T) {

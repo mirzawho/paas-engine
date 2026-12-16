@@ -214,6 +214,10 @@ func TestReconcileEnvironmentSourcesAndIsolatedOverwrite(t *testing.T) {
 		if len(cm.Items) != 0 || len(secret.Items) != 0 {
 			t.Error("empty environment created unnecessary sources")
 		}
+		d := deployment(t, kube, current)
+		if len(d.Spec.Template.Spec.Containers[0].EnvFrom) != 0 || d.Spec.Template.Annotations[baseVersionAnnotation] != "" {
+			t.Error("absent base created a base reference or revision")
+		}
 	})
 	t.Run("versioned preparation retention and completed rollout cleanup", func(t *testing.T) {
 		current := newApplication(input)
@@ -483,6 +487,153 @@ func TestReconcileEnvironmentSourcesAndIsolatedOverwrite(t *testing.T) {
 		})
 	}
 	for _, kind := range []string{"ConfigMap", "Secret"} {
+		t.Run(kind+" exact kind and same namespace without fallback", func(t *testing.T) {
+			current := newApplication(nil)
+			current.Spec.BaseEnv = &paasv1alpha1.BaseEnvSource{Kind: kind, Name: "shared-local"}
+			meta := metav1.ObjectMeta{Name: "shared-local", Namespace: "another-space"}
+			var foreign, opposite, local client.Object
+			if kind == "ConfigMap" {
+				foreign = &corev1.ConfigMap{ObjectMeta: meta, Data: map[string]string{"BASE": "foreign"}}
+				opposite = &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: meta.Name, Namespace: current.Namespace}, Data: map[string][]byte{"BASE": []byte("synthetic-opposite")}}
+				local = &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: meta.Name, Namespace: current.Namespace}, Data: map[string]string{"BASE": "local"}}
+			} else {
+				foreign = &corev1.Secret{ObjectMeta: meta, Data: map[string][]byte{"BASE": []byte("synthetic-foreign")}}
+				opposite = &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: meta.Name, Namespace: current.Namespace}, Data: map[string]string{"BASE": "opposite"}}
+				local = &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: meta.Name, Namespace: current.Namespace}, Data: map[string][]byte{"BASE": []byte("synthetic-local")}}
+			}
+			kube := builder(current).WithObjects(foreign, opposite).Build()
+			snapshots := []client.Object{foreign.DeepCopyObject().(client.Object), opposite.DeepCopyObject().(client.Object)}
+			for _, snapshot := range snapshots {
+				if err := kube.Get(ctx, client.ObjectKeyFromObject(snapshot), snapshot); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := reconcile(kube, current); err == nil {
+				t.Error("foreign namespace or opposite source kind silently satisfied the base")
+			}
+			var deployments appsv1.DeploymentList
+			if err := kube.List(ctx, &deployments); err != nil || len(deployments.Items) != 0 {
+				t.Fatal("missing local source created a fallback execution")
+			}
+			if err := kube.Create(ctx, local); err != nil {
+				t.Fatal(err)
+			}
+			if err := reconcile(kube, current); err != nil {
+				t.Fatal("local exact-kind source did not recover the unchanged Spec")
+			}
+			d := deployment(t, kube, current)
+			from := d.Spec.Template.Spec.Containers[0].EnvFrom
+			if len(from) != 1 || (kind == "ConfigMap" && (from[0].ConfigMapRef == nil || from[0].SecretRef != nil || from[0].ConfigMapRef.Name != local.GetName())) || (kind == "Secret" && (from[0].SecretRef == nil || from[0].ConfigMapRef != nil || from[0].SecretRef.Name != local.GetName())) {
+				t.Error("recovered base reference does not identify the exact local kind/name")
+			}
+			for _, snapshot := range snapshots {
+				actual := snapshot.DeepCopyObject().(client.Object)
+				if err := kube.Get(ctx, client.ObjectKeyFromObject(actual), actual); err != nil || !reflect.DeepEqual(snapshot, actual) {
+					t.Error("unused foreign/opposite source was changed")
+				}
+			}
+		})
+		t.Run(kind+" base key updates reference replacement and removal", func(t *testing.T) {
+			current := newApplication(nil)
+			current.Spec.BaseEnv = &paasv1alpha1.BaseEnvSource{Kind: kind, Name: "base-a"}
+			if err := json.Unmarshal([]byte(`[{"name":"SHARED","value":"selected","overwrite":false},{"name":"ADDED","value":"application-added","overwrite":false},{"name":"PRIORITY","value":"application-priority","overwrite":true}]`), &current.Spec.Env); err != nil {
+				t.Fatal(err)
+			}
+			newBase := func(name string) client.Object {
+				meta := metav1.ObjectMeta{Name: name, Namespace: current.Namespace, Labels: map[string]string{"example.test/preserve": "base"}}
+				if kind == "ConfigMap" {
+					return &corev1.ConfigMap{ObjectMeta: meta, Data: map[string]string{"SHARED": "base", "PRIORITY": "base-priority"}}
+				}
+				return &corev1.Secret{ObjectMeta: meta, Data: map[string][]byte{"SHARED": []byte("base"), "PRIORITY": []byte("synthetic-base-priority")}}
+			}
+			a, b := newBase("base-a"), newBase("base-b")
+			kube := builder(current).WithObjects(a, b).Build()
+			readBase := func(object client.Object) client.Object {
+				t.Helper()
+				copy := object.DeepCopyObject().(client.Object)
+				if err := kube.Get(ctx, client.ObjectKeyFromObject(copy), copy); err != nil {
+					t.Fatal(err)
+				}
+				return copy
+			}
+			snapshotB := readBase(b)
+			if err := reconcile(kube, current); err != nil {
+				t.Fatal(err)
+			}
+			want := map[string]environmentExpectation{"ADDED": {Value: "application-added"}, "PRIORITY": {Value: "application-priority"}}
+			before, old := inspect(t, kube, current, want)
+			a = readBase(a)
+			switch object := a.(type) {
+			case *corev1.ConfigMap:
+				delete(object.Data, "SHARED")
+				object.Data["ADDED"] = "external-addition"
+			case *corev1.Secret:
+				delete(object.Data, "SHARED")
+				object.Data["ADDED"] = []byte("synthetic-external-addition")
+			}
+			if err := kube.Update(ctx, a); err != nil {
+				t.Fatal(err)
+			}
+			snapshotA := readBase(a)
+			if err := reconcile(kube, current); err != nil {
+				t.Fatal(err)
+			}
+			want = map[string]environmentExpectation{"SHARED": {Value: "selected"}, "PRIORITY": {Value: "application-priority"}}
+			updated, _ := inspect(t, kube, current, want)
+			if reflect.DeepEqual(before.Spec.Template, updated.Spec.Template) {
+				t.Error("external key/RV change did not update selection and execution")
+			}
+			for _, reference := range []string{"base-b", ""} {
+				if err := kube.Get(ctx, client.ObjectKeyFromObject(current), current); err != nil {
+					t.Fatal(err)
+				}
+				current.Generation++
+				current.Spec.BaseEnv = nil
+				if reference != "" {
+					current.Spec.BaseEnv = &paasv1alpha1.BaseEnvSource{Kind: kind, Name: reference}
+				}
+				if err := kube.Update(ctx, current); err != nil {
+					t.Fatal(err)
+				}
+				if err := reconcile(kube, current); err != nil {
+					t.Fatal(err)
+				}
+				want = map[string]environmentExpectation{"ADDED": {Value: "application-added"}, "PRIORITY": {Value: "application-priority"}}
+				if reference == "" {
+					want["SHARED"] = environmentExpectation{Value: "selected"}
+				}
+				d, _ := inspect(t, kube, current, want)
+				from := d.Spec.Template.Spec.Containers[0].EnvFrom
+				if reference == "" {
+					if len(from) != 0 || d.Spec.Template.Annotations[baseVersionAnnotation] != "" {
+						t.Error("removed base retained a reference or revision")
+					}
+				} else if len(from) != 1 || (kind == "ConfigMap" && (from[0].ConfigMapRef == nil || from[0].ConfigMapRef.Name != reference)) || (kind == "Secret" && (from[0].SecretRef == nil || from[0].SecretRef.Name != reference)) {
+					t.Error("replacement base reference was not applied")
+				}
+				d.Status = appsv1.DeploymentStatus{ObservedGeneration: d.Generation, Replicas: 1, UpdatedReplicas: 1, ReadyReplicas: 1, AvailableReplicas: 1}
+				if err := kube.Status().Update(ctx, d); err != nil {
+					t.Fatal(err)
+				}
+				if err := reconcile(kube, current); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, snapshot := range []client.Object{snapshotA, snapshotB} {
+				if !reflect.DeepEqual(snapshot, readBase(snapshot)) {
+					t.Error("reference changes or cleanup modified an external base")
+				}
+			}
+			for source := range old {
+				var object client.Object = &corev1.ConfigMap{}
+				if source.Kind == "Secret" {
+					object = &corev1.Secret{}
+				}
+				if err := kube.Get(ctx, client.ObjectKey{Namespace: current.Namespace, Name: source.Name}, object); !apierrors.IsNotFound(err) {
+					t.Error("completed reference-change rollout retained an obsolete owned overlay")
+				}
+			}
+		})
 		for _, overwrite := range []string{"absent", "false", "true"} {
 			t.Run(kind+" base overwrite "+overwrite, func(t *testing.T) {
 				current := newApplication(nil)

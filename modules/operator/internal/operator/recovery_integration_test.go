@@ -3,6 +3,7 @@
 package operator
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -432,4 +433,200 @@ func TestRecoverManagedResourcesThroughAPIEventsAndRestart(t *testing.T) {
 			return next.configMap.UID != "" && next.configMap.UID != previous.UID
 		})
 	})
+	for _, kind := range []string{"ConfigMap", "Secret"} {
+		t.Run(kind+" base events recover missing sources and update two independent consumers", func(t *testing.T) {
+			name := "event-base-" + strings.ToLower(kind)
+			apps := make([]*paasv1alpha1.Application, 2)
+			for i := range apps {
+				app := &paasv1alpha1.Application{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("event-%s-%d", strings.ToLower(kind), i), Namespace: namespace}, Spec: paasv1alpha1.ApplicationSpec{
+					Image: "nginx:latest", Resources: paasv1alpha1.Resources{CPU: "100m", Memory: "128Mi"}, BaseEnv: &paasv1alpha1.BaseEnvSource{Kind: kind, Name: name},
+				}}
+				raw := fmt.Sprintf(`[{"name":"SHARED","value":"synthetic-consumer-%d","secret":true,"overwrite":%t},{"name":"ADDED","value":"application-added-%d","overwrite":false}]`, i, i == 1, i)
+				if err := json.Unmarshal([]byte(raw), &app.Spec.Env); err != nil {
+					t.Fatal(err)
+				}
+				if err := admin.Create(ctx, app); err != nil {
+					t.Fatal("valid reference to initially missing base was rejected")
+				}
+				apps[i] = app
+			}
+			findDeployment := func(app *paasv1alpha1.Application) *appsv1.Deployment {
+				t.Helper()
+				var list appsv1.DeploymentList
+				if err := admin.List(ctx, &list, client.InNamespace(namespace)); err != nil {
+					t.Fatal("event consumer Deployment list unavailable")
+				}
+				var result *appsv1.Deployment
+				for i := range list.Items {
+					owner := metav1.GetControllerOf(&list.Items[i])
+					if owner != nil && owner.UID == app.UID {
+						if result != nil {
+							t.Fatal("event consumer has duplicate Deployments")
+						}
+						result = list.Items[i].DeepCopy()
+					}
+				}
+				return result
+			}
+			assertMissing := func() {
+				t.Helper()
+				wait(t, "both consumers to report the missing base", func() bool {
+					for _, app := range apps {
+						var actual paasv1alpha1.Application
+						if admin.Get(ctx, client.ObjectKeyFromObject(app), &actual) != nil {
+							return false
+						}
+						condition := meta.FindStatusCondition(actual.Status.Conditions, "Ready")
+						if condition == nil || condition.Status != metav1.ConditionFalse || condition.Reason != "ReconcileFailed" || condition.ObservedGeneration != app.Generation || actual.Status.ObservedGeneration != app.Generation {
+							return false
+						}
+						if actual.Generation != app.Generation || !reflect.DeepEqual(actual.Spec, app.Spec) {
+							t.Fatal("base events changed an Application Spec or generation")
+						}
+						raw, _ := json.Marshal(actual.Status)
+						if bytes.Contains(raw, []byte("synthetic-consumer-")) {
+							t.Error("missing-source Status disclosed an environment value")
+						}
+					}
+					return true
+				})
+			}
+			assertMissing()
+			for _, app := range apps {
+				if findDeployment(app) != nil {
+					t.Error("initially missing base created a fallback execution")
+				}
+			}
+			newBase := func(changed bool) client.Object {
+				metadata := metav1.ObjectMeta{Name: name, Namespace: namespace, Labels: map[string]string{"example.test/preserve": "external"}}
+				key := "SHARED"
+				if changed {
+					key = "ADDED"
+				}
+				if kind == "ConfigMap" {
+					return &corev1.ConfigMap{ObjectMeta: metadata, Data: map[string]string{key: "external-base"}}
+				}
+				return &corev1.Secret{ObjectMeta: metadata, Data: map[string][]byte{key: []byte("synthetic-external-base")}}
+			}
+			base := newBase(false)
+			if err := admin.Create(ctx, base); err != nil {
+				t.Fatal("missing base creation failed")
+			}
+			inspect := func(changed bool, old []*appsv1.Deployment) []*appsv1.Deployment {
+				t.Helper()
+				result := make([]*appsv1.Deployment, len(apps))
+				wait(t, "both managed base consumers to converge through events", func() bool {
+					for i, app := range apps {
+						d := findDeployment(app)
+						if d == nil || len(d.Spec.Template.Spec.Containers) != 1 {
+							return false
+						}
+						if old != nil && reflect.DeepEqual(d.Spec.Template, old[i].Spec.Template) {
+							return false
+						}
+						container := d.Spec.Template.Spec.Containers[0]
+						if len(container.EnvFrom) != 1 || (kind == "ConfigMap" && (container.EnvFrom[0].ConfigMapRef == nil || container.EnvFrom[0].SecretRef != nil || container.EnvFrom[0].ConfigMapRef.Name != name)) || (kind == "Secret" && (container.EnvFrom[0].SecretRef == nil || container.EnvFrom[0].ConfigMapRef != nil || container.EnvFrom[0].SecretRef.Name != name)) {
+							return false
+						}
+						want := map[string]string{}
+						if changed || i == 1 {
+							want["SHARED"] = fmt.Sprintf("synthetic-consumer-%d", i)
+						}
+						if !changed {
+							want["ADDED"] = fmt.Sprintf("application-added-%d", i)
+						}
+						if len(container.Env) != len(want) {
+							return false
+						}
+						seen := map[string]bool{}
+						for _, entry := range container.Env {
+							value, ok := want[entry.Name]
+							if !ok || seen[entry.Name] || entry.Value != "" || entry.ValueFrom == nil {
+								return false
+							}
+							seen[entry.Name] = true
+							var source client.Object
+							if entry.Name == "SHARED" && entry.ValueFrom.SecretKeyRef != nil && entry.ValueFrom.ConfigMapKeyRef == nil {
+								ref := entry.ValueFrom.SecretKeyRef
+								s := &corev1.Secret{}
+								if admin.Get(ctx, client.ObjectKey{Namespace: namespace, Name: ref.Name}, s) != nil || string(s.Data[ref.Key]) != value {
+									return false
+								}
+								source = s
+							} else if entry.Name == "ADDED" && entry.ValueFrom.ConfigMapKeyRef != nil && entry.ValueFrom.SecretKeyRef == nil {
+								ref := entry.ValueFrom.ConfigMapKeyRef
+								s := &corev1.ConfigMap{}
+								if admin.Get(ctx, client.ObjectKey{Namespace: namespace, Name: ref.Name}, s) != nil || s.Data[ref.Key] != value {
+									return false
+								}
+								source = s
+							} else {
+								return false
+							}
+							owner := metav1.GetControllerOf(source)
+							if owner == nil || owner.UID != app.UID {
+								t.Fatal("one consumer was wired to another consumer's overlay")
+							}
+						}
+						var actual paasv1alpha1.Application
+						if admin.Get(ctx, client.ObjectKeyFromObject(app), &actual) != nil {
+							return false
+						}
+						condition := meta.FindStatusCondition(actual.Status.Conditions, "Ready")
+						if condition == nil || condition.Reason == "ReconcileFailed" {
+							return false
+						}
+						if actual.Generation != app.Generation || !reflect.DeepEqual(actual.Spec, app.Spec) {
+							t.Fatal("base recovery changed an Application Spec/generation")
+						}
+						result[i] = d
+					}
+					return true
+				})
+				return result
+			}
+			before := inspect(false, nil)
+			if err := admin.Get(ctx, client.ObjectKeyFromObject(base), base); err != nil {
+				t.Fatal(err)
+			}
+			changed := newBase(true)
+			changed.SetResourceVersion(base.GetResourceVersion())
+			if err := admin.Update(ctx, changed); err != nil {
+				t.Fatal("external base key update failed")
+			}
+			expected := changed.DeepCopyObject().(client.Object)
+			after := inspect(true, before)
+			actual := expected.DeepCopyObject().(client.Object)
+			if admin.Get(ctx, client.ObjectKeyFromObject(actual), actual) != nil || !reflect.DeepEqual(expected, actual) {
+				t.Error("Operator modified externally updated base data/metadata/ownership")
+			}
+			labels := changed.GetLabels()
+			labels["example.test/revision"] = "metadata-only"
+			changed.SetLabels(labels)
+			if err := admin.Update(ctx, changed); err != nil {
+				t.Fatal("external base metadata update failed")
+			}
+			expected = changed.DeepCopyObject().(client.Object)
+			after = inspect(true, after)
+			if err := admin.Delete(ctx, changed); err != nil {
+				t.Fatal("base deletion failed")
+			}
+			assertMissing()
+			for i, app := range apps {
+				if current := findDeployment(app); current == nil || !reflect.DeepEqual(after[i].Spec, current.Spec) {
+					t.Error("missing base damaged an existing consumer execution")
+				}
+			}
+			recreated := newBase(true)
+			recreated.SetLabels(expected.GetLabels())
+			if err := admin.Create(ctx, recreated); err != nil {
+				t.Fatal("base recreation failed")
+			}
+			inspect(true, after)
+			actual = recreated.DeepCopyObject().(client.Object)
+			if admin.Get(ctx, client.ObjectKeyFromObject(actual), actual) != nil || !reflect.DeepEqual(recreated, actual) {
+				t.Error("recreated external base was changed or adopted")
+			}
+		})
+	}
 }

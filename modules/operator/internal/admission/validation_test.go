@@ -150,6 +150,12 @@ func TestValidateApplicationInputBeforeStorage(t *testing.T) {
 		{"base name empty", with("baseEnv", `{"kind":"ConfigMap","name":""}`), false},
 		{"base name invalid", with("baseEnv", `{"kind":"Secret","name":"Private-Base-Marker"}`), false},
 		{"base foreign namespace unsupported", with("baseEnv", `{"kind":"ConfigMap","name":"shared","namespace":"another"}`), false},
+		{"base current namespace unsupported", with("baseEnv", `{"kind":"Secret","name":"shared","namespace":"example-space"}`), false},
+		{"base empty namespace unsupported", with("baseEnv", `{"kind":"Secret","name":"shared","namespace":""}`), false},
+		{"base null namespace unsupported", with("baseEnv", `{"kind":"Secret","name":"shared","namespace":null}`), false},
+		{"base namespaceRef unsupported", with("baseEnv", `{"kind":"ConfigMap","name":"shared","namespaceRef":{"name":"another"}}`), false},
+		{"base kind numeric", with("baseEnv", `{"kind":1,"name":"shared"}`), false},
+		{"base name numeric", with("baseEnv", `{"kind":"Secret","name":1}`), false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

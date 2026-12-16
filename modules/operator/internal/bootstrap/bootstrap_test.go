@@ -97,6 +97,9 @@ func TestPrepareAdmissionTLSAndExplicitNamespacesSafely(t *testing.T) {
 		if _, err := leaf.Verify(x509.VerifyOptions{Roots: roots, DNSName: "operator-webhook.paas-system.svc", KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}); err != nil {
 			t.Error("server certificate is not currently trusted for the webhook Service DNS name")
 		}
+		if err := leaf.VerifyHostname("operator-webhook.paas-system.svc.cluster.local"); err != nil {
+			t.Error("server certificate lacks the fully qualified Service DNS identity")
+		}
 		if len(webhook.Webhooks) != len(expected.Webhooks) {
 			t.Fatalf("got %d webhooks; want %d", len(webhook.Webhooks), len(expected.Webhooks))
 		}
@@ -171,7 +174,15 @@ func TestPrepareAdmissionTLSAndExplicitNamespacesSafely(t *testing.T) {
 				foreign = webhook.DeepCopy()
 			}
 			foreign.SetLabels(nil)
-			own := fake.NewClientBuilder().WithScheme(scheme).WithObjects(foreign).Build()
+			var companion client.Object = secret.DeepCopy()
+			if kind == "Secret" {
+				companion = webhook.DeepCopy()
+			}
+			own := fake.NewClientBuilder().WithScheme(scheme).WithObjects(foreign, companion).Build()
+			companionBefore := companion.DeepCopyObject().(client.Object)
+			if err := own.Get(ctx, client.ObjectKeyFromObject(companion), companionBefore); err != nil {
+				t.Fatal(err)
+			}
 			before := foreign.DeepCopyObject().(client.Object)
 			if err := own.Get(ctx, client.ObjectKeyFromObject(foreign), before); err != nil {
 				t.Fatal(err)
@@ -186,16 +197,39 @@ func TestPrepareAdmissionTLSAndExplicitNamespacesSafely(t *testing.T) {
 			if !reflect.DeepEqual(before, after) {
 				t.Error("foreign bootstrap resource changed or adopted")
 			}
+			if err := own.Get(ctx, client.ObjectKeyFromObject(companion), companion); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(companionBefore, companion) {
+				t.Error("valid managed companion changed while a foreign resource conflicted")
+			}
 		})
 	}
-	for _, mode := range []string{"malformed", "expired"} {
+	for _, mode := range []string{"malformed", "expired", "missing key", "missing CA", "mismatched key", "unrelated CA", "wrong Service DNS"} {
 		t.Run("owned "+mode+" TLS repaired with coordinated trust", func(t *testing.T) {
 			broken := secret.DeepCopy()
 			trust := webhook.DeepCopy()
-			if mode == "malformed" {
+			switch mode {
+			case "malformed":
 				broken.Data["tls.crt"] = []byte("synthetic-malformed-certificate")
-			} else {
+			case "expired":
 				broken.Data = expiredBootstrapTLS(t)
+			case "missing key":
+				delete(broken.Data, "tls.key")
+			case "missing CA":
+				delete(broken.Data, "ca.crt")
+			case "mismatched key", "unrelated CA":
+				other, err := generateTLS()
+				if err != nil {
+					t.Fatal("synthetic replacement material setup failed")
+				}
+				key := "tls.key"
+				if mode == "unrelated CA" {
+					key = "ca.crt"
+				}
+				broken.Data[key] = other[key]
+			case "wrong Service DNS":
+				broken.Data = syntheticBootstrapTLS(t, time.Now().Add(-time.Hour), time.Now().Add(time.Hour), []string{"other.paas-system.svc"})
 			}
 			own := fake.NewClientBuilder().WithScheme(scheme).WithObjects(broken, trust).Build()
 			if err := Run(ctx, own, []string{"bootstrap-created"}); err != nil {
@@ -206,8 +240,65 @@ func TestPrepareAdmissionTLSAndExplicitNamespacesSafely(t *testing.T) {
 			if bytes.Equal(repaired.Data["tls.crt"], broken.Data["tls.crt"]) {
 				t.Error("invalid owned serving certificate was not replaced")
 			}
+			if err := Run(ctx, own, []string{"bootstrap-created"}); err != nil {
+				t.Fatal("repeat repaired bootstrap failed")
+			}
+			again, againTrust := read(t, own)
+			if !reflect.DeepEqual(repaired, again) || !reflect.DeepEqual(repairedTrust, againTrust) {
+				t.Error("repeat repair changed already valid material or trust")
+			}
 		})
 	}
+	t.Run("valid near-expiry material is reused without proactive renewal", func(t *testing.T) {
+		near := secret.DeepCopy()
+		near.Data = syntheticBootstrapTLS(t, time.Now().Add(-time.Hour), time.Now().Add(30*time.Minute), []string{"operator-webhook.paas-system.svc", "operator-webhook.paas-system.svc.cluster.local"})
+		trust := desiredWebhook(near.Data["ca.crt"])
+		own := fake.NewClientBuilder().WithScheme(scheme).WithObjects(near, trust).Build()
+		before, beforeTrust := read(t, own)
+		if err := Run(ctx, own, nil); err != nil {
+			t.Fatal("valid near-expiry bootstrap failed")
+		}
+		after, afterTrust := read(t, own)
+		verify(t, after, afterTrust)
+		if !reflect.DeepEqual(before, after) || !reflect.DeepEqual(beforeTrust, afterTrust) {
+			t.Error("valid near-expiry material was proactively renewed")
+		}
+	})
+	t.Run("trust patch denial returns error and retry converges", func(t *testing.T) {
+		broken := secret.DeepCopy()
+		broken.Data["tls.crt"] = []byte("synthetic-malformed")
+		deny, attempted := true, false
+		own := fake.NewClientBuilder().WithScheme(scheme).WithObjects(broken, webhook.DeepCopy()).WithInterceptorFuncs(interceptor.Funcs{
+			Patch: func(ctx context.Context, c client.WithWatch, object client.Object, patch client.Patch, opts ...client.PatchOption) error {
+				if _, ok := object.(*admissionv1.ValidatingWebhookConfiguration); ok && deny {
+					attempted = true
+					return apierrors.NewForbidden(schema.GroupResource{Resource: "validatingwebhookconfigurations"}, webhookName, errors.New("private-trust-marker"))
+				}
+				return c.Patch(ctx, object, patch, opts...)
+			},
+		}).Build()
+		if err := Run(ctx, own, nil); err == nil || strings.Contains(err.Error(), "private-trust-marker") {
+			t.Error("denied trust repair reported success or disclosed its raw error")
+		}
+		if !attempted {
+			t.Fatal("test did not exercise the trust patch failure")
+		}
+		// This strategy is not atomic: managed TLS may already have been repaired.
+		// Retry must converge from that actual partial state, not require rollback.
+		deny = false
+		if err := Run(ctx, own, nil); err != nil {
+			t.Fatal("retry after trust denial failed")
+		}
+		repaired, trust := read(t, own)
+		verify(t, repaired, trust)
+		if err := Run(ctx, own, nil); err != nil {
+			t.Fatal("repeat after trust recovery failed")
+		}
+		again, againTrust := read(t, own)
+		if !reflect.DeepEqual(repaired, again) || !reflect.DeepEqual(trust, againTrust) {
+			t.Error("converged trust retry was not idempotent")
+		}
+	})
 	t.Run("permission failure is safe and not success", func(t *testing.T) {
 		own := fake.NewClientBuilder().WithScheme(scheme).WithInterceptorFuncs(interceptor.Funcs{
 			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
@@ -236,6 +327,11 @@ func TestPrepareAdmissionTLSAndExplicitNamespacesSafely(t *testing.T) {
 
 func expiredBootstrapTLS(t *testing.T) map[string][]byte {
 	t.Helper()
+	return syntheticBootstrapTLS(t, time.Now().Add(-2*time.Hour), time.Now().Add(-time.Hour), []string{"operator-webhook.paas-system.svc"})
+}
+
+func syntheticBootstrapTLS(t *testing.T, before, after time.Time, dnsNames []string) map[string][]byte {
+	t.Helper()
 	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal("synthetic CA key generation failed")
@@ -244,13 +340,12 @@ func expiredBootstrapTLS(t *testing.T) map[string][]byte {
 	if err != nil {
 		t.Fatal("synthetic server key generation failed")
 	}
-	before, after := time.Now().Add(-2*time.Hour), time.Now().Add(-time.Hour)
 	ca := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: before, NotAfter: after, IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}
 	caDER, err := x509.CreateCertificate(rand.Reader, ca, ca, &caKey.PublicKey, caKey)
 	if err != nil {
 		t.Fatal("synthetic expired CA generation failed")
 	}
-	leaf := &x509.Certificate{SerialNumber: big.NewInt(2), NotBefore: before, NotAfter: after, DNSNames: []string{"operator-webhook.paas-system.svc"}, KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+	leaf := &x509.Certificate{SerialNumber: big.NewInt(2), NotBefore: before, NotAfter: after, DNSNames: dnsNames, KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
 	leafDER, err := x509.CreateCertificate(rand.Reader, leaf, ca, &serverKey.PublicKey, caKey)
 	if err != nil {
 		t.Fatal("synthetic expired server certificate generation failed")
