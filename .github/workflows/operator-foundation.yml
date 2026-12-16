@@ -1,0 +1,56 @@
+name: Operator foundation
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: modules/operator
+    shell: bash
+
+env:
+  GOTOOLCHAIN: local
+
+jobs:
+  validate-foundation:
+    name: validate-foundation
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.3'
+          cache-dependency-path: modules/operator/go.sum
+      - name: Prepare pinned development tools
+        run: make tools
+      - name: Check formatting
+        run: |
+          set -euo pipefail
+          unformatted="$(gofmt -l api cmd internal tools)"
+          if [ -n "$unformatted" ]; then
+            printf '%s\n' "$unformatted"
+            exit 1
+          fi
+      - name: Exercise baseline generation
+        run: |
+          set -euo pipefail
+          make generate manifests
+          git diff --exit-code -- api config/crd/bases
+          test -z "$(git ls-files --others --exclude-standard -- api config/crd/bases)"
+      - name: Verify dependencies and build native baseline
+        run: |
+          set -euo pipefail
+          go mod verify
+          make build test vet
+      - name: Start and stop isolated API server and etcd
+        run: make envtest-smoke
