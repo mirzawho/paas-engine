@@ -6,6 +6,7 @@ on:
     branches:
       - main
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -77,7 +78,20 @@ jobs:
             TestDeliveredHTTPSampleFixturesMatchTheIssueContract \
             TestConvergeNetworkLifecycleThroughKubernetesAPI \
             TestReportLatestExecutionStatusThroughKubernetesAPI \
-            TestPreserveExactStringsThroughFinalApplicationAPI
+            TestPreserveExactStringsThroughFinalApplicationAPI \
+            TestPrepareCoordinatedReleaseAssets \
+            TestRejectIncompleteOrMismatchedRelease \
+            TestVerifyDownloadedReleaseChecksums \
+            TestPublishOnlyCompleteNewVersion \
+            TestReleaseWorkflowRequiresManualValidatedMain \
+            TestReleaseFixturesAreCoordinated \
+            TestReleaseCLIRequiresExplicitValidatedInputs \
+            TestReleaseCLIPublishesOnlyThroughFixedGitHubEndpoints \
+            TestWorkflowGuardAssertionTruthTable \
+            TestWorkflowGuardRejectsOrdinaryEvents \
+            TestRejectBrokenAdmissionPortRouting \
+            TestPublishAtomicallyPinnedTag \
+            TestPreserveFullGitSourceRevision
       - name: Compile, test and build coordinated package
         env:
           IMAGE: paas-engine/operator:${{ github.sha }}
