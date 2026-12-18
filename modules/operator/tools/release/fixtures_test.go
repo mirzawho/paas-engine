@@ -160,11 +160,17 @@ func testInstallObjects(t *testing.T) []map[string]any {
 		{"manager/service_account.yaml", "runtime"},
 		{"manager/service.yaml", "runtime"},
 		{"manager/deployment.yaml", "runtime"},
-		{"rbac/role.yaml", "runtime"},
+		// Frozen from the v0.1.0 source Role so future runtime RBAC changes do
+		// not rewrite the historical release fixture.
+		{"testdata/operator-v0.1.0-role.yaml", "runtime"},
 		{"rbac/role_binding.yaml", "runtime"},
 	} {
+		path := "../../config/" + input.path
+		if strings.HasPrefix(input.path, "testdata/") {
+			path = input.path
+		}
 		var object map[string]any
-		if err := yaml.Unmarshal(readTestFile(t, "../../config/"+input.path), &object); err != nil {
+		if err := yaml.Unmarshal(readTestFile(t, path), &object); err != nil {
 			t.Fatal("invalid checked-in config fixture")
 		}
 		meta := objectMap(object["metadata"])

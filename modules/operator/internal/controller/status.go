@@ -20,6 +20,8 @@ import (
 
 type reconciliationError struct{ cause error }
 
+var errInvalidIngressController = errors.New("Traefik HTTPS requires IngressClass controller traefik.io/ingress-controller")
+
 func (e *reconciliationError) Error() string { return "Application reconciliation failed" }
 func (e *reconciliationError) Unwrap() error { return e.cause }
 
@@ -43,7 +45,9 @@ func (r *Reconciler) recordStatus(ctx context.Context, application *paasv1alpha1
 
 func failureCondition(err error) metav1.Condition {
 	reason, message := "ReconcileFailed", "Required resources could not be reconciled"
-	if errors.Is(err, errOwnershipConflict) {
+	if errors.Is(err, errInvalidIngressController) {
+		message = errInvalidIngressController.Error()
+	} else if errors.Is(err, errOwnershipConflict) {
 		reason, message = "OwnershipConflict", "A required resource has a different controller owner"
 	} else if apierrors.IsForbidden(err) {
 		reason, message = "PermissionDenied", "Permissions do not allow a required operation"

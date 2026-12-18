@@ -7,6 +7,7 @@ import (
 	"fmt"
 
 	paasv1alpha1 "github.com/mirzawho/paas-engine/modules/operator/api/v1alpha1"
+	"github.com/mirzawho/paas-engine/modules/operator/internal/networkconfig"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
@@ -14,6 +15,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -32,19 +34,30 @@ const applicationLabel = "paas.mhmirzaei.ir/application"
 // +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch,namespace=phase1-acceptance
 // +kubebuilder:rbac:groups="",resources=configmaps;secrets;services,verbs=get;list;watch;create;patch;delete,namespace=phase1-acceptance
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=ingresses,verbs=get;list;watch;create;patch;delete,namespace=phase1-acceptance
+// +kubebuilder:rbac:groups=traefik.io,resources=middlewares,verbs=get;list;watch;create;patch;delete,namespace=phase1-acceptance
 
 type Reconciler struct {
 	client.Client
-	APIReader        client.Reader
-	Scheme           *runtime.Scheme
-	IngressClassName string
-	ControllerName   string
+	APIReader                  client.Reader
+	Scheme                     *runtime.Scheme
+	IngressClassName           string
+	NetworkMode                string
+	TraefikHTTPEntrypoint      string
+	TraefikHTTPSEntrypoint     string
+	TraefikCertificateResolver string
+	ControllerName             string
 }
 
 func (r *Reconciler) SetupWithManager(manager ctrl.Manager) error {
 	controller := ctrl.NewControllerManagedBy(manager)
 	if r.ControllerName != "" {
 		controller = controller.Named(r.ControllerName)
+	}
+	if r.NetworkMode == networkconfig.HTTPS {
+		middleware := &unstructured.Unstructured{}
+		middleware.SetAPIVersion("traefik.io/v1alpha1")
+		middleware.SetKind("Middleware")
+		controller = controller.WatchesMetadata(middleware, handler.EnqueueRequestsFromMapFunc(r.mapNetworkResource))
 	}
 	return controller.
 		For(&paasv1alpha1.Application{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
@@ -81,6 +94,23 @@ func (r *Reconciler) Reconcile(ctx context.Context, request ctrl.Request) (resul
 	}()
 	if application.UID == "" {
 		return ctrl.Result{}, errors.New("cannot create an execution without an Application UID")
+	}
+	network, err := networkconfig.Normalize(networkconfig.Settings{Mode: r.NetworkMode, HTTPEntrypoint: r.TraefikHTTPEntrypoint, HTTPSEntrypoint: r.TraefikHTTPSEntrypoint, CertificateResolver: r.TraefikCertificateResolver})
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if network.Mode == networkconfig.HTTPS && application.Spec.Port != nil && application.Spec.Domain != nil && *application.Spec.Domain != "" {
+		reader := r.APIReader
+		if reader == nil {
+			reader = r.Client
+		}
+		var class networkingv1.IngressClass
+		if err := reader.Get(ctx, client.ObjectKey{Name: r.IngressClassName}, &class); err != nil {
+			return ctrl.Result{}, fmt.Errorf("get IngressClass: %w", err)
+		}
+		if class.Spec.Controller != "traefik.io/ingress-controller" {
+			return ctrl.Result{}, errInvalidIngressController
+		}
 	}
 	name := applicationResourceName(&application)
 	cpu, err := resource.ParseQuantity(application.Spec.Resources.CPU)
@@ -133,6 +163,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, request ctrl.Request) (resul
 		return ctrl.Result{}, err
 	}
 	if err := r.reconcileIngress(ctx, &application, name); err != nil {
+		return ctrl.Result{}, err
+	}
+	if err := r.reconcileHTTPSExtras(ctx, &application, name, network); err != nil {
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{}, r.retireEnvironmentSources(ctx, &application, &deployment)

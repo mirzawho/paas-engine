@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/distribution/reference"
+	"github.com/mirzawho/paas-engine/modules/operator/internal/networkconfig"
 	"github.com/mirzawho/paas-engine/modules/operator/internal/operator"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	k8syaml "k8s.io/apimachinery/pkg/util/yaml"
@@ -18,9 +19,13 @@ import (
 const stageLabel = "paas.mhmirzaei.ir/install-stage"
 
 type Settings struct {
-	Image        string
-	Namespaces   []string
-	IngressClass string
+	Image                      string
+	Namespaces                 []string
+	IngressClass               string
+	NetworkMode                string
+	TraefikHTTPEntrypoint      string
+	TraefikHTTPSEntrypoint     string
+	TraefikCertificateResolver string
 }
 
 func Render(input []byte, settings Settings) ([]byte, error) {
@@ -35,6 +40,10 @@ func Render(input []byte, settings Settings) ([]byte, error) {
 	config, err := operator.ParseConfig([]string{"--namespaces=" + strings.Join(settings.Namespaces, ","), "--ingress-class=" + settings.IngressClass})
 	if err != nil {
 		return nil, errors.New("valid explicit namespaces and ingress class are required")
+	}
+	network, err := networkconfig.Normalize(networkconfig.Settings{Mode: settings.NetworkMode, HTTPEntrypoint: settings.TraefikHTTPEntrypoint, HTTPSEntrypoint: settings.TraefikHTTPSEntrypoint, CertificateResolver: settings.TraefikCertificateResolver})
+	if err != nil {
+		return nil, err
 	}
 	type resourceID struct{ apiVersion, kind, namespace, name string }
 	required := map[resourceID]bool{
@@ -72,7 +81,7 @@ func Render(input []byte, settings Settings) ([]byte, error) {
 		}
 		required[id] = true
 		if object.GetKind() == "Deployment" || object.GetKind() == "Job" {
-			if err := configureWorkload(object, settings.Image, strings.Join(config.Namespaces, ","), config.IngressClassName); err != nil {
+			if err := configureWorkload(object, settings.Image, strings.Join(config.Namespaces, ","), config.IngressClassName, network); err != nil {
 				return nil, err
 			}
 		}
@@ -85,6 +94,32 @@ func Render(input []byte, settings Settings) ([]byte, error) {
 			for _, namespace := range config.Namespaces {
 				clone := object.DeepCopy()
 				clone.SetNamespace(namespace)
+				if clone.GetKind() == "Role" {
+					rules, found, err := unstructured.NestedSlice(clone.Object, "rules")
+					if err != nil || !found {
+						return nil, errors.New("runtime Role rules are missing or malformed")
+					}
+					hasMiddleware := false
+					for _, raw := range rules {
+						rule, ok := raw.(map[string]any)
+						if !ok {
+							return nil, errors.New("runtime Role rule is malformed")
+						}
+						for _, group := range valueSlice(rule["apiGroups"]) {
+							for _, resource := range valueSlice(rule["resources"]) {
+								if group == "traefik.io" && resource == "middlewares" {
+									hasMiddleware = true
+								}
+							}
+						}
+					}
+					if !hasMiddleware {
+						rules = append(rules, map[string]any{"apiGroups": []any{"traefik.io"}, "resources": []any{"middlewares"}, "verbs": []any{"get", "list", "watch", "create", "patch", "delete"}})
+						if err := unstructured.SetNestedSlice(clone.Object, rules, "rules"); err != nil {
+							return nil, errors.New("runtime Role rules could not be configured")
+						}
+					}
+				}
 				objects = append(objects, clone)
 			}
 		}
@@ -102,10 +137,28 @@ func Render(input []byte, settings Settings) ([]byte, error) {
 			return nil, errors.New("installation input is missing a required package resource")
 		}
 	}
+	if network.Mode == networkconfig.HTTPS {
+		for _, object := range []map[string]any{
+			{"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "ClusterRole", "metadata": map[string]any{"name": "operator-ingress-class", "labels": map[string]any{stageLabel: "runtime"}}, "rules": []any{map[string]any{"apiGroups": []any{"networking.k8s.io"}, "resources": []any{"ingressclasses"}, "resourceNames": []any{config.IngressClassName}, "verbs": []any{"get"}}}},
+			{"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "ClusterRoleBinding", "metadata": map[string]any{"name": "operator-ingress-class", "labels": map[string]any{stageLabel: "runtime"}}, "roleRef": map[string]any{"apiGroup": "rbac.authorization.k8s.io", "kind": "ClusterRole", "name": "operator-ingress-class"}, "subjects": []any{map[string]any{"kind": "ServiceAccount", "name": "operator", "namespace": "paas-system"}}},
+		} {
+			encoded, err := yaml.Marshal(object)
+			if err != nil {
+				return nil, errors.New("installation resource could not be encoded")
+			}
+			output.WriteString("---\n")
+			output.Write(encoded)
+		}
+	}
 	return output.Bytes(), nil
 }
 
-func configureWorkload(object *unstructured.Unstructured, image, namespaces, ingressClass string) error {
+func valueSlice(value any) []any {
+	values, _ := value.([]any)
+	return values
+}
+
+func configureWorkload(object *unstructured.Unstructured, image, namespaces, ingressClass string, network networkconfig.Settings) error {
 	containers, found, err := unstructured.NestedSlice(object.Object, "spec", "template", "spec", "containers")
 	if err != nil || !found || len(containers) != 1 {
 		return errors.New("installation workload must contain exactly one Operator container")
@@ -124,7 +177,7 @@ func configureWorkload(object *unstructured.Unstructured, image, namespaces, ing
 		if !ok {
 			return errors.New("installation workload arguments must be strings")
 		}
-		if arg == "--namespaces" || arg == "--ingress-class" {
+		if arg == "--namespaces" || arg == "--ingress-class" || arg == "--network-mode" || arg == "--traefik-http-entrypoint" || arg == "--traefik-https-entrypoint" || arg == "--traefik-certificate-resolver" {
 			i++
 			if i >= len(args) {
 				return errors.New("installation workload setting has no value")
@@ -135,11 +188,11 @@ func configureWorkload(object *unstructured.Unstructured, image, namespaces, ing
 			}
 			continue
 		}
-		if !strings.HasPrefix(arg, "--namespaces=") && !strings.HasPrefix(arg, "--ingress-class=") {
+		if !strings.HasPrefix(arg, "--namespaces=") && !strings.HasPrefix(arg, "--ingress-class=") && !strings.HasPrefix(arg, "--network-mode=") && !strings.HasPrefix(arg, "--traefik-http-entrypoint=") && !strings.HasPrefix(arg, "--traefik-https-entrypoint=") && !strings.HasPrefix(arg, "--traefik-certificate-resolver=") {
 			updated = append(updated, arg)
 		}
 	}
-	container["args"] = append(updated, "--namespaces="+namespaces, "--ingress-class="+ingressClass)
+	container["args"] = append(updated, "--namespaces="+namespaces, "--ingress-class="+ingressClass, "--network-mode="+network.Mode, "--traefik-http-entrypoint="+network.HTTPEntrypoint, "--traefik-https-entrypoint="+network.HTTPSEntrypoint, "--traefik-certificate-resolver="+network.CertificateResolver)
 	container["image"], container["imagePullPolicy"] = image, "Never"
 	if err := unstructured.SetNestedSlice(object.Object, containers, "spec", "template", "spec", "containers"); err != nil {
 		return errors.New("installation workload could not be configured")
