@@ -98,7 +98,8 @@ jobs:
             TestPackageScopeCLIRejectsMissingOrMixedSelection \
             TestBootstrapAllNamespaceInstallationWithoutPreparingUserNamespaces \
             TestValidateClusterWideCoordinatedReleaseAssetsWithoutAFixedNamespaceList \
-            TestRejectInconsistentOrExcessClusterWideReleasePermissions
+            TestRejectInconsistentOrExcessClusterWideReleasePermissions \
+            TestRequireTheOfflineScopeFixtureGuardInValidationCIWithoutRunningLiveTests
       - name: Compile, test and build coordinated package
         env:
           IMAGE: paas-engine/operator:${{ github.sha }}
@@ -106,6 +107,11 @@ jobs:
           PLATFORM: linux/arm64
           INGRESS_CLASS: traefik
         run: make package
+      - name: Require the offline scope fixture guard
+        run: |
+          set -euo pipefail
+          go test -tags=integration,k3s -list '^TestRejectAggregatedRuntimeRolesBeforeScopeFixtureWrites$' ./internal/acceptance | go run ./tools/requiredtests TestRejectAggregatedRuntimeRolesBeforeScopeFixtureWrites
+          go test -tags=integration,k3s -count=1 -run '^TestRejectAggregatedRuntimeRolesBeforeScopeFixtureWrites$' ./internal/acceptance
       - name: Upload coordinated package
         if: success()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

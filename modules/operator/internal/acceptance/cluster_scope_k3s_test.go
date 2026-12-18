@@ -402,6 +402,9 @@ func scopePackage(t *testing.T, body []byte, image string) []*unstructured.Unstr
 			if runtime.DefaultUnstructuredConverter.FromUnstructured(raw, &role) != nil {
 				t.Fatal("packaged permission rules could not be decoded")
 			}
+			if role.AggregationRule != nil {
+				t.Fatal("packaged permission rules must not use aggregation")
+			}
 			scopeRules(t, o.GetName(), o.GetKind(), role.Rules)
 		case "RoleBinding", "ClusterRoleBinding":
 			var binding rbacv1.ClusterRoleBinding
