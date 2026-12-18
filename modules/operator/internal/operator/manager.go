@@ -25,15 +25,21 @@ func NewManager(kubeConfig *rest.Config, config Config) (manager.Manager, error)
 	if kubeConfig == nil {
 		return nil, errors.New("Kubernetes client configuration is required")
 	}
-	if len(config.Namespaces) == 0 {
+	if config.AllNamespaces && config.Namespaces != nil {
+		return nil, errors.New("all-namespaces and namespaces are mutually exclusive")
+	}
+	if !config.AllNamespaces && len(config.Namespaces) == 0 {
 		return nil, errors.New("explicit namespace scope is required")
 	}
-	namespaces := make(map[string]cache.Config)
-	for _, name := range config.Namespaces {
-		if name == "" || len(validation.IsDNS1123Label(name)) != 0 {
-			return nil, errors.New("namespace scope contains an invalid namespace name")
+	var namespaces map[string]cache.Config
+	if !config.AllNamespaces {
+		namespaces = make(map[string]cache.Config)
+		for _, name := range config.Namespaces {
+			if name == "" || len(validation.IsDNS1123Label(name)) != 0 {
+				return nil, errors.New("namespace scope contains an invalid namespace name")
+			}
+			namespaces[name] = cache.Config{}
 		}
-		namespaces[name] = cache.Config{}
 	}
 	if config.IngressClassName == "" || len(validation.IsDNS1123Subdomain(config.IngressClassName)) != 0 {
 		return nil, errors.New("a valid ingress class name is required")

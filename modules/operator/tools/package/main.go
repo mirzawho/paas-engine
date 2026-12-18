@@ -23,11 +23,19 @@ func run() error {
 	flags.SetOutput(io.Discard)
 	flags.StringVar(&settings.Image, "image", "", "Operator image reference")
 	flags.StringVar(&namespaces, "namespaces", "", "Comma-separated target namespaces")
+	flags.BoolVar(&settings.AllNamespaces, "all-namespaces", false, "Reconcile Applications in all namespaces")
 	flags.StringVar(&settings.IngressClass, "ingress-class", "", "Ingress class name")
 	if err := flags.Parse(os.Args[1:]); err != nil || flags.NArg() != 0 {
 		return errors.New("invalid package renderer flags")
 	}
-	settings.Namespaces = strings.Split(namespaces, ",")
+	supplied := map[string]bool{}
+	flags.Visit(func(value *flag.Flag) { supplied[value.Name] = true })
+	if supplied["all-namespaces"] && supplied["namespaces"] {
+		return errors.New("all-namespaces and namespaces flags are mutually exclusive")
+	}
+	if supplied["namespaces"] {
+		settings.Namespaces = strings.Split(namespaces, ",")
+	}
 	input, err := io.ReadAll(os.Stdin)
 	if err != nil {
 		return errors.New("installation input could not be read")

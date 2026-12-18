@@ -28,11 +28,34 @@ func nested(object map[string]any, keys ...string) any {
 
 type resourceID struct{ api, kind, namespace, name string }
 
+type namespaceScope string
+
+const (
+	scopeAll        namespaceScope = "all"
+	scopeRestricted namespaceScope = "restricted"
+)
+
 func validateInstall(filename, image string) error {
+	_, err := validatedInstallScope(filename, image)
+	return err
+}
+
+// Scope is returned only after the entire manifest matches a supported contract.
+// In particular, a flag or a single ClusterRole is not proof of cluster-wide scope.
+func validatedInstallScope(filename, image string) (namespaceScope, error) {
 	body, err := readSmall(filename, 8<<20)
 	if err != nil {
-		return err
+		return "", err
 	}
+	for _, scope := range []namespaceScope{scopeAll, scopeRestricted} {
+		if err := validateInstallForScope(body, image, scope); err == nil {
+			return scope, nil
+		}
+	}
+	return "", errors.New("installation does not match a supported coordinated namespace scope")
+}
+
+func validateInstallForScope(body []byte, image string, scope namespaceScope) error {
 	required := map[resourceID]string{}
 	add := func(api, kind, namespace, name, stage string) {
 		required[resourceID{api, kind, namespace, name}] = stage
@@ -51,8 +74,12 @@ func validateInstall(filename, image string) error {
 	}
 	for _, kind := range []string{"Role", "RoleBinding"} {
 		add("rbac.authorization.k8s.io/v1", kind, "paas-system", "operator-bootstrap", "bootstrap")
-		for _, ns := range strings.Split(namespaces, ",") {
-			add("rbac.authorization.k8s.io/v1", kind, ns, "operator", "runtime")
+		if scope == scopeAll {
+			add("rbac.authorization.k8s.io/v1", "Cluster"+kind, "", "operator", "runtime")
+		} else {
+			for _, ns := range strings.Split(namespaces, ",") {
+				add("rbac.authorization.k8s.io/v1", kind, ns, "operator", "runtime")
+			}
 		}
 	}
 	add("batch/v1", "Job", "paas-system", "operator-bootstrap", "bootstrap")
@@ -83,7 +110,7 @@ func validateInstall(filename, image string) error {
 		case "CustomResourceDefinition":
 			valid = validCRD(object)
 		case "Job", "Deployment":
-			valid = validWorkload(object, image, id.kind == "Job")
+			valid = validWorkload(object, image, id.kind == "Job", scope)
 		case "Service":
 			ports, _ := nested(object, "spec", "ports").([]any)
 			valid = nested(object, "spec", "type") == "ClusterIP" &&
@@ -125,7 +152,7 @@ func validCRD(object map[string]any) bool {
 		nested(version, "subresources", "status") != nil
 }
 
-func validWorkload(object map[string]any, image string, bootstrap bool) bool {
+func validWorkload(object map[string]any, image string, bootstrap bool, scope namespaceScope) bool {
 	pod := mapping(nested(object, "spec", "template", "spec"))
 	account, containerName := "operator", "operator"
 	if bootstrap {
@@ -142,6 +169,10 @@ func validWorkload(object map[string]any, image string, bootstrap bool) bool {
 	}
 	arguments, _ := container["args"].([]any)
 	expected := map[string]bool{"--namespaces=" + namespaces: true, "--ingress-class=traefik": true}
+	if scope == scopeAll {
+		delete(expected, "--namespaces="+namespaces)
+		expected["--all-namespaces"] = true
+	}
 	if bootstrap {
 		expected["--bootstrap-only"] = true
 		if pod["restartPolicy"] != "OnFailure" {
@@ -183,6 +214,9 @@ func validWorkload(object map[string]any, image string, bootstrap bool) bool {
 	}
 	for _, argument := range arguments {
 		value, ok := argument.(string)
+		if scope == scopeAll && value == "--all-namespaces=true" {
+			value = "--all-namespaces"
+		}
 		if !ok || !expected[value] {
 			return false
 		}
@@ -197,8 +231,11 @@ func lenSlice(value any) int {
 }
 
 // Compare expanded permissions, not rule order/grouping. This checks both the
-// runtime rights in every managed namespace and the limited bootstrap grants.
+// runtime rights in either supported scope and the limited bootstrap grants.
 func validRules(object map[string]any, id resourceID) bool {
+	if object["aggregationRule"] != nil {
+		return false
+	}
 	expected := map[string]bool{}
 	grant := func(group, resources, verbs, names string) {
 		for _, resource := range strings.Split(resources, ",") {
@@ -207,7 +244,7 @@ func validRules(object map[string]any, id resourceID) bool {
 			}
 		}
 	}
-	if id.kind == "ClusterRole" {
+	if id.kind == "ClusterRole" && id.name == "operator-bootstrap" {
 		grant("", "namespaces", "get,create", "")
 		grant("admissionregistration.k8s.io", "validatingwebhookconfigurations", "create", "")
 		grant("admissionregistration.k8s.io", "validatingwebhookconfigurations", "get,update,patch", "operator-validating-webhook")

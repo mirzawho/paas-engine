@@ -18,9 +18,10 @@ import (
 const stageLabel = "paas.mhmirzaei.ir/install-stage"
 
 type Settings struct {
-	Image        string
-	Namespaces   []string
-	IngressClass string
+	Image         string
+	Namespaces    []string
+	AllNamespaces bool
+	IngressClass  string
 }
 
 func Render(input []byte, settings Settings) ([]byte, error) {
@@ -32,9 +33,16 @@ func Render(input []byte, settings Settings) ([]byte, error) {
 			return nil, errors.New("namespace entries must each identify one namespace")
 		}
 	}
-	config, err := operator.ParseConfig([]string{"--namespaces=" + strings.Join(settings.Namespaces, ","), "--ingress-class=" + settings.IngressClass})
+	if settings.AllNamespaces && settings.Namespaces != nil {
+		return nil, errors.New("all-namespaces and explicit namespace settings are mutually exclusive")
+	}
+	scope := "--namespaces=" + strings.Join(settings.Namespaces, ",")
+	if settings.AllNamespaces {
+		scope = "--all-namespaces"
+	}
+	config, err := operator.ParseConfig([]string{scope, "--ingress-class=" + settings.IngressClass})
 	if err != nil {
-		return nil, errors.New("valid explicit namespaces and ingress class are required")
+		return nil, errors.New("valid explicit namespace scope and ingress class are required")
 	}
 	type resourceID struct{ apiVersion, kind, namespace, name string }
 	required := map[resourceID]bool{
@@ -72,7 +80,7 @@ func Render(input []byte, settings Settings) ([]byte, error) {
 		}
 		required[id] = true
 		if object.GetKind() == "Deployment" || object.GetKind() == "Job" {
-			if err := configureWorkload(object, settings.Image, strings.Join(config.Namespaces, ","), config.IngressClassName); err != nil {
+			if err := configureWorkload(object, settings.Image, config); err != nil {
 				return nil, err
 			}
 		}
@@ -81,11 +89,21 @@ func Render(input []byte, settings Settings) ([]byte, error) {
 			if stage != "runtime" {
 				return nil, errors.New("runtime permissions must belong to the runtime installation stage")
 			}
-			objects = nil
-			for _, namespace := range config.Namespaces {
-				clone := object.DeepCopy()
-				clone.SetNamespace(namespace)
-				objects = append(objects, clone)
+			if config.AllNamespaces {
+				object.SetKind("Cluster" + object.GetKind())
+				object.SetNamespace("")
+				if object.GetKind() == "ClusterRoleBinding" {
+					if err := unstructured.SetNestedField(object.Object, "ClusterRole", "roleRef", "kind"); err != nil {
+						return nil, errors.New("runtime binding could not be configured")
+					}
+				}
+			} else {
+				objects = nil
+				for _, namespace := range config.Namespaces {
+					clone := object.DeepCopy()
+					clone.SetNamespace(namespace)
+					objects = append(objects, clone)
+				}
 			}
 		}
 		for _, item := range objects {
@@ -105,7 +123,7 @@ func Render(input []byte, settings Settings) ([]byte, error) {
 	return output.Bytes(), nil
 }
 
-func configureWorkload(object *unstructured.Unstructured, image, namespaces, ingressClass string) error {
+func configureWorkload(object *unstructured.Unstructured, image string, config operator.Config) error {
 	containers, found, err := unstructured.NestedSlice(object.Object, "spec", "template", "spec", "containers")
 	if err != nil || !found || len(containers) != 1 {
 		return errors.New("installation workload must contain exactly one Operator container")
@@ -135,11 +153,15 @@ func configureWorkload(object *unstructured.Unstructured, image, namespaces, ing
 			}
 			continue
 		}
-		if !strings.HasPrefix(arg, "--namespaces=") && !strings.HasPrefix(arg, "--ingress-class=") {
+		if arg != "--all-namespaces" && !strings.HasPrefix(arg, "--all-namespaces=") && !strings.HasPrefix(arg, "--namespaces=") && !strings.HasPrefix(arg, "--ingress-class=") {
 			updated = append(updated, arg)
 		}
 	}
-	container["args"] = append(updated, "--namespaces="+namespaces, "--ingress-class="+ingressClass)
+	scope := "--namespaces=" + strings.Join(config.Namespaces, ",")
+	if config.AllNamespaces {
+		scope = "--all-namespaces"
+	}
+	container["args"] = append(updated, scope, "--ingress-class="+config.IngressClassName)
 	container["image"], container["imagePullPolicy"] = image, "Never"
 	if err := unstructured.SetNestedSlice(object.Object, containers, "spec", "template", "spec", "containers"); err != nil {
 		return errors.New("installation workload could not be configured")

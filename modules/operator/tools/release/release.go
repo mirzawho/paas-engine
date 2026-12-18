@@ -12,6 +12,7 @@ import (
 	"strings"
 )
 
+// Only the historical restricted release contract uses this fixed list.
 const namespaces = "phase1-acceptance,phase1-secondary,operator-example"
 
 var assets = []string{"install.yaml", "operator-image.tar", "metadata.txt"}
@@ -33,16 +34,20 @@ func Prepare(directory, version, sourceSHA string) error {
 	if err := inventory(directory, false); err != nil {
 		return err
 	}
-	metadata, original, err := validatePackage(directory, version, sourceSHA, false)
+	metadata, original, scope, err := validatePackage(directory, version, sourceSHA, false)
 	if err != nil {
 		return err
 	}
-	for _, key := range []string{"release_version", "target_namespaces", "ingress_class"} {
+	for _, key := range []string{"release_version", "target_namespaces", "namespace_scope", "ingress_class"} {
 		if _, exists := metadata[key]; exists {
 			return errors.New("release metadata already exists; use a fresh package")
 		}
 	}
-	enriched := append(append([]byte{}, original...), []byte("release_version="+version+"\ntarget_namespaces="+namespaces+"\ningress_class=traefik\n")...)
+	scopeMetadata := "target_namespaces=" + namespaces + "\n"
+	if scope == scopeAll {
+		scopeMetadata = "namespace_scope=all\n"
+	}
+	enriched := append(append([]byte{}, original...), []byte("release_version="+version+"\n"+scopeMetadata+"ingress_class=traefik\n")...)
 	// Validate all inputs before modifying metadata. Create checksums last and
 	// exclusively: an interrupted preparation must never look publish-ready.
 	if err := os.WriteFile(filepath.Join(directory, "metadata.txt"), enriched, 0600); err != nil {
@@ -80,7 +85,7 @@ func Verify(directory, version, sourceSHA string) error {
 	if err != nil || !bytes.Equal(expected, actual) {
 		return errors.New("checksum asset does not match the exact ordered package contents")
 	}
-	_, _, err = validatePackage(directory, version, sourceSHA, true)
+	_, _, _, err = validatePackage(directory, version, sourceSHA, true)
 	return err
 }
 
@@ -146,44 +151,51 @@ func checksums(directory string) ([]byte, error) {
 	return []byte(result.String()), nil
 }
 
-func validatePackage(directory, version, source string, prepared bool) (map[string]string, []byte, error) {
+func validatePackage(directory, version, source string, prepared bool) (map[string]string, []byte, namespaceScope, error) {
 	body, err := readSmall(filepath.Join(directory, "metadata.txt"), 64<<10)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, "", err
 	}
 	metadata := map[string]string{}
 	if !bytes.HasSuffix(body, []byte("\n")) {
-		return nil, nil, errors.New("metadata must end with a newline")
+		return nil, nil, "", errors.New("metadata must end with a newline")
 	}
 	for _, line := range strings.Split(strings.TrimSuffix(string(body), "\n"), "\n") {
 		key, value, ok := strings.Cut(line, "=")
 		if !ok || key == "" || value == "" || metadata[key] != "" || strings.ContainsAny(key+value, "\r\x00") {
-			return nil, nil, errors.New("metadata must have unique nonempty key=value records")
+			return nil, nil, "", errors.New("metadata must have unique nonempty key=value records")
 		}
 		metadata[key] = value
 	}
 	expected := map[string]string{"source_revision": source, "image_reference": "paas-engine/operator:" + source, "platform": "linux/arm64"}
-	if prepared {
-		expected["release_version"], expected["target_namespaces"], expected["ingress_class"] = version, namespaces, "traefik"
-	}
 	for key, value := range expected {
 		if metadata[key] != value {
-			return nil, nil, errors.New("package metadata identity or supported settings do not match")
+			return nil, nil, "", errors.New("package metadata identity or supported settings do not match")
 		}
 	}
 	if !digestPattern.MatchString(metadata["image_id"]) {
-		return nil, nil, errors.New("metadata requires a SHA256 image ID")
+		return nil, nil, "", errors.New("metadata requires a SHA256 image ID")
 	}
 	for _, key := range []string{"buildx", "go", "controller_gen", "setup_envtest", "envtest_kubernetes", "kustomize", "builder"} {
 		if metadata[key] == "" {
-			return nil, nil, errors.New("package tool metadata is incomplete")
+			return nil, nil, "", errors.New("package tool metadata is incomplete")
 		}
 	}
-	if err := validateInstall(filepath.Join(directory, "install.yaml"), metadata["image_reference"]); err != nil {
-		return nil, nil, err
+	scope, err := validatedInstallScope(filepath.Join(directory, "install.yaml"), metadata["image_reference"])
+	if err != nil {
+		return nil, nil, "", err
+	}
+	if prepared {
+		if metadata["release_version"] != version || metadata["ingress_class"] != "traefik" {
+			return nil, nil, "", errors.New("package metadata identity or supported settings do not match")
+		}
+		if (scope == scopeAll && (metadata["namespace_scope"] != "all" || metadata["target_namespaces"] != "")) ||
+			(scope == scopeRestricted && (metadata["target_namespaces"] != namespaces || metadata["namespace_scope"] != "")) {
+			return nil, nil, "", errors.New("release metadata does not match the validated installation scope")
+		}
 	}
 	if err := validateArchive(filepath.Join(directory, "operator-image.tar"), metadata["image_reference"], metadata["image_id"], source); err != nil {
-		return nil, nil, err
+		return nil, nil, "", err
 	}
-	return metadata, body, nil
+	return metadata, body, scope, nil
 }

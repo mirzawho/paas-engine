@@ -91,13 +91,19 @@ jobs:
             TestWorkflowGuardRejectsOrdinaryEvents \
             TestRejectBrokenAdmissionPortRouting \
             TestPublishAtomicallyPinnedTag \
-            TestPreserveFullGitSourceRevision
+            TestPreserveFullGitSourceRevision \
+            TestParseExplicitAllNamespaceScopeWithoutWideningRestrictedSettings \
+            TestDiscoverApplicationsInNamespacesCreatedAfterManagerReadiness \
+            TestRenderExplicitClusterWidePermissionsAndCoordinatedWorkloads \
+            TestPackageScopeCLIRejectsMissingOrMixedSelection \
+            TestBootstrapAllNamespaceInstallationWithoutPreparingUserNamespaces \
+            TestValidateClusterWideCoordinatedReleaseAssetsWithoutAFixedNamespaceList \
+            TestRejectInconsistentOrExcessClusterWideReleasePermissions
       - name: Compile, test and build coordinated package
         env:
           IMAGE: paas-engine/operator:${{ github.sha }}
           SOURCE_REVISION: ${{ github.sha }}
           PLATFORM: linux/arm64
-          TARGET_NAMESPACES: phase1-acceptance,phase1-secondary,operator-example
           INGRESS_CLASS: traefik
         run: make package
       - name: Upload coordinated package
