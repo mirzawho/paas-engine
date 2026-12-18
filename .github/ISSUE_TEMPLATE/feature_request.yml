@@ -1,0 +1,45 @@
+name: Feature request
+description: Propose an improvement with a clear problem and success criterion.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Search existing issues and pull requests first.
+        Use synthetic examples. Do not submit credentials, Secret contents,
+        kubeconfig, personal data/paths, or private infrastructure details in
+        text, configuration, screenshots, attachments, or their metadata.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What user problem or limitation needs to be addressed?
+    validations:
+      required: true
+  - type: textarea
+    id: value
+    attributes:
+      label: Expected value
+      description: Who benefits, and how would this improve their workflow?
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed solution
+      description: Describe the desired behavior without assuming an implementation.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Describe workarounds or alternatives and their tradeoffs; say none if applicable.
+    validations:
+      required: true
+  - type: textarea
+    id: success
+    attributes:
+      label: Observable success
+      description: What concrete outcome would demonstrate that this solves the problem?
+    validations:
+      required: true

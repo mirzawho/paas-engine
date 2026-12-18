@@ -1,0 +1,60 @@
+name: Bug report
+description: Report a reproducible problem with the Application Operator.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Search existing open and closed issues before submitting.
+        Remove credentials, Secret contents, kubeconfig, personal data/paths,
+        and private infrastructure details from text, logs, YAML, and attachments.
+        Use synthetic examples and only reproduction-relevant information.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What goes wrong, and what is its impact?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Provide numbered steps and minimal sanitized YAML or commands.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: What should happen?
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: What happened instead? Include relevant status or error summaries.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Product version
+      description: Operator commit or package source revision; say unknown if unavailable.
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Reproduction context
+      description: |
+        Include relevant Kubernetes distribution/version, node architecture,
+        image reference, installation method, managed namespace, and IngressClass
+        if HTTP is involved. Use synthetic names; omit private addresses.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Sanitized logs or additional evidence
+      description: Optional minimal excerpts. Review attachments and metadata too; never include Secret values.
