@@ -1,14 +1,22 @@
-# Operator release operations — local proposal
+# Operator release operations
 
-This is a maintainer proposal, not an approved publication policy or an executed
-release. No public release, chosen version, hosting/trigger/image policy approval,
-or cluster walkthrough is claimed. The release tool is implemented and tested
-locally with synthetic packages and a local HTTP API fixture. Workflow wiring is
-covered by local structural tests, not an executed Actions release.
-Publishing, triggering Actions, and cluster execution each require deliberate
-authorization; this document grants none.
+The supported distribution path is a versioned GitHub Release containing a
+coordinated manifest, Linux/ARM64 Docker-save image, metadata, and checksums.
+[operator-v0.1.0](https://github.com/mirzawho/paas-engine/releases/tag/operator-v0.1.0)
+is published. Its four pinned download entrypoints have been verified anonymously,
+and downloaded bytes passed checksum and semantic package verification.
+Fresh installation and nginx HTTP have also been verified with the exact
+published package in the [user guide's validated scope](operator.md).
 
-## Proposed publication boundary
+The separate manual release workflow has successfully validated, packaged, and
+published this repository's full source ID
+`3b0a3013614e54683fb6ad890e0a985a450c60b3c40d3ea21e4aa8905ea28165`.
+This is evidence for this repository and workflow, not a guarantee about every
+GitHub integration or repository object format.
+Future publication, workflow dispatch, and cluster execution still require
+deliberate authorization; this document grants none.
+
+## Publication boundary
 
 - Use the separate **Operator release** workflow (`operator-release.yml`), with
   its manual `workflow_dispatch` path from
@@ -19,7 +27,7 @@ authorization; this document grants none.
   Restrict the GitHub Actions token's `contents: write` permission to the
   authorized publisher job; keep validation/package jobs at `contents: read`.
   Do not infer repository settings, environments, or an approval mechanism from
-  this proposal.
+  this workflow.
 - The release workflow calls the existing **Operator** validation/package workflow
   (`operator.yml`) in the **same run** and gates publication on its success.
   Reuse that successful artifact, not a rebuild or a package from another run.
@@ -28,16 +36,32 @@ authorization; this document grants none.
   into each eligible node, `imagePullPolicy: Never`, system namespace
   `paas-system`, target namespaces
   `phase1-acceptance,phase1-secondary,operator-example`, and class `traefik`.
-  This is not a proposal to publish a registry image or support other platforms.
+  This path does not publish a registry image or support other platforms.
 
-## Locally tested release-tool contract
+For a **new authorized version**, use the manual workflow on `main`. The current
+`operator-v0.1.0` already exists and must not be dispatched again. Supply the
+approved new version explicitly:
+
+```sh
+printf 'Approved new Operator release version: '
+read -r RELEASE_VERSION
+test -n "$RELEASE_VERSION"
+gh workflow run operator-release.yml --repo mirzawho/paas-engine \
+  --ref main --field version="$RELEASE_VERSION"
+```
+
+Inspect the resulting run's actual source and conclusion before claiming success.
+The workflow prepares, verifies, and publishes the exact same-run package; the
+publisher never rebuilds it.
+
+## Release-tool contract
 
 From `modules/operator/`, the implemented CLI is
 `go run ./tools/release --mode prepare|verify|publish --package-dir ... --version ... --source-revision ...`.
 The modes below are separate invocations, not a literal pipe expression.
-The following development placeholders must be replaced with deliberately
-selected values before use; these commands do not announce a version or prove
-that a public release exists:
+The following placeholders are for a new authorized release and must be replaced
+with its selected values. Do not prepare the already prepared public download
+again:
 
 ```sh
 go run ./tools/release --mode prepare \
@@ -113,7 +137,20 @@ administrator from moving a tag between or after requests; a failed postpublicat
 check may occur after a release became public. No immutable-ref repository setting
 or protection against arbitrary subsequent administrative changes is claimed.
 
-## Evidence required after authorized publication
+## Verification after publication
+
+For `operator-v0.1.0`, anonymous downloads and package verification are complete.
+Its actual Git tag points to the source above, and the four package assets are:
+[install.yaml](https://github.com/mirzawho/paas-engine/releases/download/operator-v0.1.0/install.yaml),
+[operator-image.tar](https://github.com/mirzawho/paas-engine/releases/download/operator-v0.1.0/operator-image.tar),
+[metadata.txt](https://github.com/mirzawho/paas-engine/releases/download/operator-v0.1.0/metadata.txt),
+and [SHA256SUMS](https://github.com/mirzawho/paas-engine/releases/download/operator-v0.1.0/SHA256SUMS).
+Fresh installation, bootstrap/runtime readiness, current-generation nginx
+readiness, and Ingress HTTP have also been verified with these exact assets on
+Linux/ARM64 k3s `v1.37.1+k3s1`. This does not establish compatibility with every
+Kubernetes version or cluster configuration.
+
+For each release:
 
 1. Download all four assets anonymously from the actual pinned, version-specific
    GitHub release entrypoints into a fresh directory and check their hashes.
@@ -124,12 +161,13 @@ or protection against arbitrary subsequent administrative changes is claimed.
    manifest/archive bytes: ARM64 node import, bootstrap then runtime, admission,
    and the nginx lifecycle with current-generation readiness and HTTP `200`
    through its Service/Ingress, including the default welcome page.
-3. Only after successful evidence, insert and verify the actual pinned download
-   addresses in the user guide and remove only warnings whose prerequisites
-   have truly been satisfied. Record version/revision, asset hashes, commands,
-   results, time, and remaining limitations outside the user guide.
+3. After successful public-download verification, insert the verified pinned
+   addresses in the user guide. State the validated installation scope only
+   after that exact-package walkthrough also passes. Record version/revision,
+   asset hashes, commands, results, time, and remaining limitations outside the
+   user guide.
 
-Local preparation, successful CI, or a published draft alone does not satisfy
-public-delivery acceptance. The current user-guide public-availability and
-unvalidated-installation warnings must remain until their respective checks
-actually pass.
+Local preparation, successful CI, or a published draft alone does not establish
+public delivery. Successful public delivery does not establish a usable
+installation by itself. For subsequent releases, repeat the exact-package fresh
+installation and nginx checks before making validated-installation claims.
