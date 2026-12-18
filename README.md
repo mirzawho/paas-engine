@@ -20,9 +20,9 @@ versioned packages.
 Installation requires a matching manifest, Operator image archive, metadata,
 and checksums, plus administrator-approved cluster access. The current package
 targets Linux/ARM64 nodes and requires importing the Operator image into each
-eligible node's runtime; applying a manifest alone is not enough. The guide still
-marks its installation procedure as a draft. A published package alone does not
-establish a verified fresh-install walkthrough or compatibility with your cluster.
+eligible node's runtime; applying a manifest alone is not enough. A published
+package alone does not establish a verified fresh-install walkthrough or
+compatibility with your cluster.
 
 HTTP access additionally needs an independently installed Ingress Controller and
 hostname routing. The Operator's `Ready` condition reports the current rollout,

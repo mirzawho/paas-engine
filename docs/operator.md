@@ -5,15 +5,15 @@ image** on Kubernetes without maintaining its workload and networking YAML
 separately. An `Application` describes the image, resource allocation, optional
 environment variables, and optional HTTP hostname. It does not build source code.
 
-> **Installation draft — public package unavailable.** There is currently no
-> published GitHub Release or permanent public download for `install.yaml`.
-> Authenticated, expiring Actions artifacts are not a public distribution.
-> The conditional download commands below are a local draft for a future
-> published package, not evidence that its endpoints work today. An actual public
-> asset URL and the exact-artifact fresh-install walkthrough remain unverified.
-> Archive-based GitHub Release distribution and version naming remain proposals
-> pending maintainer approval.
-> Do not treat this document as a validated public installation path.
+Download the version-pinned
+[install.yaml for operator-v0.1.0](https://github.com/mirzawho/paas-engine/releases/download/operator-v0.1.0/install.yaml)
+with its matching image archive, metadata, and checksums below. Applying the YAML
+alone is not a complete installation: import the image before bootstrap/runtime.
+
+**Validated scope:** `operator-v0.1.0` on Linux/ARM64 k3s `v1.37.1+k3s1`.
+The exact published assets have passed fresh installation, current-generation
+nginx readiness, and HTTP checks through a locally forwarded Ingress entrypoint.
+Other cluster versions and configurations need their own compatibility checks.
 
 ## How it works
 
@@ -31,7 +31,9 @@ Workload/environment changes can replace Pods; updates are not an atomic
 transaction across all resources. Manage the Application rather than editing
 generated resources, whose managed fields the Operator restores.
 
-## Installation: conditional fresh-install procedure
+<a id="installation-conditional-fresh-install-procedure"></a>
+
+## Installation: fresh-install procedure
 
 **Fresh installations only.** Ask your cluster administrator to confirm there is
 no existing Operator installation or conflicting fixed-name package resource.
@@ -59,7 +61,7 @@ You need:
 - Authorized access to each eligible node's container runtime to import the
   archive. Application images, including `nginx:latest`, must separately be
   accessible to those nodes.
-- For the conditional public-download path, `curl` and either `sha256sum`
+- For public downloads, `curl` and either `sha256sum`
   (commonly on Linux) or `shasum` (available on macOS). Use an existing tool;
   if neither is available, stop and ask your administrator.
 - All four matching package files in one fresh dedicated directory:
@@ -74,38 +76,38 @@ administrator-provided matching package, not an undocumented manifest edit.
 
 Running the minimal example needs neither external HTTP nor an Ingress
 Controller. HTTP examples additionally need an installed controller handling
-IngressClass `traefik`, its reachable HTTP entrypoint, and DNS or a local hosts
-mapping from `app.example.test` to that entrypoint. No public domain, application
-TLS certificate, HTTPS, or certificate resolver is needed for these HTTP steps.
+IngressClass `traefik`, its reachable HTTP entrypoint, and either DNS/manual
+hostname mapping or the [local forwarded-entrypoint alternative](#2-add-http-access)
+below. No public domain, application TLS certificate, HTTPS, or certificate
+resolver is needed for these HTTP steps.
 Internal admission TLS is separate and prepared during bootstrap.
 
 ### 1. Obtain and inspect the matching package
 
-**Only after a release is actually published:** open the
-[Releases page](https://github.com/mirzawho/paas-engine/releases), select a
-published Operator version, and confirm it provides all four assets above.
-The proposed version naming is `operator-vMAJOR.MINOR.PATCH`; it is not an
-announcement of an existing version. If no suitable published release exists,
-stop. Do not substitute an authenticated Actions artifact for a public download.
+Use the published
+[operator-v0.1.0 package](https://github.com/mirzawho/paas-engine/releases/tag/operator-v0.1.0):
+[install.yaml](https://github.com/mirzawho/paas-engine/releases/download/operator-v0.1.0/install.yaml),
+[operator-image.tar](https://github.com/mirzawho/paas-engine/releases/download/operator-v0.1.0/operator-image.tar),
+[metadata.txt](https://github.com/mirzawho/paas-engine/releases/download/operator-v0.1.0/metadata.txt),
+and [SHA256SUMS](https://github.com/mirzawho/paas-engine/releases/download/operator-v0.1.0/SHA256SUMS).
+Do not substitute an authenticated Actions artifact or mix package versions.
 
-Run the following in a shell from a writable parent directory. Enter the exact
-published tag you selected, not a guessed version. The commands pin the base URL
-to that tag rather than following a changing "latest" release. `mkdir` must
+Run the following in a shell from a writable parent directory. The commands pin
+the version rather than following a changing "latest" release. `mkdir` must
 succeed: an existing directory is a reason to stop, not to merge its contents.
 Stop on any download or checksum failure; do not install a partial package.
 
 ```sh
 set -eu
-printf 'Published Operator release tag: '
-read -r RELEASE_TAG
-printf '%s\n' "$RELEASE_TAG" | grep -Eq '^operator-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+RELEASE_TAG=operator-v0.1.0
 PACKAGE_DIR="operator-package-${RELEASE_TAG}"
 mkdir "$PACKAGE_DIR"
 cd "$PACKAGE_DIR"
 BASE_URL="https://github.com/mirzawho/paas-engine/releases/download/${RELEASE_TAG}"
-for asset in install.yaml operator-image.tar metadata.txt SHA256SUMS; do
-  curl --fail --location --show-error --output "$asset" "${BASE_URL}/${asset}"
-done
+curl -q --fail --location --show-error --output install.yaml "${BASE_URL}/install.yaml"
+curl -q --fail --location --show-error --output operator-image.tar "${BASE_URL}/operator-image.tar"
+curl -q --fail --location --show-error --output metadata.txt "${BASE_URL}/metadata.txt"
+curl -q --fail --location --show-error --output SHA256SUMS "${BASE_URL}/SHA256SUMS"
 if command -v sha256sum >/dev/null 2>&1; then
   sha256sum --check SHA256SUMS
 elif command -v shasum >/dev/null 2>&1; then
@@ -116,11 +118,11 @@ else
 fi
 ```
 
-These are intended anonymous GitHub download entrypoints: no login or token
-should be needed. GitHub may automatically redirect to a signed, expiring asset
+These pinned GitHub entrypoints have been verified anonymously: no login or token
+is required. `curl -q` ignores a local curl configuration file for these downloads.
+GitHub may automatically redirect to a signed, expiring asset
 URL; `--location` follows it. That redirect is acceptable, but save the pinned
 GitHub entrypoint, not the temporary redirect, as the download address.
-No actual asset entrypoint has yet been verified for this guide.
 
 Expect checksum entries for exactly `install.yaml`, `operator-image.tar`, and
 `metadata.txt`, each reporting `OK`. `SHA256SUMS` is downloaded separately and
@@ -143,11 +145,13 @@ kubectl --context "$KUBE_CONTEXT" get nodes \
   -o custom-columns=NAME:.metadata.name,OS:.status.nodeInfo.operatingSystem,ARCH:.status.nodeInfo.architecture
 ```
 
-Keep this variable set for every later terminal step. The proposed release
+Keep this variable set for every later terminal step. The release
 metadata includes `release_version`, `source_revision`, `platform`,
 `image_reference`, `image_id`, `target_namespaces`, and `ingress_class`.
-Confirm `release_version` equals the tag selected above, `platform` is
-`linux/arm64`, and the namespaces and class match the fixed configuration.
+Confirm `release_version` is `operator-v0.1.0`, `source_revision` is
+`3b0a3013614e54683fb6ad890e0a985a450c60b3c40d3ea21e4aa8905ea28165`,
+`platform` is `linux/arm64`, and the namespaces and class match the fixed
+configuration.
 Inspect `install.yaml` locally: both `Job/operator-bootstrap` and
 `Deployment/operator` must use the `image_reference` recorded in `metadata.txt`,
 `imagePullPolicy: Never`, the three namespaces above, and
@@ -289,21 +293,42 @@ the Application name; identify this Application's resources by their
 The Service routes TCP port 80 to the container's port 80; the Ingress routes
 HTTP host `app.example.test`, prefix `/`, through class `traefik`.
 
-Ask your administrator for the reachable HTTP entrypoint address. Arrange DNS
-or an administrator-maintained local `/etc/hosts` mapping of `app.example.test`
-to that address on the machine where you will browse or run curl. The synthetic
-hostname does not resolve automatically; it is not necessarily a node address
-or `127.0.0.1`.
+Choose **one** of the following HTTP methods and reuse it after later changes.
 
-Once that mapping exists and port 80 is reachable:
+**Normal DNS/manual mapping:** ask your administrator for the reachable HTTP
+entrypoint address. Arrange DNS or an administrator-maintained local `/etc/hosts`
+mapping of `app.example.test` to that address on the machine where you will browse
+or run curl. The synthetic hostname does not resolve automatically; it is not
+necessarily a node address or `127.0.0.1`. Once that mapping exists and port 80
+is reachable:
 
 ```sh
 curl --fail --show-error --include http://app.example.test/
 ```
 
+**Local forwarded entrypoint:** if your administrator instead provides an
+approved loopback HTTP forward to the Ingress Controller, enter its address and
+port below. This needs no DNS or `/etc/hosts` change:
+
+```sh
+printf 'Approved loopback HTTP entrypoint (address:port): '
+read -r HTTP_ENTRYPOINT
+test -n "$HTTP_ENTRYPOINT"
+curl --connect-to "app.example.test:80:${HTTP_ENTRYPOINT}" \
+  --noproxy app.example.test --fail --show-error --include http://app.example.test/
+```
+
+`--connect-to` changes only the connection destination. The URL's hostname and
+HTTP Host remain `app.example.test`, as required by the Ingress. Keep
+`HTTP_ENTRYPOINT` set for the later check. It is a terminal connection setting,
+not an Application environment variable; keep `spec.domain: app.example.test`
+without a port.
+This is HTTP, not a TLS or certificate configuration.
+
 Expect HTTP `200` and the default nginx page containing `Welcome to nginx!`.
-Check the page in a browser too if desired. **Ready is not an HTTP check**:
-DNS, the Ingress Controller, routing, or application behavior can still fail.
+With normal DNS/manual mapping, you can also check the page in a browser.
+**Ready is not an HTTP check**: DNS, the Ingress Controller, routing, or
+application behavior can still fail.
 
 ### 3. Add synthetic environment configuration
 
@@ -355,7 +380,20 @@ kubectl --context "$KUBE_CONTEXT" -n operator-example apply -f nginx-env.yaml
 kubectl --context "$KUBE_CONTEXT" -n operator-example wait \
   --for=condition=Ready application/example-nginx --timeout=180s
 kubectl --context "$KUBE_CONTEXT" -n operator-example get application example-nginx -o yaml
+```
+
+Repeat the HTTP method you chose in step 2. For normal DNS/manual mapping:
+
+```sh
 curl --fail --show-error --include http://app.example.test/
+```
+
+For a local forwarded entrypoint, reuse the approved destination:
+
+```sh
+: "${HTTP_ENTRYPOINT:?Set the approved loopback HTTP entrypoint first}"
+curl --connect-to "app.example.test:80:${HTTP_ENTRYPOINT}" \
+  --noproxy app.example.test --fail --show-error --include http://app.example.test/
 ```
 
 Expect current-generation readiness and the same nginx HTTP response. When
@@ -553,6 +591,4 @@ dump Secrets, kubeconfig, or entire environments into reports.
   with admission trust checked again. Do not use this fresh-install tutorial as
   a repair or upgrade procedure.
 - There is no leader election or guaranteed zero-downtime Operator maintenance.
-  Keep a single Operator instance. Public package availability and an
-  exact-artifact installation walkthrough remain prerequisites to a complete
-  installation guide.
+  Keep a single Operator instance.
