@@ -247,7 +247,7 @@ func scopeString(s string) *string { return &s }
 func scopeApplication(namespace, name string) *paasv1alpha1.Application {
 	return &paasv1alpha1.Application{TypeMeta: metav1.TypeMeta{APIVersion: paasv1alpha1.GroupVersion.String(), Kind: "Application"},
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
-		Spec:       paasv1alpha1.ApplicationSpec{Image: "nginx:latest", Resources: paasv1alpha1.Resources{CPU: "100m", Memory: "128Mi"}}}
+		Spec:       paasv1alpha1.ApplicationSpec{Image: "docker.io/library/nginx@sha256:de707b1306d43065f013aa76e07e2730dc380dd813e45cfd4d36a3cd54fc195d", Resources: paasv1alpha1.Resources{CPU: "100m", Memory: "128Mi"}}}
 }
 
 func newScopeHarness(t *testing.T) (*liveHarness, []*unstructured.Unstructured, string, string) {
