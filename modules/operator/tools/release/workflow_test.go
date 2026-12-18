@@ -280,6 +280,14 @@ var releaseRequiredSuites = []string{
 	"TestReleaseWorkflowRequiresManualValidatedMain",
 }
 
+var clusterScopeRequiredSuites = []string{
+	"TestRenderExplicitClusterWidePermissionsAndCoordinatedWorkloads",
+	"TestPackageScopeCLIRejectsMissingOrMixedSelection",
+	"TestBootstrapAllNamespaceInstallationWithoutPreparingUserNamespaces",
+	"TestValidateClusterWideCoordinatedReleaseAssetsWithoutAFixedNamespaceList",
+	"TestRejectInconsistentOrExcessClusterWideReleasePermissions",
+}
+
 var releaseModeFlag = regexp.MustCompile(`--mode(?:=|\s+)["']?(prepare|verify|publish)\b`)
 var workflowFlag = regexp.MustCompile(`--([a-z-]+)(?:=|\s+)["']?(\$\{\{[^}]+\}\}|[^\s\\]+)`)
 
@@ -374,10 +382,13 @@ func TestReleaseWorkflowRequiresManualValidatedMain(t *testing.T) {
 				}
 				if strings.Contains(fmt.Sprint(step["run"]), "make package") {
 					env := objectMap(step["env"])
-					for key, want := range map[string]string{"SOURCE_REVISION": "${{ github.sha }}", "PLATFORM": "linux/arm64", "TARGET_NAMESPACES": testScope, "INGRESS_CLASS": "traefik"} {
+					for key, want := range map[string]string{"SOURCE_REVISION": "${{ github.sha }}", "PLATFORM": "linux/arm64", "INGRESS_CLASS": "traefik"} {
 						if env[key] != want {
 							t.Errorf("validated package %s differs from supported release", key)
 						}
+					}
+					if value := env["TARGET_NAMESPACES"]; value != nil && value != "" {
+						t.Error("standard validated package overrides cluster-wide defaults with a restricted namespace list")
 					}
 				}
 			}
@@ -394,7 +405,8 @@ func TestReleaseWorkflowRequiresManualValidatedMain(t *testing.T) {
 		for _, word := range strings.Fields(strings.ReplaceAll(scripts, "\\\n", " ")) {
 			words[word] = true
 		}
-		for _, suite := range append(append([]string{}, originalRequiredSuites...), releaseRequiredSuites...) {
+		required := append(append([]string{}, originalRequiredSuites...), releaseRequiredSuites...)
+		for _, suite := range append(required, clusterScopeRequiredSuites...) {
 			if !words[suite] {
 				t.Errorf("required-suite gate omits %s", suite)
 			}

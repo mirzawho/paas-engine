@@ -354,11 +354,36 @@ func TestRenderConfigurableCoordinatedInstallManifests(t *testing.T) {
 		var bootstrapClusterRole rbacv1.ClusterRole
 		var binding rbacv1.RoleBinding
 		var clusterBinding rbacv1.ClusterRoleBinding
-		read("rbac/role.yaml", &runtimeRole)
 		read("bootstrap/role.yaml", &bootstrapRole)
 		read("bootstrap/cluster_role.yaml", &bootstrapClusterRole)
-		read("rbac/role_binding.yaml", &binding)
 		read("bootstrap/cluster_role_binding.yaml", &clusterBinding)
+		// Verify the generated restricted contract, not whether its input
+		// templates happen to use namespaced or cluster-scoped resources.
+		restricted, err := Render(scopeProductInput(t), Settings{Image: "operator:restricted-test", Namespaces: []string{"phase1-acceptance"}, IngressClass: "traefik"})
+		if err != nil {
+			t.Fatalf("actual product input cannot render an explicit restricted package: %v", err)
+		}
+		for _, object := range decodePackage(t, restricted) {
+			if packageMap(object["metadata"])["name"] != "operator" {
+				continue
+			}
+			data, err := yaml.Marshal(object)
+			if err != nil {
+				t.Fatal("could not encode generated restricted permissions")
+			}
+			switch object["kind"] {
+			case "Role":
+				if err := yaml.Unmarshal(data, &runtimeRole); err != nil {
+					t.Fatal("could not decode generated restricted Role")
+				}
+			case "RoleBinding":
+				if err := yaml.Unmarshal(data, &binding); err != nil {
+					t.Fatal("could not decode generated restricted RoleBinding")
+				}
+			case "ClusterRole", "ClusterRoleBinding":
+				t.Error("restricted rendering silently widened runtime permission scope")
+			}
+		}
 		if runtimeRole.Namespace != "phase1-acceptance" || bootstrapRole.Namespace != "paas-system" || binding.Namespace != runtimeRole.Namespace || binding.RoleRef.Kind != "Role" || binding.RoleRef.Name != runtimeRole.Name || len(binding.Subjects) != 1 || binding.Subjects[0].Name != "operator" || binding.Subjects[0].Namespace != "paas-system" {
 			t.Error("runtime or bootstrap namespaced permission scope/identity changed")
 		}

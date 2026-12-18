@@ -284,14 +284,12 @@ func (h *liveHarness) createApplication(t *testing.T, requested *paasv1alpha1.Ap
 }
 func (h *liveHarness) update(t *testing.T, app *paasv1alpha1.Application, change func(*paasv1alpha1.Application)) {
 	t.Helper()
-	uid := app.UID
-	if h.kube.Get(h.ctx, client.ObjectKeyFromObject(app), app) != nil || app.UID != uid {
+	confirmed, err := liveUpdateApplication(h.ctx, h.kube, app, change)
+	if !confirmed {
 		t.Fatal("Application update UID could not be confirmed")
 	}
-	before := app.DeepCopy()
-	change(app)
-	if err := h.kube.Patch(h.ctx, app, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
-		t.Fatalf("valid Application update failed (%T)", err)
+	if err != nil {
+		t.Fatalf("valid Application update failed (%s)", liveAPIErrorSummary(err))
 	}
 }
 func (h *liveHarness) ready(t *testing.T, app *paasv1alpha1.Application, timeout time.Duration) liveExecution {

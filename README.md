@@ -13,16 +13,29 @@ whole platform or every delivery requirement is complete.
 ## Getting started
 
 Read the [Operator user guide](docs/operator.md) for prerequisites, the nginx
-tutorial, and the complete field reference. Check the
-[Releases page](https://github.com/mirzawho/paas-engine/releases) for available
-versioned packages.
+tutorial, and the complete field reference. The standard source-generated
+package explicitly selects `--all-namespaces`: Applications in existing and
+future namespaces need no Operator allowlist, namespace label, registration, or
+bootstrap rerun. Users still need Kubernetes permissions to create namespaces,
+manage Applications, and use environment sources. Cluster-wide Operator access
+is broader than restricted scope and is not a tenant-isolation guarantee;
+generated resources and `baseEnv` references remain namespace-local.
 
 Installation requires a matching manifest, Operator image archive, metadata,
-and checksums, plus administrator-approved cluster access. The current package
-targets Linux/ARM64 nodes and requires importing the Operator image into each
-eligible node's runtime; applying a manifest alone is not enough. A published
-package alone does not establish a verified fresh-install walkthrough or
-compatibility with your cluster.
+and checksums, plus administrator-approved cluster access. Generate a new matching
+source package as described in the guide, selecting its image, source revision,
+node platform, and IngressClass explicitly. Import the Operator image into every
+eligible node's runtime; applying a manifest alone is not enough. The Operator
+does not create or adopt user namespaces automatically. Existing-installation
+upgrades/migrations are out of scope: stop rather than applying over an existing
+install. Explicit restricted `--namespaces` compatibility does not silently widen
+scope; missing or conflicting scope is invalid.
+
+The pinned public `operator-v0.1.0` assets on the
+[Releases page](https://github.com/mirzawho/paas-engine/releases) are a
+**historical restricted-release alternative**, not the cluster-wide source
+package. Historical validation does not establish issue #34 acceptance; no
+issue #34 live-cluster or current CI success is claimed here.
 
 HTTP access additionally needs an independently installed Ingress Controller and
 hostname routing. The Operator's `Ready` condition reports the current rollout,

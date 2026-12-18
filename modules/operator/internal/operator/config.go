@@ -14,6 +14,7 @@ import (
 
 type Config struct {
 	Namespaces                 []string
+	AllNamespaces              bool
 	IngressClassName           string
 	NetworkMode                string
 	TraefikHTTPEntrypoint      string
@@ -32,6 +33,7 @@ func ParseConfig(args []string) (Config, error) {
 	flags := flag.NewFlagSet("operator", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	flags.StringVar(&namespaces, "namespaces", "", "Comma-separated target namespaces")
+	flags.BoolVar(&config.AllNamespaces, "all-namespaces", false, "Watch Applications in all namespaces")
 	flags.StringVar(&config.IngressClassName, "ingress-class", "", "Ingress class name")
 	flags.StringVar(&config.NetworkMode, "network-mode", "http", "Network mode")
 	flags.StringVar(&config.TraefikHTTPEntrypoint, "traefik-http-entrypoint", "web", "Traefik HTTP entrypoint")
@@ -53,15 +55,30 @@ func ParseConfig(args []string) (Config, error) {
 	if err := NormalizeNetworkConfig(&config); err != nil {
 		return Config{}, err
 	}
-	seen := make(map[string]bool)
-	for _, entry := range strings.Split(namespaces, ",") {
-		name := strings.TrimSpace(entry)
-		if name == "" || len(validation.IsDNS1123Label(name)) != 0 {
-			return Config{}, errors.New("namespaces must contain valid nonempty namespace names")
+	namespacesSupplied := false
+	allNamespacesSupplied := false
+	flags.Visit(func(value *flag.Flag) {
+		switch value.Name {
+		case "namespaces":
+			namespacesSupplied = true
+		case "all-namespaces":
+			allNamespacesSupplied = true
 		}
-		if !seen[name] {
-			config.Namespaces = append(config.Namespaces, name)
-			seen[name] = true
+	})
+	if allNamespacesSupplied && namespacesSupplied {
+		return Config{}, errors.New("all-namespaces and namespaces are mutually exclusive")
+	}
+	if !config.AllNamespaces {
+		seen := make(map[string]bool)
+		for _, entry := range strings.Split(namespaces, ",") {
+			name := strings.TrimSpace(entry)
+			if name == "" || len(validation.IsDNS1123Label(name)) != 0 {
+				return Config{}, errors.New("namespaces must contain valid nonempty namespace names")
+			}
+			if !seen[name] {
+				config.Namespaces = append(config.Namespaces, name)
+				seen[name] = true
+			}
 		}
 	}
 	config.IngressClassName = strings.TrimSpace(config.IngressClassName)

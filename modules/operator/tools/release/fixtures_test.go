@@ -145,6 +145,8 @@ func objectMap(value any) map[string]any {
 
 // Read actual config resources and apply only the renderer's documented
 // transformations (stage labels, workload settings, and per-namespace RBAC).
+// These fixtures intentionally preserve the legacy restricted package contract;
+// cluster_scope_test.go derives the new standard contract separately.
 // No kustomize, Docker process, cluster, or network is needed.
 func testInstallObjects(t *testing.T) []map[string]any {
 	t.Helper()
@@ -185,13 +187,23 @@ func testInstallObjects(t *testing.T) []map[string]any {
 			container := objectMap(pod["containers"].([]any)[0])
 			container["image"], container["imagePullPolicy"] = testImage, "Never"
 			args := container["args"].([]any)
-			for i, value := range args {
-				if strings.HasPrefix(value.(string), "--namespaces=") {
-					args[i] = "--namespaces=" + testScope
+			var restricted []any
+			for _, value := range args {
+				arg := value.(string)
+				if !strings.HasPrefix(arg, "--namespaces=") && !strings.HasPrefix(arg, "--all-namespaces") {
+					restricted = append(restricted, value)
 				}
 			}
+			container["args"] = append(restricted, "--namespaces="+testScope)
 		}
-		if (object["kind"] == "Role" || object["kind"] == "RoleBinding") && meta["name"] == "operator" {
+		if (object["kind"] == "Role" || object["kind"] == "RoleBinding" || object["kind"] == "ClusterRole" || object["kind"] == "ClusterRoleBinding") && meta["name"] == "operator" {
+			if object["kind"] == "ClusterRole" {
+				object["kind"] = "Role"
+			}
+			if object["kind"] == "ClusterRoleBinding" {
+				object["kind"] = "RoleBinding"
+				objectMap(object["roleRef"])["kind"] = "Role"
+			}
 			for _, namespace := range strings.Split(testScope, ",") {
 				var clone map[string]any
 				if err := json.Unmarshal(testJSON(t, object), &clone); err != nil {
