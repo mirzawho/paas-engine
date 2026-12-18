@@ -111,6 +111,9 @@ rules:
   - apiGroups: [apps]
     resources: [deployments, replicasets]
     verbs: [get, list, watch, create, patch, update, delete]
+  - apiGroups: [traefik.io]
+    resources: [middlewares]
+    verbs: [get, list, watch, create, patch, delete]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -426,7 +429,8 @@ func TestRenderConfigurableCoordinatedInstallManifests(t *testing.T) {
 		checkRules(runtimeRole.Rules, map[string]string{
 			"/configmaps": "create delete get list patch watch", "/secrets": "create delete get list patch watch", "/services": "create delete get list patch watch",
 			"/pods": "get list watch", "apps/deployments": "create get list patch watch", "apps/replicasets": "get list watch",
-			"networking.k8s.io/ingresses": "create delete get list patch watch", "paas.mhmirzaei.ir/applications": "get list watch", "paas.mhmirzaei.ir/applications/status": "get patch update",
+			"networking.k8s.io/ingresses": "create delete get list patch watch", "traefik.io/middlewares": "create delete get list patch watch",
+			"paas.mhmirzaei.ir/applications": "get list watch", "paas.mhmirzaei.ir/applications/status": "get patch update",
 		}, nil)
 		checkRules(bootstrapRole.Rules, map[string]string{"/secrets": "create get patch"}, map[string]string{"/secrets": "operator-webhook-tls"})
 		checkRules(bootstrapClusterRole.Rules, map[string]string{"/namespaces": "create get", "admissionregistration.k8s.io/validatingwebhookconfigurations": "create get patch update"}, map[string]string{"admissionregistration.k8s.io/validatingwebhookconfigurations": "operator-validating-webhook"})

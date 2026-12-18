@@ -8,18 +8,23 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/mirzawho/paas-engine/modules/operator/internal/networkconfig"
 	"k8s.io/apimachinery/pkg/util/validation"
 )
 
 type Config struct {
-	Namespaces       []string
-	AllNamespaces    bool
-	IngressClassName string
-	BootstrapOnly    bool
-	CertDir          string
-	WebhookPort      int
-	HealthAddress    string
-	ControllerName   string
+	Namespaces                 []string
+	AllNamespaces              bool
+	IngressClassName           string
+	NetworkMode                string
+	TraefikHTTPEntrypoint      string
+	TraefikHTTPSEntrypoint     string
+	TraefikCertificateResolver string
+	BootstrapOnly              bool
+	CertDir                    string
+	WebhookPort                int
+	HealthAddress              string
+	ControllerName             string
 }
 
 func ParseConfig(args []string) (Config, error) {
@@ -30,6 +35,10 @@ func ParseConfig(args []string) (Config, error) {
 	flags.StringVar(&namespaces, "namespaces", "", "Comma-separated target namespaces")
 	flags.BoolVar(&config.AllNamespaces, "all-namespaces", false, "Watch Applications in all namespaces")
 	flags.StringVar(&config.IngressClassName, "ingress-class", "", "Ingress class name")
+	flags.StringVar(&config.NetworkMode, "network-mode", "http", "Network mode")
+	flags.StringVar(&config.TraefikHTTPEntrypoint, "traefik-http-entrypoint", "web", "Traefik HTTP entrypoint")
+	flags.StringVar(&config.TraefikHTTPSEntrypoint, "traefik-https-entrypoint", "websecure", "Traefik HTTPS entrypoint")
+	flags.StringVar(&config.TraefikCertificateResolver, "traefik-certificate-resolver", "letsencrypt", "Traefik certificate resolver")
 	flags.BoolVar(&config.BootstrapOnly, "bootstrap-only", false, "Prepare namespaces and exit")
 	flags.StringVar(&config.CertDir, "cert-dir", "/tmp/k8s-webhook-server/serving-certs", "Admission TLS certificate directory")
 	flags.IntVar(&config.WebhookPort, "webhook-port", 9443, "Admission HTTPS port")
@@ -39,6 +48,12 @@ func ParseConfig(args []string) (Config, error) {
 	}
 	if flags.NArg() != 0 {
 		return Config{}, errors.New("operator does not accept positional arguments")
+	}
+	if config.NetworkMode == "" || config.TraefikHTTPEntrypoint == "" || config.TraefikHTTPSEntrypoint == "" || config.TraefikCertificateResolver == "" {
+		return Config{}, errors.New("network settings must not be empty")
+	}
+	if err := NormalizeNetworkConfig(&config); err != nil {
+		return Config{}, err
 	}
 	namespacesSupplied := false
 	allNamespacesSupplied := false
@@ -85,4 +100,13 @@ func ParseConfig(args []string) (Config, error) {
 		return Config{}, errors.New("health-address port must be from 1 to 65535")
 	}
 	return config, nil
+}
+
+func NormalizeNetworkConfig(config *Config) error {
+	s, err := networkconfig.Normalize(networkconfig.Settings{Mode: config.NetworkMode, HTTPEntrypoint: config.TraefikHTTPEntrypoint, HTTPSEntrypoint: config.TraefikHTTPSEntrypoint, CertificateResolver: config.TraefikCertificateResolver})
+	if err != nil {
+		return err
+	}
+	config.NetworkMode, config.TraefikHTTPEntrypoint, config.TraefikHTTPSEntrypoint, config.TraefikCertificateResolver = s.Mode, s.HTTPEntrypoint, s.HTTPSEntrypoint, s.CertificateResolver
+	return nil
 }

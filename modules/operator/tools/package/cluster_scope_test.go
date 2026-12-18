@@ -2,9 +2,11 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"os/exec"
 	"reflect"
+	"sort"
 	"strings"
 	"testing"
 
@@ -77,6 +79,7 @@ func scopeExactRuntimeRules(t *testing.T, object map[string]any) {
 		"/configmaps": "create delete get list patch watch", "/secrets": "create delete get list patch watch", "/services": "create delete get list patch watch",
 		"/pods": "get list watch", "apps/deployments": "create get list patch watch", "apps/replicasets": "get list watch",
 		"networking.k8s.io/ingresses": "create delete get list patch watch", "paas.mhmirzaei.ir/applications": "get list watch", "paas.mhmirzaei.ir/applications/status": "get patch update",
+		"traefik.io/middlewares": "create delete get list patch watch",
 	} {
 		for _, verb := range strings.Fields(verbs) {
 			want[key+"/"+verb] = true
@@ -103,9 +106,9 @@ func scopeExactRuntimeRules(t *testing.T, object map[string]any) {
 	}
 }
 
-func scopeAssertClusterPackage(t *testing.T, output []byte) {
+func scopeAssertClusterPackage(t *testing.T, output []byte, mode string, custom ...string) {
 	t.Helper()
-	roles, bindings, workloads := 0, 0, 0
+	roles, bindings, workloads, classGrants := 0, 0, 0, 0
 	for _, object := range decodePackage(t, output) {
 		kind, _ := object["kind"].(string)
 		meta := packageMap(object["metadata"])
@@ -114,6 +117,11 @@ func scopeAssertClusterPackage(t *testing.T, output []byte) {
 		case "Namespace", "Secret":
 			t.Errorf("cluster package must not emit %s", kind)
 		case "Role", "RoleBinding", "ClusterRole", "ClusterRoleBinding":
+			if meta["name"] == "operator-ingress-class" {
+				classGrants++
+				scopeSelectedClassGrant(t, object, mode == "traefik-https")
+				continue
+			}
 			if stage == "runtime" {
 				if kind == "Role" || kind == "RoleBinding" {
 					t.Error("cluster-wide runtime still requires per-namespace permissions")
@@ -180,10 +188,64 @@ func scopeAssertClusterPackage(t *testing.T, output []byte) {
 			if pod["serviceAccountName"] != account || meta["namespace"] != "paas-system" {
 				t.Error("bootstrap/runtime workload identity separation changed")
 			}
+			scopeExactWorkloadArgs(t, object, "--all-namespaces", mode, custom...)
 		}
 	}
 	if roles != 1 || bindings != 1 || workloads != 2 {
 		t.Errorf("cluster package counts: runtime ClusterRoles=%d ClusterRoleBindings=%d workloads=%d; want 1,1,2", roles, bindings, workloads)
+	}
+	wantClassGrants := 0
+	if mode == "traefik-https" {
+		wantClassGrants = 2
+	}
+	if classGrants != wantClassGrants {
+		t.Error("HTTPS must add exactly the selected-class role and binding, HTTP neither")
+	}
+}
+
+func scopeSelectedClassGrant(t *testing.T, object map[string]any, https bool) {
+	t.Helper()
+	meta := packageMap(object["metadata"])
+	if !https || meta["namespace"] != nil && meta["namespace"] != "" || packageMap(meta["labels"])[stageLabel] != "runtime" {
+		t.Error("selected-class privilege must be cluster-scoped, runtime-only and HTTPS-only")
+	}
+	switch object["kind"] {
+	case "ClusterRole":
+		want := []any{map[string]any{"apiGroups": []any{"networking.k8s.io"}, "resources": []any{"ingressclasses"}, "resourceNames": []any{"scope-class"}, "verbs": []any{"get"}}}
+		if !reflect.DeepEqual(object["rules"], want) || object["aggregationRule"] != nil {
+			t.Error("selected-class role is not exactly named get-only")
+		}
+	case "ClusterRoleBinding":
+		if !reflect.DeepEqual(object["roleRef"], map[string]any{"apiGroup": "rbac.authorization.k8s.io", "kind": "ClusterRole", "name": "operator-ingress-class"}) ||
+			!reflect.DeepEqual(object["subjects"], []any{map[string]any{"kind": "ServiceAccount", "name": "operator", "namespace": "paas-system"}}) {
+			t.Error("selected-class binding changed packaged identity")
+		}
+	default:
+		t.Error("selected-class grant must not be namespaced")
+	}
+}
+
+func scopeExactWorkloadArgs(t *testing.T, object map[string]any, scope, mode string, custom ...string) {
+	t.Helper()
+	container := packageMap(packageMap(packageMap(packageMap(object["spec"])["template"])["spec"])["containers"].([]any)[0])
+	args := container["args"].([]any)
+	want := []string{scope, "--ingress-class=scope-class", "--network-mode=" + mode, "--traefik-http-entrypoint=web", "--traefik-https-entrypoint=websecure", "--traefik-certificate-resolver=letsencrypt"}
+	if len(custom) != 0 {
+		want = append(want[:3], custom...)
+	}
+	if object["kind"] == "Job" {
+		want = append(want, "--bootstrap-only")
+	} else {
+		want = append(want, "--cert-dir=/tmp/k8s-webhook-server/serving-certs", "--webhook-port=9443", "--health-address=:8081")
+	}
+	var got []string
+	for _, arg := range args {
+		got = append(got, arg.(string))
+	}
+	sort.Strings(got)
+	sort.Strings(want)
+	if !reflect.DeepEqual(got, want) {
+		t.Error("workload lost or duplicated coordinated scope/network arguments")
 	}
 }
 
@@ -197,7 +259,7 @@ func TestRenderExplicitClusterWidePermissionsAndCoordinatedWorkloads(t *testing.
 		if err != nil {
 			t.Fatalf("explicit all-namespace package rejected by real CLI: %s", diagnostic)
 		}
-		scopeAssertClusterPackage(t, output)
+		scopeAssertClusterPackage(t, output, "http")
 	})
 	t.Run("programmatic explicit all-namespace settings", func(t *testing.T) {
 		settings := Settings{Image: "operator:scope-test", IngressClass: "scope-class"}
@@ -210,7 +272,7 @@ func TestRenderExplicitClusterWidePermissionsAndCoordinatedWorkloads(t *testing.
 		if !bytes.Equal(input, original) {
 			t.Error("renderer modified source manifests")
 		}
-		scopeAssertClusterPackage(t, output)
+		scopeAssertClusterPackage(t, output, "http")
 		for _, namespaces := range [][]string{{"alpha"}, {}, {""}} {
 			settings.Namespaces = namespaces
 			if output, err := Render(input, settings); err == nil || len(output) != 0 {
@@ -277,6 +339,72 @@ func TestRenderExplicitClusterWidePermissionsAndCoordinatedWorkloads(t *testing.
 			}
 		}
 	})
+	for _, variant := range []string{"http", "traefik-https", "custom-https"} {
+		for _, all := range []bool{false, true} {
+			t.Run(fmt.Sprintf("current scope=%t mode=%s", all, variant), func(t *testing.T) {
+				mode := variant
+				var custom []string
+				if variant == "custom-https" {
+					mode = "traefik-https"
+					custom = []string{"--traefik-http-entrypoint=plain", "--traefik-https-entrypoint=secure", "--traefik-certificate-resolver=fixture-ca"}
+				}
+				scope := "--namespaces=alpha,beta"
+				if all {
+					scope = "--all-namespaces"
+				}
+				args := append([]string{scope, "--network-mode=" + mode}, custom...)
+				output, diagnostic, err := scopeCLI(t, input, args...)
+				if err != nil {
+					t.Fatalf("current scope/network package rejected: %s", diagnostic)
+				}
+				if all {
+					scopeAssertClusterPackage(t, output, mode, custom...)
+					return
+				}
+				roles, bindings, classes, workloads := map[string]int{}, map[string]int{}, 0, 0
+				for _, object := range decodePackage(t, output) {
+					meta := packageMap(object["metadata"])
+					if object["kind"] == "Namespace" || object["kind"] == "Secret" {
+						t.Error("restricted renderer emitted namespace or TLS state")
+					}
+					if object["kind"] == "Job" || object["kind"] == "Deployment" {
+						workloads++
+						scopeExactWorkloadArgs(t, object, scope, mode, custom...)
+					}
+					if packageMap(meta["labels"])[stageLabel] != "runtime" {
+						continue
+					}
+					if meta["name"] == "operator-ingress-class" {
+						classes++
+						scopeSelectedClassGrant(t, object, mode == "traefik-https")
+						continue
+					}
+					namespace, _ := meta["namespace"].(string)
+					switch object["kind"] {
+					case "ClusterRole", "ClusterRoleBinding":
+						t.Error("restricted runtime permissions widened")
+					case "Role":
+						roles[namespace]++
+						scopeExactRuntimeRules(t, object)
+					case "RoleBinding":
+						bindings[namespace]++
+						if !reflect.DeepEqual(object["roleRef"], map[string]any{"apiGroup": "rbac.authorization.k8s.io", "kind": "Role", "name": "operator"}) ||
+							!reflect.DeepEqual(object["subjects"], []any{map[string]any{"kind": "ServiceAccount", "name": "operator", "namespace": "paas-system"}}) {
+							t.Error("restricted binding changed identity")
+						}
+					}
+				}
+				want := map[string]int{"alpha": 1, "beta": 1}
+				wantClasses := 0
+				if mode == "traefik-https" {
+					wantClasses = 2
+				}
+				if !reflect.DeepEqual(roles, want) || !reflect.DeepEqual(bindings, want) || classes != wantClasses || workloads != 2 {
+					t.Error("restricted cross-product inventory differs")
+				}
+			})
+		}
+	}
 }
 
 func TestPackageScopeCLIRejectsMissingOrMixedSelection(t *testing.T) {

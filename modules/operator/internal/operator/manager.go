@@ -25,6 +25,9 @@ func NewManager(kubeConfig *rest.Config, config Config) (manager.Manager, error)
 	if kubeConfig == nil {
 		return nil, errors.New("Kubernetes client configuration is required")
 	}
+	if err := NormalizeNetworkConfig(&config); err != nil {
+		return nil, err
+	}
 	if config.AllNamespaces && config.Namespaces != nil {
 		return nil, errors.New("all-namespaces and namespaces are mutually exclusive")
 	}
@@ -73,6 +76,7 @@ func NewManager(kubeConfig *rest.Config, config Config) (manager.Manager, error)
 	reconciler := &applicationcontroller.Reconciler{
 		Client: operator.GetClient(), APIReader: operator.GetAPIReader(),
 		Scheme: scheme, IngressClassName: config.IngressClassName, ControllerName: config.ControllerName,
+		NetworkMode: config.NetworkMode, TraefikHTTPEntrypoint: config.TraefikHTTPEntrypoint, TraefikHTTPSEntrypoint: config.TraefikHTTPSEntrypoint, TraefikCertificateResolver: config.TraefikCertificateResolver,
 	}
 	if err := reconciler.SetupWithManager(operator); err != nil {
 		return nil, fmt.Errorf("register Application controller: %w", err)

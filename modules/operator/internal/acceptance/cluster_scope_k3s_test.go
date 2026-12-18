@@ -426,7 +426,7 @@ func scopePackage(t *testing.T, body []byte, image string) []*unstructured.Unstr
 			if c.Image != image || c.ImagePullPolicy != corev1.PullNever || len(c.Command) != 0 || len(c.Env) != 0 || len(c.EnvFrom) != 0 {
 				t.Fatal("packaged workload changes expected source image execution")
 			}
-			want := []string{"--all-namespaces", "--ingress-class=traefik"}
+			want := []string{"--all-namespaces", "--ingress-class=traefik", "--network-mode=http", "--traefik-http-entrypoint=web", "--traefik-https-entrypoint=websecure", "--traefik-certificate-resolver=letsencrypt"}
 			if o.GetKind() == "Job" {
 				want = append(want, "--bootstrap-only")
 			} else {
@@ -463,6 +463,7 @@ func scopeRules(t *testing.T, name, kind string, rules []rbacv1.PolicyRule) {
 		grant("apps", "deployments", "create,get,list,patch,watch", "")
 		grant("apps", "replicasets", "get,list,watch", "")
 		grant("networking.k8s.io", "ingresses", "create,delete,get,list,patch,watch", "")
+		grant("traefik.io", "middlewares", "create,delete,get,list,patch,watch", "")
 		grant("paas.mhmirzaei.ir", "applications", "get,list,watch", "")
 		grant("paas.mhmirzaei.ir", "applications/status", "get,patch,update", "")
 	} else if kind == "Role" {

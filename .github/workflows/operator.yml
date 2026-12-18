@@ -63,6 +63,9 @@ jobs:
             TestReconcileTheDesiredDeploymentWithoutNetworking \
             TestReconcileEnvironmentSourcesAndIsolatedOverwrite \
             TestConvergeOptionalServiceAndIngressResources \
+            TestConvergeOwnedTraefikHTTPSRoutingAndRedirectLifecycle \
+            TestTraefikHTTPSDomainConvergenceClearsIndexedRouterTLSDomainOverrides \
+            TestTraefikHTTPSRejectsIncompatibleIngressClassWithSanitizedDiagnostic \
             TestReportReadinessOnlyForTheLatestConvergedSpec \
             TestRequireACurrentExecutionPodBeforeReportingReady \
             TestAttributePodFailuresToTheCurrentUIDChainAndExecution \
@@ -70,9 +73,13 @@ jobs:
             TestSelectExactSecretRepresentations \
             TestSelectLastWinningGroupItemDeterministically \
             TestParseExplicitInstallationScope \
+            TestValidateSharedTraefikHTTPSRuntimeConfiguration \
             TestRunAScopedManagerWithAdmissionAndDeploymentReconciliation \
             TestRecoverManagedResourcesThroughAPIEventsAndRestart \
+            TestEnforceRenderedHTTPSRuntimePermissionsAndPreserveRoutingThroughManagerRestart \
             TestRenderConfigurableCoordinatedInstallManifests \
+            TestRenderEffectiveSharedHTTPSSettingsAndLeastPrivilegeInstallation \
+            TestKeepRawRuntimeManifestPermissionsCompatibleWithDefaultReconciliation \
             TestRejectInvalidPackageSettings \
             TestFailTheRequiredTestGateWhenAnyNamedSuiteIsAbsent \
             TestDeliveredHTTPSampleFixturesMatchTheIssueContract \

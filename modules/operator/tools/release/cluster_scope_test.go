@@ -2,50 +2,102 @@ package main
 
 import (
 	"bytes"
+	"errors"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
+	"sync"
 	"testing"
+
+	"go.yaml.in/yaml/v3"
 )
 
-// Build the future contract from actual checked-in objects, retaining real
-// controller rules, CRD schema, admission wiring, and archive provenance.
-// This is independent of Prepare so its rejection is observable on the baseline.
+var currentScopeRender struct {
+	sync.Once
+	body []byte
+	err  error
+}
+
+// Build the current standard package with the actual current renderer and
+// canonical role templates. Never derive it from the frozen restricted Role.
+// Cache only immutable bytes in this test process; each caller gets fresh maps.
 func clusterReleaseObjects(t *testing.T) []map[string]any {
 	t.Helper()
-	var result []map[string]any
-	seen := map[string]bool{}
-	for _, object := range testInstallObjects(t) {
-		meta := objectMap(object["metadata"])
-		kind, _ := object["kind"].(string)
-		if meta["name"] == "operator" && (kind == "Role" || kind == "RoleBinding" || kind == "ClusterRole" || kind == "ClusterRoleBinding") {
-			clusterKind := kind
-			if !strings.HasPrefix(kind, "Cluster") {
-				clusterKind = "Cluster" + kind
-			}
-			if seen[clusterKind] {
-				continue
-			}
-			seen[clusterKind] = true
-			object["kind"] = clusterKind
-			delete(meta, "namespace")
-			if strings.HasSuffix(clusterKind, "Binding") {
-				objectMap(object["roleRef"])["kind"] = "ClusterRole"
-			}
+	currentScopeRender.Do(func() {
+		input, err := exec.Command("../../bin/kustomize-v5.8.3", "build", "../../config/default").Output()
+		if err != nil {
+			currentScopeRender.err = errors.New("current canonical Kustomize build failed")
+			return
 		}
-		if kind == "Job" || kind == "Deployment" {
-			container := clusterReleaseContainer(object)
-			args := container["args"].([]any)
-			var selected []any
-			for _, raw := range args {
-				arg := raw.(string)
-				if !strings.HasPrefix(arg, "--namespaces=") && !strings.HasPrefix(arg, "--all-namespaces") {
-					selected = append(selected, raw)
-				}
-			}
-			container["args"] = append(selected, "--all-namespaces")
+		render := exec.Command("go", "run", "../package", "--image="+testImage, "--all-namespaces", "--ingress-class=traefik")
+		render.Env = append(os.Environ(), "GOTOOLCHAIN=local", "GOPROXY=off", "GOSUMDB=off")
+		render.Stdin = bytes.NewReader(input)
+		currentScopeRender.body, err = render.Output()
+		if err != nil {
+			currentScopeRender.err = errors.New("current standard all-namespace renderer failed")
+		}
+	})
+	if currentScopeRender.err != nil {
+		t.Fatal(currentScopeRender.err)
+	}
+	var result []map[string]any
+	decoder := yaml.NewDecoder(bytes.NewReader(currentScopeRender.body))
+	for {
+		var object map[string]any
+		err := decoder.Decode(&object)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatal("current rendered package could not be decoded")
+		}
+		if len(object) == 0 {
+			continue
 		}
 		result = append(result, object)
+	}
+	if len(result) != 12 {
+		t.Fatal("current HTTP standard package inventory differs")
+	}
+	for _, object := range result {
+		if object["kind"] == "ClusterRole" && objectMap(object["metadata"])["name"] == "operator" {
+			tuples := map[string]bool{}
+			for _, raw := range object["rules"].([]any) {
+				rule := objectMap(raw)
+				for _, g := range rule["apiGroups"].([]any) {
+					for _, r := range rule["resources"].([]any) {
+						for _, v := range rule["verbs"].([]any) {
+							tuples[g.(string)+"/"+r.(string)+"/"+v.(string)] = true
+						}
+					}
+				}
+			}
+			if len(tuples) != 47 {
+				t.Fatal("current renderer must provide 47 exact runtime permission tuples")
+			}
+			for _, verb := range []string{"get", "list", "watch", "create", "patch", "delete"} {
+				if !tuples["traefik.io/middlewares/"+verb] {
+					t.Fatal("current renderer omitted Middleware responsibility")
+				}
+			}
+		}
+		if object["kind"] == "Job" || object["kind"] == "Deployment" {
+			args := clusterReleaseContainer(object)["args"].([]any)
+			for _, flag := range []string{"--network-mode=http", "--traefik-http-entrypoint=web", "--traefik-https-entrypoint=websecure", "--traefik-certificate-resolver=letsencrypt"} {
+				n := 0
+				for _, arg := range args {
+					if arg == flag {
+						n++
+					}
+				}
+				if n != 1 {
+					t.Fatal("current renderer must provide every normalized HTTP network default exactly once")
+				}
+			}
+		}
 	}
 	return result
 }
@@ -143,6 +195,11 @@ func TestRejectInconsistentOrExcessClusterWideReleasePermissions(t *testing.T) {
 		"missing all flag", "disabled all flag", "mixed scope", "mixed empty scope", "bootstrap restricted scope",
 		"wildcard verbs", "wildcard resource", "namespace CRUD", "missing status operation", "extra deployment delete",
 		"cluster-admin", "user grant", "extra service account", "wrong operator namespace", "bootstrap bound to runtime",
+		"missing Middleware verb", "missing Middleware grant", "excess Middleware verb", "aggregated runtime", "empty aggregation",
+		"missing network-mode", "mismatched network-mode", "duplicated network-mode",
+		"missing traefik-http-entrypoint", "mismatched traefik-http-entrypoint", "duplicated traefik-http-entrypoint",
+		"missing traefik-https-entrypoint", "mismatched traefik-https-entrypoint", "duplicated traefik-https-entrypoint",
+		"missing traefik-certificate-resolver", "mismatched traefik-certificate-resolver", "duplicated traefik-certificate-resolver",
 	} {
 		t.Run(defect, func(t *testing.T) {
 			objects := clusterReleaseObjects(t)
@@ -182,6 +239,36 @@ func TestRejectInconsistentOrExcessClusterWideReleasePermissions(t *testing.T) {
 								}
 							}
 						}
+					case "missing Middleware verb", "missing Middleware grant", "excess Middleware verb":
+						var replacement []any
+						for _, raw := range rules {
+							rule := objectMap(raw)
+							if reflect.DeepEqual(rule["apiGroups"], []any{"traefik.io"}) && reflect.DeepEqual(rule["resources"], []any{"middlewares"}) {
+								applied = true
+								if defect == "missing Middleware grant" {
+									continue
+								}
+								if defect == "excess Middleware verb" {
+									rule["verbs"] = append(rule["verbs"].([]any), "update")
+								} else {
+									var verbs []any
+									for _, verb := range rule["verbs"].([]any) {
+										if verb != "delete" {
+											verbs = append(verbs, verb)
+										}
+									}
+									rule["verbs"] = verbs
+								}
+							}
+							replacement = append(replacement, raw)
+						}
+						object["rules"] = replacement
+					case "aggregated runtime", "empty aggregation":
+						object["aggregationRule"] = map[string]any{}
+						if defect == "aggregated runtime" {
+							object["aggregationRule"] = map[string]any{"clusterRoleSelectors": []any{map[string]any{"matchLabels": map[string]any{"synthetic": "aggregate"}}}}
+						}
+						applied = true
 					}
 				}
 				if meta["name"] == "operator" && kind == "ClusterRoleBinding" {
@@ -210,6 +297,26 @@ func TestRejectInconsistentOrExcessClusterWideReleasePermissions(t *testing.T) {
 				if (kind == "Deployment" && defect != "bootstrap restricted scope") || (kind == "Job" && defect == "bootstrap restricted scope") {
 					container := clusterReleaseContainer(object)
 					args := container["args"].([]any)
+					action, flag, networkMutation := strings.Cut(defect, " ")
+					if networkMutation && (flag == "network-mode" || strings.HasPrefix(flag, "traefik-")) {
+						var replacement []any
+						for _, raw := range args {
+							arg := raw.(string)
+							if strings.HasPrefix(arg, "--"+flag+"=") {
+								applied = true
+								switch action {
+								case "missing":
+									continue
+								case "mismatched":
+									raw = "--" + flag + "=synthetic-mismatch"
+								case "duplicated":
+									replacement = append(replacement, raw)
+								}
+							}
+							replacement = append(replacement, raw)
+						}
+						container["args"] = replacement
+					}
 					switch defect {
 					case "missing all flag", "disabled all flag", "bootstrap restricted scope":
 						var replacement []any

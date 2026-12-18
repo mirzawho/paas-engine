@@ -198,7 +198,8 @@ this sequence itself; do not manually pre-create its reserved namespaces:
    `paas-system/operator`. Wait for CRD/admission availability and runtime readiness.
 4. Submit `scope-nginx` in the first namespace, then create
    `operator-scope-after` and submit its same-name Application. Both use
-   `nginx:latest`, CPU `"100m"`, and memory `"128Mi"`. Do not restart/reconfigure
+   `docker.io/library/nginx@sha256:de707b1306d43065f013aa76e07e2730dc380dd813e45cfd4d36a3cd54fc195d`,
+   CPU `"100m"`, and memory `"128Mi"`. Do not restart/reconfigure
    the Operator, rerun bootstrap, or install new per-namespace runtime grants.
 5. Require real available Pods and `Ready=True`, with both Application
    `status.observedGeneration` and Ready condition `observedGeneration` equal to
@@ -218,9 +219,11 @@ for this packaged-identity acceptance. Cleanup must be explicitly authorized,
 test-owned, and UID-bounded, preserving replacements and unrelated resources;
 no broad namespace/resource deletion or forced/foreign finalizer removal.
 
-No issue #34 cluster execution has occurred or is authorized by this documentation
-assignment. Test Generator compiled the new fixture with `-run '^$'` and
-confirmed discovery with `-list`; neither is a live result or behavioral RED.
+The original documentation assignment did not execute this fixture. Compilation
+with `-run '^$'` and discovery with `-list` alone establish neither a live result
+nor behavioral RED. Live evidence must identify the exact source/package and
+approved fixture input; an earlier successful run does not validate later
+product changes.
 
 ### Authorized local-cluster fixture invocation
 
@@ -253,9 +256,14 @@ All inputs are mandatory:
 | `SCOPE_IMAGE_ID` | `sha256:` followed by the lowercase 64-hex image config identity, matching metadata and actual bootstrap/runtime Pod image identities. |
 
 Pre-import that exact Operator image on every eligible node for
-`imagePullPolicy: Never`; `nginx:latest` must also be available. Manifest bytes,
+`imagePullPolicy: Never`; the exact pinned nginx digest above must also be available. Manifest bytes,
 source revision, image reference/config identity, and `linux/arm64` package
 platform must agree. Do not use historical restricted-release assets.
+
+The Application Pod uses `IfNotPresent` for the pinned image. Cached availability
+does not prove network-free execution: a runtime may still perform registry
+resolution or pulls. This fixture is not a cold DNS or online-registry health
+test, and a successful run does not establish those prerequisites generally.
 
 From `modules/operator/`, after supplying the approved private/path and package
 identity values, run **only this named test**:
@@ -286,3 +294,214 @@ Cleanup is UID-preconditioned and limited to explicitly authorized test-owned
 objects. It may release only a finalizer deliberately held by this test; it must
 not force finalization, remove foreign finalizers, or delete replaced/unrelated
 resources. Do not supplement it with broad cleanup commands.
+
+## Unreleased optional Traefik HTTPS (#36/#37)
+
+Issues #36 and #37 share one source implementation. This addendum does not
+change the published `operator-v0.1.0` release or imply production readiness.
+The lifecycle CLI (#35) and namespace capability (#34) remain separately
+integrated work. Preserve their documentation when combining branches.
+
+### Runtime and renderer configuration
+
+All inputs are strings. The package renderer supplies the same effective network
+arguments to the bootstrap Job and runtime Deployment. Bootstrap validates them;
+the runtime consumes them through Manager and Application reconciliation.
+
+| Flag | Default / contract |
+| --- | --- |
+| `--network-mode` | `http`; alternatively `traefik-https` |
+| `--ingress-class` | Required existing IngressClass name |
+| `--traefik-http-entrypoint` | `web` |
+| `--traefik-https-entrypoint` | `websecure` |
+| `--traefik-certificate-resolver` | `letsencrypt`; for example `letsencrypt-prod` |
+
+Entrypoint/resolver identifiers are 1–63 ASCII characters matching
+`[A-Za-z0-9][A-Za-z0-9_-]*`. Entrypoints must differ. Explicit empty CLI values
+are invalid; omitted programmatic strings default. In HTTP mode, exact default
+Traefik values are allowed but nondefault Traefik settings are rejected rather
+than ignored. IngressClass names retain Kubernetes DNS-subdomain validation.
+
+Makefile render/package inputs are `NETWORK_MODE`, `TRAEFIK_HTTP_ENTRYPOINT`,
+`TRAEFIK_HTTPS_ENTRYPOINT`, `TRAEFIK_CERTIFICATE_RESOLVER`, plus the existing
+`IMAGE` and `INGRESS_CLASS`. Standard recipes select all namespaces and reject
+`TARGET_NAMESPACES`; explicit restricted compatibility uses the renderer above.
+Image tags and digest references
+are accepted. These development targets do not themselves authorize installation,
+registry publication or changes to existing release assets.
+
+The hostname remains exclusively each Application's `spec.domain`; no shared
+installation hostname or new Application API field is added. HTTPS mode reads
+the actual class's `spec.controller` and requires
+`traefik.io/ingress-controller`, regardless of the class's resource name.
+
+### Existing Traefik prerequisites
+
+The exercised controller version is Traefik `3.7.13`, not every controller or
+Traefik version. An administrator must provide:
+
+- Existing Kubernetes Ingress/CRD providers and `traefik.io/v1alpha1` Middleware
+  CRD, watching the managed namespaces and accepting the selected class.
+- Legacy provider naming (`safeNaming=false`) and any cross-provider namespace
+  allowlists configured to permit the same-namespace Middleware reference.
+- Distinct cleartext HTTP and TLS entrypoints; HTTPS externally exposed on
+  standard port 443. Configuring names does not configure controller listeners.
+- The existing named resolver, its account/storage/challenge configuration, DNS
+  and reachability. The resolver is not automatically built in.
+- Working internal HTTP-01 routing when used, and trusted-proxy settings that
+  cannot let a cleartext client impersonate an already-HTTPS request.
+
+The Operator installs no Traefik CRD/extension, creates no resolver or ACME
+account, changes no DNS, and does not configure the controller. Accepting a name
+does not prove resolver existence, successful issuance or renewal.
+
+### Routing, permissions and lifecycle ownership
+
+| Resource | Role / owner |
+| --- | --- |
+| Existing UID-derived Service | Application UID; explicit port and matching Pods |
+| Base Ingress | Application UID; secure entrypoint only, TLS hosts from `spec.domain`, configured resolver |
+| `<base>-http` Ingress | Application UID; HTTP entrypoint only, Middleware reference, priority 1 |
+| `<base>-redirect` Middleware | Application UID; HTTPS `redirectScheme`, permanent 301, destination port 443 |
+
+HTTP redirects to the corresponding hostname/path/query instead of independently
+serving the backend. Only the HTTP router has the redirect Middleware, avoiding
+HTTPS redirect loops. The low priority preserves Traefik's internal HTTP-01
+handler precedence. A challenge-path response is not proof of ACME issuance.
+TLS terminates at Traefik; the managed Service uses an HTTP upstream even when
+the application port number is 443.
+
+Reconciliation repairs managed TLS/redirect settings and indexed TLS-domain
+overrides while preserving unrelated metadata. Domain, port, mode, entrypoint and
+resolver changes converge. Same-name Applications remain namespace/UID isolated;
+foreign, ownerless and old-UID conflicts are not adopted or deleted. Removing
+networking retires only unnecessary owned resources with guarded deletion.
+
+Raw source/restricted runtime Roles and all-namespace runtime ClusterRoles include Middleware
+`get,list,watch,create,patch,delete`, retained in HTTP mode for previous HTTPS
+cleanup. A genuinely absent Middleware API is harmless in HTTP mode; permission
+denial is not proof of absence. HTTPS rendering additionally emits runtime-stage
+`ClusterRole/operator-ingress-class` and its same-named binding: only `get` for
+the selected class, bound to `paas-system/operator`, with no class write/list/watch.
+
+Default Operator uninstall must preserve Applications, workloads, Services,
+Application-owned Ingresses/Middlewares and external Traefik/CRDs/certificates/
+resolver state. Those routes are not installation assets. Application deletion
+is a separate UID-based Kubernetes GC operation. The CLI must consume runtime
+settings, not patch Application routes outside reconciliation.
+
+Admission webhook TLS remains independent. Ready still means workload/resource
+convergence, not verified external HTTPS, hostname trust or issuance.
+
+### Validation scope and remaining acceptance
+
+The source candidate passed independent unit, envtest, build, vet and
+generated-content checks. Local HTTPS validation is independent of public
+certificate issuance: a synthetic certificate can validate TLS termination and
+routing without a public hostname, DNS or an ACME account.
+
+| Evidence | Actual scope |
+| --- | --- |
+| Resources/configuration | Fake-client/API/package tests and production Manager fixture confirm effective entrypoints/resolver and backend wiring |
+| Real HTTP | Independently observed 301 with exact `https://app.example.test/hello%20world/nested?x=a%2Fb&n=1` Location |
+| Real HTTPS | Independently observed nginx 200 and no redirect |
+| Certificate | Separate synthetic CA-chain/hostname verification passed without insecure skip; not public trust |
+| HTTP-01 | Unknown fixture token returned 404 without redirect; not issuance |
+| Live GC | Author observed all four previously present UID-owned resources removed and unrelated/shared resources preserved; the command later exited 1 at a separate in-process HTTP Manager name collision |
+| Runtime identity/restart | Independently accepted real-API test with rendered RBAC and a synthetic token mapped to the runtime ServiceAccount identity; full Manager restart repaired TLS/redirect, preserved unrelated metadata and converged changed settings |
+| Genuine runtime token | Author exercised API-issued ServiceAccount TokenRequest authentication, actual rendered runtime RBAC and HTTPS resource convergence; this was host-run, not an installed Pod |
+| Local ACME issuance | Not run: no functioning local ACME server fixture was exercised |
+| Public/staging issuance | Not run in development; the owner assigned public issuance and destination-server operational verification to human deployment review |
+| Package/CLI/CI | Packaged Pod identity, bootstrap/admission installation, coordinated CLI/namespace integration and remote CI/merge unperformed |
+
+Earlier live reruns failed during bounded cached-image export, before cluster
+creation. A later registry-backed attempt lost its failure diagnostic.
+The newest diagnostic run retained the exact setup failure: Traefik's required
+CRDs did not become available within the wait; the related Helm installer Pods
+reported `ImagePullBackOff`. The underlying pull cause was not established.
+No routing/TLS/GC assertions were reached in these setup failures.
+These results do not demonstrate an HTTPS defect, an operating-system
+limitation or general registry unavailability. Earlier independent routing/TLS
+evidence applies to the unchanged product source, not to corrected live GC or
+successful operation of the new image-supply mode.
+Independent implementation/package evaluation accepted this change for PR
+preparation; required CI, review and authorized merged delivery remain pending.
+This is not completion or production readiness. Public issuance alone is not a
+development completion gate under the owner's decision. The latest GC command
+did not pass end-to-end: HTTP-mode restart and bootstrap stages were not reached
+after its GC assertions passed.
+End-to-end lifecycle CLI testing belongs to #35,
+not an implementation of the full CLI in this feature.
+The fixture's sequential Managers now use distinct test-only controller names;
+the offline configuration regression and tagged compilation pass. The corrected
+whole fixture has not been rerun, so its later HTTP-mode and bootstrap stages
+are not reported as live-verified.
+
+| Issue / acceptance criteria | Coverage boundary |
+| --- | --- |
+| #36 AC-1–2 | Validated settings and effective runtime resources covered |
+| #36 AC-3 | Earlier bounded real routing/TLS/challenge dispatch passed; latest fixture failed setup |
+| #36 AC-4–5 | Object-level isolation/ownership/cleanup/regressions and rendered-identity API test covered; author observed actual GC and genuine runtime token; installed Pod identity unverified |
+| #36 AC-6 | TDD/docs/independent local evidence recorded; required CI/merged delivery incomplete |
+| #37 AC-1,3,7,8 | Configuration, redirect, error semantics and regressions covered within the stated local scope |
+| #37 AC-2,4 | Synthetic HTTPS/backend passed; public certificate issuance and operational checks explicitly assigned to human deployment review, not claimed as tested |
+| #37 AC-5–6 | Reconciliation/cleanup and real-API Manager restart/repair covered; author observed actual UID-based GC and unrelated-resource preservation, not an end-to-end pass of the whole GC fixture |
+| #37 AC-9–10 | Resource/RBAC tests and bounded evidence recorded; actual installation/CI/delivery incomplete |
+
+The historical release validator remains strict; its Role fixture is frozen to
+the baseline rather than changing the old release when source permissions grow.
+
+The optional fixture requires Docker, kubectl and the images listed in
+`internal/acceptance/https_traefik_test.go`. It creates only a uniquely identified
+disposable cluster. `PAAS_HTTPS_IMAGE_SOURCE=cache` (also the default) imports
+already-cached dependencies with bounded export; `registry` avoids export and
+uses fixed public image digests with version-pinned chart dependencies. Registry
+mode requires separate permission for those downloads and an already-cached
+outer cluster image; it does not install tools.
+Cache mode preloads images but does not enforce offline operation or prevent
+inner-node pulls. Before either mode, authorize its complete potential image
+fetch inventory or separately establish that unauthorized pulls are prevented.
+
+The fixture uses a pre-provisioned certificate for a synthetic hostname and
+trusts its CA only in the test clients, checking the hostname and chain.
+It does not modify the global trust store or disable TLS verification.
+The synthetic certificate is not a product default. The configured resolver
+points at an unreachable loopback CA: this deliberately cannot establish ACME
+issuance. The unknown-token HTTP-01 check establishes challenge-path handling
+only, not a successful challenge, resolver operation, issuance or renewal.
+
+Cleanup is scoped to its own container, any fixture image tag and captured
+anonymous volumes; verification-query failures fail visibly. The traffic
+fixture uses shared context deadlines and reserves a separate cleanup budget
+before the ten-minute test deadline. These bounds do not guarantee timely return
+from uninterruptible operating-system/filesystem operations; Go's timeout is a
+final backstop, not the cleanup mechanism.
+The registry image override uses the `image.repository`/`tag`/`digest` keys and
+version override supported by the pinned k3s manifest and upstream chart values.
+Successful application of the repackaged bundled chart and workload image pulls
+were not established by the failed registry-mode run; compatibility and image
+availability remain unverified.
+It uses production `ParseConfig`/`NewManager` with fixture administrative
+credentials, not an installed runtime ServiceAccount. The separate identity/
+restart test uses a fresh local API server and rendered permissions, not Pods,
+Traefik traffic or Kubernetes garbage collection.
+
+Do not use existing clusters, download/install missing dependencies, change
+DNS/controller/network/account settings or run public issuance without explicit
+authorization. Never publish kubeconfig/private keys/ACME data or treat disabled
+TLS verification as trust. Public issuance remains a separate unexecuted
+deployment check assigned to human review. Public ACME issuance has not been
+tested in this environment and will be checked during deployment. This exception
+does not waive local routing/TLS/cleanup checks, known defects or repository
+delivery requirements.
+
+Only with approval for the selected mode and a bounded disposable run, execute
+from `modules/operator/`:
+
+```sh
+PAAS_HTTPS_DISPOSABLE=1 PAAS_HTTPS_IMAGE_SOURCE=cache \
+  GOTOOLCHAIN=local GOPROXY=off go test -timeout=10m \
+  -tags=traefikacceptance \
+  -run '^TestVerifyRealTraefikRedirectTLSBackendAndChallengeFixture$' \
+  -count=1 -v ./internal/acceptance
+```

@@ -123,7 +123,7 @@ func validateInstallForScope(body []byte, image string, scope namespaceScope) er
 			valid = reflect.DeepEqual(object["roleRef"], map[string]any{"apiGroup": "rbac.authorization.k8s.io", "kind": kind, "name": id.name}) &&
 				len(subjects) == 1 && reflect.DeepEqual(subjects[0], map[string]any{"kind": "ServiceAccount", "name": id.name, "namespace": "paas-system"})
 		case "Role", "ClusterRole":
-			valid = validRules(object, id)
+			valid = validRules(object, id, scope)
 		}
 		if !valid {
 			return fmt.Errorf("installation %s does not match the coordinated package contract", id.kind)
@@ -172,6 +172,10 @@ func validWorkload(object map[string]any, image string, bootstrap bool, scope na
 	if scope == scopeAll {
 		delete(expected, "--namespaces="+namespaces)
 		expected["--all-namespaces"] = true
+		expected["--network-mode=http"] = true
+		expected["--traefik-http-entrypoint=web"] = true
+		expected["--traefik-https-entrypoint=websecure"] = true
+		expected["--traefik-certificate-resolver=letsencrypt"] = true
 	}
 	if bootstrap {
 		expected["--bootstrap-only"] = true
@@ -232,7 +236,7 @@ func lenSlice(value any) int {
 
 // Compare expanded permissions, not rule order/grouping. This checks both the
 // runtime rights in either supported scope and the limited bootstrap grants.
-func validRules(object map[string]any, id resourceID) bool {
+func validRules(object map[string]any, id resourceID, scope namespaceScope) bool {
 	if object["aggregationRule"] != nil {
 		return false
 	}
@@ -259,6 +263,9 @@ func validRules(object map[string]any, id resourceID) bool {
 		grant("networking.k8s.io", "ingresses", "create,delete,get,list,patch,watch", "")
 		grant("paas.mhmirzaei.ir", "applications", "get,list,watch", "")
 		grant("paas.mhmirzaei.ir", "applications/status", "get,patch,update", "")
+		if scope == scopeAll {
+			grant("traefik.io", "middlewares", "create,delete,get,list,patch,watch", "")
+		}
 	}
 	actual := map[string]bool{}
 	rules, _ := object["rules"].([]any)

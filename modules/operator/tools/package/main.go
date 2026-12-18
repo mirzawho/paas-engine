@@ -25,8 +25,15 @@ func run() error {
 	flags.StringVar(&namespaces, "namespaces", "", "Comma-separated target namespaces")
 	flags.BoolVar(&settings.AllNamespaces, "all-namespaces", false, "Reconcile Applications in all namespaces")
 	flags.StringVar(&settings.IngressClass, "ingress-class", "", "Ingress class name")
+	flags.StringVar(&settings.NetworkMode, "network-mode", "http", "Network mode")
+	flags.StringVar(&settings.TraefikHTTPEntrypoint, "traefik-http-entrypoint", "web", "Traefik HTTP entrypoint")
+	flags.StringVar(&settings.TraefikHTTPSEntrypoint, "traefik-https-entrypoint", "websecure", "Traefik HTTPS entrypoint")
+	flags.StringVar(&settings.TraefikCertificateResolver, "traefik-certificate-resolver", "letsencrypt", "Traefik certificate resolver")
 	if err := flags.Parse(os.Args[1:]); err != nil || flags.NArg() != 0 {
 		return errors.New("invalid package renderer flags")
+	}
+	if settings.NetworkMode == "" || settings.TraefikHTTPEntrypoint == "" || settings.TraefikHTTPSEntrypoint == "" || settings.TraefikCertificateResolver == "" {
+		return errors.New("network settings must not be empty")
 	}
 	supplied := map[string]bool{}
 	flags.Visit(func(value *flag.Flag) { supplied[value.Name] = true })

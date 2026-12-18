@@ -17,6 +17,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -29,11 +30,20 @@ import (
 //
 // Issue #34 AC-1, AC-3, AC-5 and AC-6: integration-tagged isolated API test starts the production Manager with explicit all-namespace scope after creating the first namespace; only after Manager readiness creates a second namespace. Same-name Applications in both namespaces produce independently owned same-namespace resources, and a source event/update in the second namespace is observed without restarting the Manager. Empty namespaces remain unchanged. This is API/watch coverage, not real workload or packaged ServiceAccount acceptance; retain the existing restricted-scope regression.
 func TestDiscoverApplicationsInNamespacesCreatedAfterManagerReadiness(t *testing.T) {
+	for _, mode := range []string{"http", "traefik-https"} {
+		t.Run(mode, func(t *testing.T) { discoverScopeNetworkMode(t, mode) })
+	}
+}
+
+func discoverScopeNetworkMode(t *testing.T, mode string) {
+	t.Helper()
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
 		t.Fatal("KUBEBUILDER_ASSETS is required; run make test-integration")
 	}
+	useExistingCluster := false
 	environment := &envtest.Environment{
-		CRDDirectoryPaths: []string{filepath.Join("..", "..", "config", "crd", "bases")}, ErrorIfCRDPathMissing: true,
+		UseExistingCluster: &useExistingCluster,
+		CRDDirectoryPaths:  []string{filepath.Join("..", "..", "config", "crd", "bases")}, ErrorIfCRDPathMissing: true,
 		WebhookInstallOptions: envtest.WebhookInstallOptions{Paths: []string{filepath.Join("..", "..", "config", "webhook")}},
 	}
 	cfg, err := environment.Start()
@@ -47,7 +57,7 @@ func TestDiscoverApplicationsInNamespacesCreatedAfterManagerReadiness(t *testing
 	})
 	cfg.Timeout = 15 * time.Second
 	scheme := runtime.NewScheme()
-	for _, add := range []func(*runtime.Scheme) error{paasv1alpha1.AddToScheme, corev1.AddToScheme, appsv1.AddToScheme, networkingv1.AddToScheme} {
+	for _, add := range []func(*runtime.Scheme) error{paasv1alpha1.AddToScheme, corev1.AddToScheme, appsv1.AddToScheme, networkingv1.AddToScheme, apiextensionsv1.AddToScheme} {
 		if err := add(scheme); err != nil {
 			t.Fatal(err)
 		}
@@ -58,6 +68,15 @@ func TestDiscoverApplicationsInNamespacesCreatedAfterManagerReadiness(t *testing
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	if err := installTestMiddlewareCRD(ctx, admin); err != nil {
+		t.Fatal("isolated Middleware CRD installation failed")
+	}
+	if mode == "traefik-https" {
+		if err := admin.Create(ctx, &networkingv1.IngressClass{ObjectMeta: metav1.ObjectMeta{Name: "test-class"},
+			Spec: networkingv1.IngressClassSpec{Controller: "traefik.io/ingress-controller"}}); err != nil {
+			t.Fatal("isolated selected IngressClass installation failed")
+		}
+	}
 	const before = "operator-scope-before"
 	const after = "operator-scope-after"
 	const empty = "operator-scope-empty"
@@ -82,7 +101,7 @@ func TestDiscoverApplicationsInNamespacesCreatedAfterManagerReadiness(t *testing
 		t.Fatal("empty namespace snapshot failed")
 	}
 	serving := environment.WebhookInstallOptions
-	baseConfig := Config{IngressClassName: "test-class", CertDir: serving.LocalServingCertDir, WebhookPort: serving.LocalServingPort, HealthAddress: "0"}
+	baseConfig := Config{IngressClassName: "test-class", NetworkMode: mode, CertDir: serving.LocalServingCertDir, WebhookPort: serving.LocalServingPort, HealthAddress: "0"}
 	t.Run("programmatic missing and invalid restricted scope", func(t *testing.T) {
 		for _, scope := range [][]string{nil, {}, {""}, {"alpha", ""}, {"synthetic-scope-marker/invalid"}} {
 			config := baseConfig
@@ -186,6 +205,11 @@ func TestDiscoverApplicationsInNamespacesCreatedAfterManagerReadiness(t *testing
 			Image: "nginx:latest", Resources: paasv1alpha1.Resources{CPU: "100m", Memory: "128Mi"},
 			BaseEnv: &paasv1alpha1.BaseEnvSource{Kind: "ConfigMap", Name: base.Name},
 		}}
+		if mode == "traefik-https" {
+			port := int32(80)
+			domain := namespace + ".example.test"
+			app.Spec.Port, app.Spec.Domain = &port, &domain
+		}
 		if err := admin.Create(ctx, app); err != nil {
 			t.Fatalf("Application Create through admission failed (%T)", err)
 		}
@@ -232,6 +256,12 @@ func TestDiscoverApplicationsInNamespacesCreatedAfterManagerReadiness(t *testing
 	})
 	if apps[before].UID == apps[after].UID || deployments[before].UID == deployments[after].UID {
 		t.Fatal("same-name fixtures lack independently assigned UIDs")
+	}
+	if mode == "traefik-https" {
+		for _, namespace := range []string{before, after} {
+			app := apps[namespace]
+			waitForIdentityRouting(t, ctx, admin, app, deployments[namespace].Name, 80, *app.Spec.Domain, "web", "websecure", "letsencrypt")
+		}
 	}
 	// Update only the external source. No direct Reconcile call, restart, or
 	// Application change may hide a missing new-namespace source watch.

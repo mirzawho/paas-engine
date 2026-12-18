@@ -1,6 +1,7 @@
 package operator
 
 import (
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -22,7 +23,8 @@ func TestParseExplicitAllNamespaceScopeWithoutWideningRestrictedSettings(t *test
 			if !allNamespacesSetting(t, config) || len(config.Namespaces) != 0 {
 				t.Error("all-namespace mode must be explicit and must not invent a restricted list")
 			}
-			want := Config{IngressClassName: "test-class", CertDir: "/tmp/k8s-webhook-server/serving-certs", WebhookPort: 9443, HealthAddress: ":8081"}
+			want := Config{IngressClassName: "test-class", CertDir: "/tmp/k8s-webhook-server/serving-certs", WebhookPort: 9443, HealthAddress: ":8081",
+				NetworkMode: "http", TraefikHTTPEntrypoint: "web", TraefikHTTPSEntrypoint: "websecure", TraefikCertificateResolver: "letsencrypt"}
 			setAllNamespacesSetting(t, &want, true)
 			if !reflect.DeepEqual(config, want) {
 				t.Error("all-namespace selection changed unrelated configuration defaults")
@@ -34,7 +36,8 @@ func TestParseExplicitAllNamespaceScopeWithoutWideningRestrictedSettings(t *test
 		if err != nil {
 			t.Fatalf("valid all-namespace custom settings rejected: %v", err)
 		}
-		want := Config{IngressClassName: "example.test", BootstrapOnly: true, CertDir: "/tmp/operator-certs", WebhookPort: 8443, HealthAddress: ":9090"}
+		want := Config{IngressClassName: "example.test", BootstrapOnly: true, CertDir: "/tmp/operator-certs", WebhookPort: 8443, HealthAddress: ":9090",
+			NetworkMode: "http", TraefikHTTPEntrypoint: "web", TraefikHTTPSEntrypoint: "websecure", TraefikCertificateResolver: "letsencrypt"}
 		setAllNamespacesSetting(t, &want, true)
 		if !reflect.DeepEqual(got, want) {
 			t.Error("all-namespace mode did not preserve custom settings")
@@ -45,7 +48,8 @@ func TestParseExplicitAllNamespaceScopeWithoutWideningRestrictedSettings(t *test
 		if err != nil {
 			t.Fatalf("existing restricted configuration rejected: %v", err)
 		}
-		want := Config{Namespaces: []string{"alpha", "beta"}, IngressClassName: "test-class", CertDir: "/tmp/k8s-webhook-server/serving-certs", WebhookPort: 9443, HealthAddress: ":8081"}
+		want := Config{Namespaces: []string{"alpha", "beta"}, IngressClassName: "test-class", CertDir: "/tmp/k8s-webhook-server/serving-certs", WebhookPort: 9443, HealthAddress: ":8081",
+			NetworkMode: "http", TraefikHTTPEntrypoint: "web", TraefikHTTPSEntrypoint: "websecure", TraefikCertificateResolver: "letsencrypt"}
 		if !reflect.DeepEqual(got, want) {
 			t.Error("restricted scope changed or silently became all-namespace mode")
 		}
@@ -93,6 +97,37 @@ func TestParseExplicitAllNamespaceScopeWithoutWideningRestrictedSettings(t *test
 			t.Error("all-namespace mode bypassed required ingress class validation")
 		}
 	})
+	for _, all := range []bool{false, true} {
+		for _, mode := range []string{"http", "traefik-https"} {
+			t.Run(fmt.Sprintf("scope=%t network=%s", all, mode), func(t *testing.T) {
+				args := []string{"--namespaces=alpha,beta", "--ingress-class=test-class", "--network-mode=" + mode}
+				want := Config{Namespaces: []string{"alpha", "beta"}, IngressClassName: "test-class", NetworkMode: mode,
+					TraefikHTTPEntrypoint: "web", TraefikHTTPSEntrypoint: "websecure", TraefikCertificateResolver: "letsencrypt",
+					CertDir: "/tmp/k8s-webhook-server/serving-certs", WebhookPort: 9443, HealthAddress: ":8081"}
+				if all {
+					args[0] = "--all-namespaces"
+					want.Namespaces = nil
+					want.AllNamespaces = true
+				}
+				if mode == "traefik-https" {
+					args = append(args, "--traefik-http-entrypoint=plain", "--traefik-https-entrypoint=secure", "--traefik-certificate-resolver=fixture-ca")
+					want.TraefikHTTPEntrypoint, want.TraefikHTTPSEntrypoint, want.TraefikCertificateResolver = "plain", "secure", "fixture-ca"
+				}
+				got, err := ParseConfig(args)
+				if err != nil || !reflect.DeepEqual(got, want) {
+					t.Fatal("scope/network cross-product did not preserve complete normalized Config")
+				}
+				if _, err := ParseConfig(append(args, "--namespaces=extra", "--all-namespaces")); err == nil {
+					t.Error("network selection bypassed mutually exclusive scope validation")
+				}
+				if mode == "http" {
+					if _, err := ParseConfig(append(args, "--traefik-http-entrypoint=custom")); err == nil {
+						t.Error("HTTP accepted nondefault network settings")
+					}
+				}
+			})
+		}
+	}
 }
 
 // Reflection keeps this test contract compilable on the pre-feature baseline.
