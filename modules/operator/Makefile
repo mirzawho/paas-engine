@@ -7,6 +7,10 @@ SHELL := /bin/bash
 export IMAGE ?=
 export TARGET_NAMESPACES ?= phase1-acceptance
 export INGRESS_CLASS ?= traefik
+export NETWORK_MODE ?= http
+export TRAEFIK_HTTP_ENTRYPOINT ?= web
+export TRAEFIK_HTTPS_ENTRYPOINT ?= websecure
+export TRAEFIK_CERTIFICATE_RESOLVER ?= letsencrypt
 export PLATFORM ?= linux/arm64
 # A dirty checkout needs an explicit content-snapshot identifier.
 export SOURCE_REVISION ?= $(shell test -z "$$(git status --porcelain --untracked-files=normal)" && git rev-parse HEAD)
@@ -73,7 +77,7 @@ envtest-smoke: $(SETUP_ENVTEST)
 render: generate manifests $(KUSTOMIZE) | $(LOCALBIN)
 	@set -euo pipefail; temporary=$$(mktemp "$(LOCALBIN)/install.XXXXXX"); \
 	trap 'rm -f "$$temporary"' EXIT; \
-	$(KUSTOMIZE) build config/default | go run ./tools/package --image "$$IMAGE" --namespaces "$$TARGET_NAMESPACES" --ingress-class "$$INGRESS_CLASS" > "$$temporary"; \
+	$(KUSTOMIZE) build config/default | go run ./tools/package --image "$$IMAGE" --namespaces "$$TARGET_NAMESPACES" --ingress-class "$$INGRESS_CLASS" --network-mode "$$NETWORK_MODE" --traefik-http-entrypoint "$$TRAEFIK_HTTP_ENTRYPOINT" --traefik-https-entrypoint "$$TRAEFIK_HTTPS_ENTRYPOINT" --traefik-certificate-resolver "$$TRAEFIK_CERTIFICATE_RESOLVER" > "$$temporary"; \
 	mv "$$temporary" "$(LOCALBIN)/install.yaml"
 
 # The image is loaded locally and saved; no registry push or installation occurs.
@@ -82,7 +86,7 @@ package: generate manifests $(KUSTOMIZE) | $(LOCALBIN)
 	case "$$SOURCE_REVISION" in ""|*[!A-Za-z0-9._:-]*) printf 'An explicit source revision identifier is required for a dirty checkout\n' >&2; exit 1 ;; esac; \
 	stage=$$(mktemp -d "$(LOCALBIN)/package.XXXXXX"); \
 	trap 'rm -rf "$$stage"' EXIT; \
-	$(KUSTOMIZE) build config/default | go run ./tools/package --image "$$IMAGE" --namespaces "$$TARGET_NAMESPACES" --ingress-class "$$INGRESS_CLASS" > "$$stage/install.yaml"; \
+	$(KUSTOMIZE) build config/default | go run ./tools/package --image "$$IMAGE" --namespaces "$$TARGET_NAMESPACES" --ingress-class "$$INGRESS_CLASS" --network-mode "$$NETWORK_MODE" --traefik-http-entrypoint "$$TRAEFIK_HTTP_ENTRYPOINT" --traefik-https-entrypoint "$$TRAEFIK_HTTPS_ENTRYPOINT" --traefik-certificate-resolver "$$TRAEFIK_CERTIFICATE_RESOLVER" > "$$stage/install.yaml"; \
 	$(MAKE) --no-print-directory build; $(MAKE) --no-print-directory test; $(MAKE) --no-print-directory test-integration; \
 	$(DOCKER) buildx build --quiet --platform "$$PLATFORM" --build-arg "SOURCE_REVISION=$$SOURCE_REVISION" --load --tag "$$IMAGE" .; \
 	actual_platform=$$($(DOCKER) image inspect --format '{{.Os}}/{{.Architecture}}' "$$IMAGE"); \

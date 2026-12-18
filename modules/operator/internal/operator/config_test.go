@@ -13,10 +13,10 @@ func TestParseExplicitInstallationScope(t *testing.T) {
 		want Config
 	}{
 		{"explicit scope with defaults", []string{"--namespaces", "alpha,beta", "--ingress-class", "traefik"}, Config{
-			Namespaces: []string{"alpha", "beta"}, IngressClassName: "traefik", CertDir: "/tmp/k8s-webhook-server/serving-certs", WebhookPort: 9443, HealthAddress: ":8081",
+			Namespaces: []string{"alpha", "beta"}, IngressClassName: "traefik", NetworkMode: "http", TraefikHTTPEntrypoint: "web", TraefikHTTPSEntrypoint: "websecure", TraefikCertificateResolver: "letsencrypt", CertDir: "/tmp/k8s-webhook-server/serving-certs", WebhookPort: 9443, HealthAddress: ":8081",
 		}},
 		{"trim deduplicate and custom settings", []string{"--namespaces", " alpha, beta,alpha ", "--ingress-class", "example.test", "--bootstrap-only", "--cert-dir", "/tmp/operator-certs", "--webhook-port", "8443", "--health-address", ":9090"}, Config{
-			Namespaces: []string{"alpha", "beta"}, IngressClassName: "example.test", BootstrapOnly: true, CertDir: "/tmp/operator-certs", WebhookPort: 8443, HealthAddress: ":9090",
+			Namespaces: []string{"alpha", "beta"}, IngressClassName: "example.test", NetworkMode: "http", TraefikHTTPEntrypoint: "web", TraefikHTTPSEntrypoint: "websecure", TraefikCertificateResolver: "letsencrypt", BootstrapOnly: true, CertDir: "/tmp/operator-certs", WebhookPort: 8443, HealthAddress: ":9090",
 		}},
 	}
 	for _, tc := range cases {
@@ -36,6 +36,10 @@ func TestParseExplicitInstallationScope(t *testing.T) {
 	}{
 		{"missing namespace list", []string{"--ingress-class", "traefik"}},
 		{"missing ingress class", []string{"--namespaces", "alpha"}},
+		{"empty network mode", []string{"--namespaces", "alpha", "--ingress-class", "traefik", "--network-mode="}},
+		{"empty HTTP entrypoint", []string{"--namespaces", "alpha", "--ingress-class", "traefik", "--traefik-http-entrypoint="}},
+		{"empty HTTPS entrypoint", []string{"--namespaces", "alpha", "--ingress-class", "traefik", "--traefik-https-entrypoint="}},
+		{"empty certificate resolver", []string{"--namespaces", "alpha", "--ingress-class", "traefik", "--traefik-certificate-resolver="}},
 		{"empty namespace entry", []string{"--namespaces", "alpha,,beta", "--ingress-class", "traefik"}},
 		{"trailing empty namespace", []string{"--namespaces", "alpha,", "--ingress-class", "traefik"}},
 		{"empty namespace list", []string{"--namespaces", " ", "--ingress-class", "traefik"}},
