@@ -291,7 +291,7 @@ func (h *liveHarness) update(t *testing.T, app *paasv1alpha1.Application, change
 	before := app.DeepCopy()
 	change(app)
 	if err := h.kube.Patch(h.ctx, app, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
-		t.Fatalf("valid Application update failed (%T)", err)
+		t.Fatalf("valid Application update failed (%s)", liveAPIErrorSummary(err))
 	}
 }
 func (h *liveHarness) ready(t *testing.T, app *paasv1alpha1.Application, timeout time.Duration) liveExecution {

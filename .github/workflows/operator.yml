@@ -99,7 +99,8 @@ jobs:
             TestBootstrapAllNamespaceInstallationWithoutPreparingUserNamespaces \
             TestValidateClusterWideCoordinatedReleaseAssetsWithoutAFixedNamespaceList \
             TestRejectInconsistentOrExcessClusterWideReleasePermissions \
-            TestRequireTheOfflineScopeFixtureGuardInValidationCIWithoutRunningLiveTests
+            TestRequireTheOfflineScopeFixtureGuardInValidationCIWithoutRunningLiveTests \
+            TestReportLiveAPIFailureStatusWithoutDisclosingValues
       - name: Compile, test and build coordinated package
         env:
           IMAGE: paas-engine/operator:${{ github.sha }}
