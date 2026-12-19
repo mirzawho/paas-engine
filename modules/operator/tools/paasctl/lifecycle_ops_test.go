@@ -1,13 +1,17 @@
 package paasctl
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // opsScript resolves the selected entrypoint without depending on either the
@@ -31,7 +35,54 @@ func opsRun(t *testing.T, dir string, args ...string) executionRun {
 	if err != nil {
 		t.Fatal("test prerequisite: Bash missing")
 	}
-	return executionCommand(t, dir, "", bash, append([]string{opsScript(t)}, args...)...)
+	return opsCommand(t, dir, bash, append([]string{opsScript(t)}, args...)...)
+}
+
+// opsCommand mirrors executionCommand with a longer safety deadline because a
+// full uninstall performs many sequential fake-client calls; assertions are
+// unchanged.
+func opsCommand(t *testing.T, dir, program string, args ...string) executionRun {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, program, args...)
+	cmd.Dir = dir
+	cmd.Env = []string{"PATH=" + filepath.Join(dir, "bin"), "HOME=" + dir, "TMPDIR=" + dir,
+		"LC_ALL=C", "TERM=dumb", "NO_COLOR=1", "KUBECONFIG=" + filepath.Join(dir, "kubeconfig"), "EXECUTION_CASE=" + dir}
+	cmd.Stdin = strings.NewReader("")
+	cmd.WaitDelay = time.Second
+	var out, errout bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errout
+	err := cmd.Run()
+	if ctx.Err() != nil {
+		t.Fatal("test process exceeded safety deadline; not behavioral RED")
+	}
+	r := executionRun{stdout: out.String(), stderr: errout.String(), dir: dir}
+	if err != nil {
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) {
+			t.Fatal("test prerequisite: cannot start isolated command")
+		}
+		r.exit = exit.ExitCode()
+	}
+	log, err := os.Open(filepath.Join(dir, "calls.jsonl"))
+	if err == nil {
+		defer log.Close()
+		dec := json.NewDecoder(log)
+		for {
+			var c executionCall
+			if err := dec.Decode(&c); err == io.EOF {
+				break
+			} else if err != nil {
+				t.Fatal("test recorder produced invalid JSON")
+			}
+			r.calls = append(r.calls, c)
+		}
+	} else if !os.IsNotExist(err) {
+		t.Fatal("cannot read execution recorder")
+	}
+	r.state = executionDecode(t, executionRead(t, filepath.Join(dir, "api.json")))
+	return r
 }
 
 // opsResult decodes the documented machine result for any command.
@@ -290,5 +341,60 @@ func TestStatusReportsInterruptedUpdateAsPartial(t *testing.T) {
 	}
 	if executionMap(v.Data["readiness"])["ready"] != false {
 		t.Error("interrupted update reported readiness")
+	}
+}
+
+// An interrupted update can leave two recorded bootstrap Jobs. Uninstall must
+// remove both and the receipt, and a following install must succeed (N1).
+func TestUninstallRemovesAllRecordedBootstrapJobsAndAllowsReinstall(t *testing.T) {
+	seed := executionInstall(t, "ok")
+	state := executionDecode(t, executionRead(t, filepath.Join(seed.dir, "api.json")))
+	receipt := opsReceiptState(t, state)
+	resources, _ := receipt["resources"].([]any)
+	var extra executionObject
+	for _, raw := range resources {
+		entry := executionMap(raw)
+		if executionString(entry, "id") == "bootstrap-job" {
+			extra = executionDecode(t, executionJSON(t, entry))
+			break
+		}
+	}
+	if extra == nil {
+		t.Fatalf("seed receipt has no bootstrap Job: %s", executionJSON(t, receipt))
+	}
+	newName := "operator-bootstrap-" + strings.Repeat("b", 24)
+	newUID := "synthetic-second-job-uid"
+	extra["name"] = newName
+	extra["uid"] = newUID
+	extra["resourceVersion"] = "1"
+	receipt["resources"] = append(resources, extra)
+	opsWriteReceiptState(t, state, receipt)
+	executionMap(state["objects"])["batch/v1|Job|paas-system|"+newName] = executionObject{
+		"apiVersion": "batch/v1", "kind": "Job",
+		"metadata": executionObject{"name": newName, "namespace": "paas-system", "uid": newUID, "resourceVersion": "1"},
+		"spec":     executionObject{"template": executionObject{"spec": executionObject{"containers": []any{executionObject{"name": "bootstrap"}}}}},
+	}
+	executionWrite(t, filepath.Join(seed.dir, "api.json"), executionJSON(t, state), 0600)
+
+	// A completed receipt with the previous Job still recorded must read installed.
+	s := opsRun(t, seed.dir, "status", "--output", "json", "--timeout", "3")
+	if sv := opsResult(t, s, "status"); s.exit != 0 || sv.Data["installationState"] != "installed" {
+		t.Fatalf("status after interrupted-update receipt: exit=%d state=%v message=%q", s.exit, sv.Data["installationState"], sv.Message)
+	}
+
+	u := opsRun(t, seed.dir, "uninstall", "--yes", "--output", "json", "--timeout", "3")
+	if uv := opsResult(t, u, "uninstall"); u.exit != 0 || uv.Status != "success" {
+		t.Fatalf("uninstall exit=%d status=%s message=%q", u.exit, uv.Status, uv.Message)
+	}
+	for _, o := range executionMap(u.state["objects"]) {
+		object := executionMap(o)
+		if object["kind"] == "Job" && strings.HasPrefix(executionString(executionMap(object["metadata"]), "name"), "operator-bootstrap-") {
+			t.Errorf("uninstall left recorded bootstrap Job %s", executionString(executionMap(object["metadata"]), "name"))
+		}
+	}
+	r := opsRun(t, seed.dir, "install", "--version", executionVersion, "--ingress-class", "edge-main",
+		"--yes", "--output", "json", "--timeout", "3")
+	if rv := opsResult(t, r, "install"); r.exit != 0 || rv.Status != "success" {
+		t.Fatalf("reinstall after duplicate-Job uninstall: exit=%d status=%s message=%q", r.exit, rv.Status, rv.Message)
 	}
 }

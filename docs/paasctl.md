@@ -120,8 +120,8 @@ Default uninstall removes only receipt-recorded Operator components: the obsolet
 ValidatingWebhookConfiguration first (so it cannot block Application requests by
 pointing at a removed Service), the admission Secret, runtime Deployment/Service/
 RBAC, bootstrap Job/RBAC, and finally the installation receipt. Every deletion
-uses the recorded UID and resourceVersion with foreground propagation; a foreign
-replacement is refused. The CRD, Applications, application workloads, user
+checks the recorded UID against the live object and uses its current
+resourceVersion with foreground propagation; a foreign replacement is refused. The CRD, Applications, application workloads, user
 namespaces and shared sources are always preserved. Reinstall starts from an
 absent receipt and can manage the preserved Applications again.
 
@@ -252,8 +252,8 @@ and unrelated cluster resources are not treated as remnants.
 Receipt/configuration/Deployment consistency and observed identity checks support
 status; discovery alone does not authorize adoption or any mutation. Resume, update
 and removal each perform their own receipt, ownership and UID/resourceVersion checks.
-Unknown and contradictory metadata are conflicts. Discovery does not fetch Secrets or emit raw kubeconfig/client
-errors. Only known configuration fields are included.
+Unknown and contradictory metadata are conflicts. Discovery reads only admission Secret metadata
+(never Secret data) and never emits raw kubeconfig/client errors. Only known configuration fields are included.
 
 | Exit | Meaning |
 | --- | --- |

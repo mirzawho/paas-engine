@@ -373,6 +373,9 @@ discover_installation() {
             fi
             if ! printf '%s' "$rec_object" | jq -e --arg uid "$rec_uid" '.metadata.uid==$uid' >/dev/null 2>&1; then
                 installation=conflict ready=false
+            elif ! printf '%s' "$rec_object" | jq -e '.metadata.deletionTimestamp==null' >/dev/null 2>&1; then
+                [[ $installation == conflict ]] || installation=partial
+                ready=false
             fi
         done < <(printf '%s' "$modern_receipt" | jq -c '.resources[]')
     fi
@@ -448,7 +451,7 @@ read_modern_record() {
           (.name==$r.name or
            (.id=="bootstrap-job" and
             ($r.name==$s.operation.jobName or
-             ($s.operation.stage!="complete" and ($r.name|test("\\Aoperator-bootstrap-[0-9a-f]{24}\\z")))))))) and
+             ($r.name|test("\\Aoperator-bootstrap-[0-9a-f]{24}\\z"))))))) and
       (if $s.installedVersion!="" then
         $s.installedPackage!=null and $s.installedPackage.version==$s.installedVersion and
         ($s.operation.stage!="complete" or
@@ -920,6 +923,9 @@ prepare_package() {
     jq -S -c '.items[] | select(.kind=="CustomResourceDefinition" and .metadata.name=="applications.paas.mhmirzaei.ir") | .spec' \
         "$workspace/install.json" > "$workspace/crd-spec.json" 2>/dev/null || fail 4 'Invalid package CRD.'
     hash_file "$workspace/crd-spec.json"; crd_fingerprint="sha256:$digest_result"
+    jq -S -c '.items[]|select(.kind=="CustomResourceDefinition" and .metadata.name=="applications.paas.mhmirzaei.ir")' \
+        "$workspace/install.json" | normalize_crd_spec > "$workspace/crd-spec-normalized.json" 2>/dev/null ||
+        fail 4 'Invalid package CRD.'
     write_package_verifier 2>/dev/null || fail 3 'Cannot prepare the embedded package verifier.'
     jq -en -L "$workspace" --slurpfile m "$workspace/metadata.json" --slurpfile l "$workspace/install.json" \
         --arg version "$version" --arg fingerprint "$crd_fingerprint" \
@@ -1138,7 +1144,7 @@ preflight_install() {
                 printf '%s' "$query_result" | jq -e '.metadata.labels["app.kubernetes.io/managed-by"]=="paas-engine"' >/dev/null 2>&1; then
                 printf '%s' "$query_result" | normalize_crd_spec > "$workspace/preserved-crd.json" 2>/dev/null ||
                     fail 4 'Cannot inspect the preserved Application CRD.'
-                cmp -s "$workspace/preserved-crd.json" "$workspace/crd-spec.json" ||
+                cmp -s "$workspace/preserved-crd.json" "$workspace/crd-spec-normalized.json" ||
                     fail 4 'The preserved Application CRD specification differs from the package; refusing to adopt it.'
                 continue
             fi
@@ -1522,7 +1528,7 @@ verify_component() {
     printf '%s' "$object" | jq -e --argjson entry "$entry" --arg id "$installation_id" '
         .metadata.uid==$entry.uid and .metadata.deletionTimestamp==null and
         .metadata.labels["app.kubernetes.io/managed-by"]=="paas-engine" and
-        .metadata.labels["paas.mhmirzaei.ir/installation-id"]==$id' >/dev/null 2>&1 ||
+        ($entry.id=="application-crd" or .metadata.labels["paas.mhmirzaei.ir/installation-id"]==$id)' >/dev/null 2>&1 ||
         fail 4 'A recorded installation component changed identity; refusing to adopt or replace it.'
 }
 
@@ -1534,6 +1540,7 @@ ensure_component() {
 # engine-owned and semantically identical; it is then recorded for the new run.
 ensure_application_crd() {
     local entry object
+    if [[ -n $(receipt_uid application-crd) ]]; then verify_component application-crd; return; fi
     entry=$(printf '%s' "$package_metadata" | jq -c '.resources[]|select(.id=="application-crd")')
     get_descriptor "$entry"
     object=$query_result
@@ -1542,7 +1549,7 @@ ensure_application_crd() {
         fail 4 'An existing Application CRD is not owned by this engine; refusing to adopt it.'
     printf '%s' "$object" | normalize_crd_spec > "$workspace/preserved-crd.json" 2>/dev/null ||
         fail 4 'Cannot inspect the preserved Application CRD.'
-    cmp -s "$workspace/preserved-crd.json" "$workspace/crd-spec.json" ||
+    cmp -s "$workspace/preserved-crd.json" "$workspace/crd-spec-normalized.json" ||
         fail 4 'The preserved Application CRD specification differs from the package; refusing to adopt it.'
     add_receipt "$entry" "$object"
 }
@@ -1611,7 +1618,9 @@ remove_recorded() {
     # with the immutable recorded UID rather than the stale create-time value.
     rv=$(printf '%s' "$object" | jq -r .metadata.resourceVersion)
     delete_owned "$(printf '%s' "$entry" | jq -r .apiVersion)" "$kind" "$ns" "$name" "$uid" "$rv"
-    operation_state=$(printf '%s' "$operation_state" | jq -c --arg id "$id" '.resources|=map(select(.id!=$id))')
+    # Remove only this exact recorded entry, not every entry sharing the id,
+    # so a duplicate bootstrap-Job record cannot be skipped.
+    operation_state=$(printf '%s' "$operation_state" | jq -c --arg uid "$uid" '.resources|=map(select(.uid!=$uid))')
     persist_state
 }
 
@@ -1635,6 +1644,11 @@ remove_applications() {
     done
 }
 
+remove_all_recorded() {
+    local id=$1
+    while [[ -n $(receipt_uid "$id") ]]; do remove_recorded "$id"; done
+}
+
 remove_owned_unrecorded() {
     local kind=$1 name=$2 ns=$3 object uid rv api
     resource_name "$kind"
@@ -1647,9 +1661,10 @@ remove_owned_unrecorded() {
     if [[ $kind == Secret ]]; then
         object=$(printf '%s' "$object" | jq -c '{metadata:.}')
     fi
-    printf '%s' "$object" | jq -e '
-        .metadata.labels["app.kubernetes.io/managed-by"]=="paas-engine" or
-        .metadata.labels["app.kubernetes.io/managed-by"]=="paasctl"' >/dev/null 2>&1 || return 0
+    printf '%s' "$object" | jq -e --arg id "$installation_id" '
+        (.metadata.labels["app.kubernetes.io/managed-by"]=="paas-engine" or
+         .metadata.labels["app.kubernetes.io/managed-by"]=="paasctl") and
+        (.metadata.labels["paas.mhmirzaei.ir/installation-id"] // $id)==$id' >/dev/null 2>&1 || return 0
     uid=$(printf '%s' "$object" | jq -r .metadata.uid)
     rv=$(printf '%s' "$object" | jq -r .metadata.resourceVersion)
     api=$(printf '%s' "$object" | jq -r .apiVersion)
@@ -1670,25 +1685,31 @@ uninstall_operation() {
     operation_state=$(printf '%s' "$operation_state" | jq -c \
         '.operation.command="uninstall" | .operation.stage="runtime" | .operation.completedStages=[]')
     persist_state
-    # Remove obsolete admission configuration first so it cannot block
-    # Application requests while pointing at a Service that is going away.
-    for id in admission-webhook admission-secret; do remove_recorded "$id"; done
+    # Stop any bootstrap Job first: a running bootstrap could recreate the
+    # admission objects after they are removed.
+    remove_all_recorded bootstrap-job
+    # Remove obsolete admission configuration so it cannot block Application
+    # requests while pointing at a Service that is going away.
+    for id in admission-webhook admission-secret; do remove_all_recorded "$id"; done
     # A partial bootstrap may have created these without recording them.
     remove_owned_unrecorded ValidatingWebhookConfiguration operator-validating-webhook ""
     remove_owned_unrecorded Secret operator-webhook-tls paas-system
     for id in operator-deployment operator-service ingressclass-binding ingressclass-role \
-        operator-binding operator-role operator-account; do remove_recorded "$id"; done
-    for id in bootstrap-job bootstrap-binding bootstrap-role bootstrap-cluster-binding \
-        bootstrap-cluster-role bootstrap-account; do remove_recorded "$id"; done
+        operator-binding operator-role operator-account; do remove_all_recorded "$id"; done
+    for id in bootstrap-binding bootstrap-role bootstrap-cluster-binding \
+        bootstrap-cluster-role bootstrap-account; do remove_all_recorded "$id"; done
     if [[ ${#applications[@]} -gt 0 ]]; then remove_applications; fi
     state_uid=$(printf '%s' "$state_object" | jq -r .metadata.uid)
     state_rv=$(printf '%s' "$state_object" | jq -r .metadata.resourceVersion)
     delete_owned v1 ConfigMap paas-system paasctl-installation "$state_uid" "$state_rv"
     installation=absent installed_version='' ready=false modern_receipt='' stored_configuration='{}'
+    cluster_resources='[]'
     failed_stage=''
     refresh_data
-    if [[ ${#applications[@]} -gt 0 ]]; then
+    if [[ $(printf '%s' "$changes" | jq '[.[]|select(.action=="delete" and .kind=="Application")]|length') -gt 0 ]]; then
         emit success 'Operator installation removed. Selected Applications were removed; unrelated Applications, workloads, shared sources, the CRD and namespaces were preserved.'
+    elif [[ ${#applications[@]} -gt 0 ]]; then
+        emit success 'Operator installation removed. Selected Applications were already absent; unrelated Applications, workloads, shared sources, the CRD and namespaces were preserved.'
     else
         emit success 'Operator installation removed. Applications, workloads, shared sources, the CRD and namespaces were preserved; reconciliation is unavailable until reinstall.'
     fi
@@ -1708,6 +1729,12 @@ wait_pods_gone() {
     local names name selector
     query get deployments.apps/operator --namespace=paas-system -o json
     selector=$(printf '%s' "$query_result" | jq -r '.spec.selector.matchLabels // {} | to_entries | map("\(.key)=\(.value)") | join(",")')
+    if [[ -z $selector ]]; then
+        selector=$(printf '%s' "$query_result" | jq -r '
+          [.spec.selector.matchExpressions[]? |
+            if .operator=="In" then "\(.key) in (\(.values|join(",")))"
+            elif .operator=="Exists" then .key else empty end] | join(",")')
+    fi
     [[ -n $selector ]] || fail 5 'The Operator Deployment has no usable Pod selector.'
     query get pods -l "$selector" --namespace=paas-system -o json
     names=$(printf '%s' "$query_result" | jq -r '.items[]?.metadata.name')
@@ -1730,6 +1757,8 @@ replace_runtime() {
     [[ -n $object ]] || fail 4 'Materialized runtime Deployment is missing.'
     query get deployments.apps/operator --namespace=paas-system -o json
     uid=$(printf '%s' "$query_result" | jq -r .metadata.uid)
+    [[ $uid == "$(receipt_uid operator-deployment)" ]] ||
+        fail 4 'The runtime Deployment changed identity before replacement; refusing to overwrite it.'
     rv=$(printf '%s' "$query_result" | jq -r .metadata.resourceVersion)
     object=$(printf '%s' "$object" | jq -c --arg uid "$uid" --arg rv "$rv" \
         '.metadata.uid=$uid | .metadata.resourceVersion=$rv')
@@ -1786,9 +1815,7 @@ update_operation() {
         fail 4 'The live Application CRD is missing, replaced or not established.'
     printf '%s' "$live_crd" | normalize_crd_spec > "$workspace/live-crd.json" 2>/dev/null ||
         fail 4 'Cannot inspect the live CRD specification.'
-    hash_file "$workspace/live-crd.json"; live_fingerprint="sha256:$digest_result"
-    target_fingerprint=$(printf '%s' "$package_metadata" | jq -r .applicationCRDSpecSHA256)
-    [[ $live_fingerprint == "$target_fingerprint" ]] ||
+    cmp -s "$workspace/live-crd.json" "$workspace/crd-spec-normalized.json" ||
         fail 4 'The live CRD specification differs from the target package; CRD replacement is not performed.'
     # All retained identities and the live configuration are revalidated before
     # the first mutation so drift cannot be silently repaired or reset.
