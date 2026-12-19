@@ -85,6 +85,20 @@ func opsCommand(t *testing.T, dir, program string, args ...string) executionRun 
 	return r
 }
 
+// opsInstall seeds a case with the longer lifecycle deadline; executionInstall
+// keeps the generic 15s limit for the broad execution suite.
+func opsInstall(t *testing.T, mode string, extra ...string) executionRun {
+	t.Helper()
+	dir := executionCase(t, mode)
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Fatal("test prerequisite: Bash missing")
+	}
+	args := []string{opsScript(t), "install", "--version", executionVersion, "--ingress-class", "edge-main",
+		"--yes", "--output", "json", "--timeout", "3"}
+	return opsCommand(t, dir, bash, append(args, extra...)...)
+}
+
 // opsResult decodes the documented machine result for any command.
 func opsResult(t *testing.T, r executionRun, command string) executionResult {
 	t.Helper()
@@ -137,7 +151,7 @@ func opsApplication(namespace string) executionObject {
 // Default uninstall removes only receipt-recorded Operator components and the
 // obsolete webhook, while preserving the CRD, Applications and namespaces.
 func TestUninstallPreservesApplicationsAndRemovesOwnedComponents(t *testing.T) {
-	seed := executionInstall(t, "ok")
+	seed := opsInstall(t, "ok")
 	state := executionDecode(t, executionRead(t, filepath.Join(seed.dir, "api.json")))
 	opsAddObject(t, state, executionObject{
 		"apiVersion": "v1", "kind": "Namespace",
@@ -184,7 +198,7 @@ func TestUninstallPreservesApplicationsAndRemovesOwnedComponents(t *testing.T) {
 // Explicit Application removal deletes only the selected Application; an
 // unselected Application, the CRD and namespaces survive.
 func TestExplicitApplicationRemovalUsesOnlySelectedTargets(t *testing.T) {
-	seed := executionInstall(t, "ok")
+	seed := opsInstall(t, "ok")
 	state := executionDecode(t, executionRead(t, filepath.Join(seed.dir, "api.json")))
 	for _, ns := range []string{"apps-a", "apps-b"} {
 		opsAddObject(t, state, executionObject{
@@ -248,7 +262,7 @@ func opsWriteReceiptState(t *testing.T, state executionObject, receipt execution
 // A default uninstall preserves the CRD; a following install must reuse that
 // engine-owned CRD and manage the preserved Applications again (AC-9).
 func TestReinstallAfterDefaultUninstallReusesPreservedCRD(t *testing.T) {
-	seed := executionInstall(t, "ok")
+	seed := opsInstall(t, "ok")
 	u := opsRun(t, seed.dir, "uninstall", "--yes", "--output", "json", "--timeout", "3")
 	if uv := opsResult(t, u, "uninstall"); u.exit != 0 || uv.Status != "success" {
 		t.Fatalf("uninstall exit=%d status=%s message=%q", u.exit, uv.Status, uv.Message)
@@ -270,7 +284,7 @@ func TestReinstallAfterDefaultUninstallReusesPreservedCRD(t *testing.T) {
 // A partial bootstrap can create the admission objects before recording them;
 // uninstall must still remove engine-owned obsolete admission configuration.
 func TestUninstallRemovesUnrecordedOwnedAdmissionObjects(t *testing.T) {
-	seed := executionInstall(t, "ok")
+	seed := opsInstall(t, "ok")
 	state := executionDecode(t, executionRead(t, filepath.Join(seed.dir, "api.json")))
 	receipt := opsReceiptState(t, state)
 	resources, _ := receipt["resources"].([]any)
@@ -301,7 +315,7 @@ func TestUninstallRemovesUnrecordedOwnedAdmissionObjects(t *testing.T) {
 // A receipt whose operation is not complete must never be reported as an
 // installed, ready installation even if the Deployment looks healthy.
 func TestStatusDoesNotReportIncompleteOperationAsInstalled(t *testing.T) {
-	seed := executionInstall(t, "ok")
+	seed := opsInstall(t, "ok")
 	state := executionDecode(t, executionRead(t, filepath.Join(seed.dir, "api.json")))
 	receipt := opsReceiptState(t, state)
 	op := executionMap(receipt["operation"])
@@ -320,7 +334,7 @@ func TestStatusDoesNotReportIncompleteOperationAsInstalled(t *testing.T) {
 // A persisted, interrupted update (new target, old runtime, previous Job still
 // recorded) must read as partial rather than conflict or installed.
 func TestStatusReportsInterruptedUpdateAsPartial(t *testing.T) {
-	seed := executionInstall(t, "ok")
+	seed := opsInstall(t, "ok")
 	state := executionDecode(t, executionRead(t, filepath.Join(seed.dir, "api.json")))
 	receipt := opsReceiptState(t, state)
 	target := executionMap(receipt["targetPackage"])
@@ -347,7 +361,7 @@ func TestStatusReportsInterruptedUpdateAsPartial(t *testing.T) {
 // An interrupted update can leave two recorded bootstrap Jobs. Uninstall must
 // remove both and the receipt, and a following install must succeed (N1).
 func TestUninstallRemovesAllRecordedBootstrapJobsAndAllowsReinstall(t *testing.T) {
-	seed := executionInstall(t, "ok")
+	seed := opsInstall(t, "ok")
 	state := executionDecode(t, executionRead(t, filepath.Join(seed.dir, "api.json")))
 	receipt := opsReceiptState(t, state)
 	resources, _ := receipt["resources"].([]any)
@@ -402,7 +416,7 @@ func TestUninstallRemovesAllRecordedBootstrapJobsAndAllowsReinstall(t *testing.T
 // A normal partial state can have a recorded component already gone. Uninstall
 // must drop that receipt entry and finish boundedly, not loop or fail.
 func TestUninstallToleratesAlreadyRemovedRecordedComponent(t *testing.T) {
-	seed := executionInstall(t, "ok")
+	seed := opsInstall(t, "ok")
 	state := executionDecode(t, executionRead(t, filepath.Join(seed.dir, "api.json")))
 	receipt := opsReceiptState(t, state)
 	jobName := ""

@@ -117,7 +117,8 @@ shared sources are preserved; downgrades and unknown predecessors are refused.
 ## Uninstall and explicit Application removal
 
 Default uninstall removes the receipt-recorded Operator components plus any
-unrecorded admission webhook/Secret that is engine-owned by this exact installation.
+unrecorded admission webhook/Secret that is engine-owned by this exact installation,
+or a legacy engine-owned object without the installation-id marker.
 It deletes recorded bootstrap Jobs first to stop bootstrap before admission objects
 are removed, then removes the obsolete ValidatingWebhookConfiguration (so it cannot
 block Application requests by pointing at a removed Service) and the admission
