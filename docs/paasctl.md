@@ -12,16 +12,19 @@ bash paasctl.sh status
 ```
 
 Version examples above are synthetic plan targets, not published/verified releases.
-Fresh-install execution is implemented only for schema-v1 packages tagged
-`operator-v0.2.0` or `operator-v0.2.1`, with Linux arm64/Kubernetes 1.37.
-Update, uninstall, explicit Application deletion and resume execution remain
-unimplemented: they fail safely with exit 5/4 rather than adopting existing objects.
-Other version targets remain useful for read-only planning only.
+Execution consumes a published schema-v1 lifecycle package for an explicit
+`operator-vMAJOR.MINOR.PATCH` target, with Linux arm64/Kubernetes 1.37. **No
+schema-v1 lifecycle package is published yet**: the only public release,
+`operator-v0.1.0`, is the historical restricted archive format
+(`install.yaml`/`operator-image.tar`/`metadata.txt`) and is not consumable here.
+Install and update therefore fail closed with an explicit missing-package result
+until a matching package is published; they never invent or advertise a target.
 Plans are not proof of package availability, compatibility, an installed upgrade,
-or end-to-end readiness. The current source catalogue/role names and
-`--all-namespaces` workload arguments are **provisional fixtures**, not integrated
-accepted #34/#36/#37 output. Offline tests do not establish live runtime/package
-compatibility, public release/image availability or HTTP/HTTPS acceptance.
+or end-to-end readiness. The renderer now delivers the five network flags and
+cluster-wide (`--all-namespaces`) scope, so the catalogue/role names are the real
+accepted interface, not provisional fixtures. Offline tests do not establish live
+runtime/package compatibility, public release/image availability or HTTP/HTTPS
+acceptance.
 
 ## Fresh-install execution boundary
 
@@ -81,8 +84,46 @@ Kubernetes authorization and later API races can still fail after preflight.
 
 Legacy/provisional records are supported **only for read-only discovery**. Fresh
 execution refuses existing partial/unattributed/legacy objects and unrecorded
-retained CRDs. UID receipts are not adoption rights. Supported update, preservation/
-uninstall/reinstall/resume and source integration require subsequent tested slices.
+retained CRDs. UID receipts are not adoption rights. A partial schema-v1 receipt
+created by an interrupted install can be resumed only for the exact recorded
+target and package bytes; unrecorded or foreign objects are refused, never adopted.
+
+## Update execution
+
+`update` requires a schema-v1 installed receipt and an explicit newer target, or
+the same version for a configuration-only change. Before the first mutation it
+downloads and verifies the target package, requires the package to declare the
+installed version as its predecessor (or be the same version), requires the live
+Application CRD UID and normalized specification to match the target package,
+revalidates every retained component UID/marker and the live Deployment
+image/configuration against the receipt, and checks the target image's anonymous
+availability. Drift is refused with exit 4 rather than reset or repaired.
+
+Execution persists a new operation and unique bootstrap Job identity, stops the
+current Deployment with its exact UID/resourceVersion, waits for the old owned
+Pods to disappear, creates the new Job, waits for Complete, replaces the runtime
+Deployment with the new image and settings, waits for current availability, and
+performs the same fail-closed server-side admission probe. Only then is
+`installedVersion` advanced in one preconditioned receipt replacement. The old
+completed Job and any obsolete HTTPS-only IngressClass access are deleted only
+after successful admission. Unspecified settings and Applications/workloads/
+shared sources are preserved; downgrades and unknown predecessors are refused.
+
+## Uninstall and explicit Application removal
+
+Default uninstall removes only receipt-recorded Operator components: the obsolete
+ValidatingWebhookConfiguration first (so it cannot block Application requests by
+pointing at a removed Service), the admission Secret, runtime Deployment/Service/
+RBAC, bootstrap Job/RBAC, and finally the installation receipt. Every deletion
+uses the recorded UID and resourceVersion with foreground propagation; a foreign
+replacement is refused. The CRD, Applications, application workloads, user
+namespaces and shared sources are always preserved. Reinstall starts from an
+absent receipt and can manage the preserved Applications again.
+
+Explicit Application removal requires **both** `--remove-applications` and repeated
+exact `--application NAMESPACE/NAME` selections, enumerates the exact targets, and
+deletes only those live Applications with UID/resourceVersion preconditions.
+Unselected Applications, unrelated resources, shared sources and namespaces survive.
 
 ## Inputs and automation
 
@@ -125,8 +166,9 @@ Updates preserve unspecified discovered settings. Install never becomes update.
 
 Uninstall preserves Applications, workloads, shared sources, the CRD and namespaces
 by default. Destructive plans require **both** `--remove-applications` and repeated
-exact `--application NAMESPACE/NAME` selections. A plan records selections but
-does not authorize deletion or assert that target ownership/UIDs were verified.
+exact `--application NAMESPACE/NAME` selections. A plan records selections but does
+not authorize deletion or assert that target ownership/UIDs were verified. Actual
+execution verifies each selected Application UID/resourceVersion before deletion.
 Generic labels are not adoption or deletion authority.
 Namespaces must be DNS1123 labels of at most 63 characters; Application names
 must be DNS1123 subdomains of at most 253 characters, without empty or
@@ -156,9 +198,10 @@ preserves Applications/CRD/namespaces and asks no unrelated configuration questi
 Complete inputs plus `--yes` skip all questions, even on a terminal; `--yes` never
 resolves an ambiguous class or chooses a missing version. Declining returns 0 with
 truthful cancellation/no changes. EOF at a question returns 2 without mutations.
-Confirmed supported fresh installs run the four actual stages above; other
-lifecycle execution remains unavailable/5. Human and automation use the same
-operation functions. Declining confirmation performs no cluster mutation.
+Confirmed supported fresh installs run the four actual stages above; update,
+uninstall and explicit Application removal use the same shared operation
+functions and stage reporting. Human and automation use the same operation
+functions. Declining confirmation performs no cluster mutation and no download.
 
 The stacked 77-column by 15-row PaaS / Engine logo is a static rendering of the
 BlurVision ASCII font, authored by Aiden Neuding. Despite its name, it uses UTF-8
