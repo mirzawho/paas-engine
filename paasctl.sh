@@ -1689,8 +1689,11 @@ update_operation() {
         --argjson package "$target_package" '
         .configuration=$config | .targetPackage=$package |
         .operation={id:$op,command:"update",jobName:$job,targetConfiguration:$config,
-                    stage:"bootstrap",completedStages:[]}')
+                    stage:"bootstrap",completedStages:["preflight"]}')
     persist_state
+    # Publish the preflight completion only after the operation receipt write
+    # succeeded; a failed first write is still a preflight refusal.
+    completed_stages='["preflight"]'
     execution_started=true
     execution_progress 1 'Verify target package, CRD compatibility and safe runtime stop'
     # Stop the current runtime with its exact UID/resourceVersion, then wait for
