@@ -116,16 +116,22 @@ shared sources are preserved; downgrades and unknown predecessors are refused.
 
 ## Uninstall and explicit Application removal
 
-Default uninstall removes only receipt-recorded Operator components. It stops any
-recorded bootstrap Job first (so a running bootstrap cannot recreate admission
-objects), then removes the obsolete ValidatingWebhookConfiguration (so it cannot
+Default uninstall removes the receipt-recorded Operator components plus any
+unrecorded admission webhook/Secret that is engine-owned by this exact installation.
+It deletes recorded bootstrap Jobs first to stop bootstrap before admission objects
+are removed, then removes the obsolete ValidatingWebhookConfiguration (so it cannot
 block Application requests by pointing at a removed Service) and the admission
-Secret, then runtime Deployment/Service/RBAC and the remaining bootstrap RBAC, and
-finally the installation receipt. Every deletion
-checks the recorded UID against the live object and uses its current
-resourceVersion with foreground propagation; a foreign replacement is refused. The CRD, Applications, application workloads, user
-namespaces and shared sources are always preserved. Reinstall starts from an
-absent receipt and can manage the preserved Applications again.
+Secret, then runtime Deployment/Service/RBAC, the remaining bootstrap RBAC and
+ServiceAccount, and finally the installation receipt. Recorded deletions check the
+recorded UID against the live object and use its current resourceVersion with
+foreground propagation; a foreign replacement is refused. Unrecorded admission
+cleanup uses the live UID after checking engine ownership and installation id.
+Job deletion is foreground but the CLI does not separately wait for the Job's Pods,
+so a still-running bootstrap Pod is not absolutely excluded from recreating an
+admission object after cleanup; the ordering only reduces that window. The CRD,
+Applications, application workloads, user namespaces and shared sources are always
+preserved. Reinstall starts from an absent receipt and can manage the preserved
+Applications again.
 
 Explicit Application removal requires **both** `--remove-applications` and repeated
 exact `--application NAMESPACE/NAME` selections, enumerates the exact targets, and

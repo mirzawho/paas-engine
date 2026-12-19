@@ -257,7 +257,7 @@ func executionCorruptAssets(t *testing.T, dir, mode string) {
 
 func executionCommand(t *testing.T, dir, input, program string, args ...string) executionRun {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, program, args...)
 	cmd.Dir = dir

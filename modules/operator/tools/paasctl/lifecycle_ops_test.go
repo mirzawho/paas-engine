@@ -427,4 +427,9 @@ func TestUninstallToleratesAlreadyRemovedRecordedComponent(t *testing.T) {
 	if r.object("ConfigMap", "paasctl-installation") != nil {
 		t.Error("uninstall left the installation receipt")
 	}
+	re := opsRun(t, seed.dir, "install", "--version", executionVersion, "--ingress-class", "edge-main",
+		"--yes", "--output", "json", "--timeout", "3")
+	if rv := opsResult(t, re, "install"); re.exit != 0 || rv.Status != "success" {
+		t.Fatalf("reinstall after missing-component uninstall: exit=%d status=%s message=%q", re.exit, rv.Status, rv.Message)
+	}
 }
