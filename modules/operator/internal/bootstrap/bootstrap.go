@@ -39,8 +39,16 @@ func (e *operationError) Error() string { return e.message }
 func (e *operationError) Unwrap() error { return e.cause }
 
 func Run(ctx context.Context, kube client.Client, namespaces []string) error {
-	if err := controller.PrepareNamespaces(ctx, kube, append([]string{operatorNamespace}, namespaces...)); err != nil {
-		return &operationError{message: "prepare bootstrap namespaces failed", cause: err}
+	return run(ctx, kube, namespaces, Identity{})
+}
+
+func run(ctx context.Context, kube client.Client, namespaces []string, identity Identity) error {
+	// Legacy callers retain their original namespace preparation order. Identity
+	// mode preflights both admission resources before even namespace creation.
+	if identity == (Identity{}) {
+		if err := controller.PrepareNamespaces(ctx, kube, append([]string{operatorNamespace}, namespaces...)); err != nil {
+			return &operationError{message: "prepare bootstrap namespaces failed", cause: err}
+		}
 	}
 	var existingSecret corev1.Secret
 	secretKey := client.ObjectKey{Namespace: operatorNamespace, Name: tlsSecretName}
@@ -62,6 +70,21 @@ func Run(ctx context.Context, kube client.Client, namespaces []string) error {
 	if webhookExists && existingWebhook.Labels[managedByLabel] != managedByValue {
 		return errors.New("admission webhook conflicts with an unmanaged resource")
 	}
+	if secretExists {
+		if err := identity.validateResource(&existingSecret); err != nil {
+			return err
+		}
+	}
+	if webhookExists {
+		if err := identity.validateResource(&existingWebhook); err != nil {
+			return err
+		}
+	}
+	if identity != (Identity{}) {
+		if err := controller.PrepareNamespaces(ctx, kube, append([]string{operatorNamespace}, namespaces...)); err != nil {
+			return &operationError{message: "prepare bootstrap namespaces failed", cause: err}
+		}
+	}
 	if !secretExists {
 		data, err := generateTLS()
 		if err != nil {
@@ -70,6 +93,7 @@ func Run(ctx context.Context, kube client.Client, namespaces []string) error {
 		existingSecret = corev1.Secret{ObjectMeta: metav1.ObjectMeta{
 			Name: tlsSecretName, Namespace: operatorNamespace, Labels: map[string]string{managedByLabel: managedByValue},
 		}, Type: corev1.SecretTypeTLS, Data: data}
+		identity.apply(&existingSecret)
 		if err := kube.Create(ctx, &existingSecret); apierrors.IsAlreadyExists(err) {
 			existingSecret = corev1.Secret{}
 			if err := kube.Get(ctx, secretKey, &existingSecret); err != nil {
@@ -82,23 +106,32 @@ func Run(ctx context.Context, kube client.Client, namespaces []string) error {
 	if existingSecret.Labels[managedByLabel] != managedByValue || existingSecret.DeletionTimestamp != nil {
 		return errors.New("admission TLS Secret is unmanaged or terminating")
 	}
+	// In particular, an AlreadyExists winner must pass identity validation before
+	// its material can be trusted or repaired.
+	if err := identity.validateResource(&existingSecret); err != nil {
+		return err
+	}
+	beforeSecret := existingSecret.DeepCopy()
 	if !validTLS(existingSecret.Data) {
 		data, err := generateTLS()
 		if err != nil {
 			return &operationError{message: "generate replacement admission TLS failed", cause: err}
 		}
-		before := existingSecret.DeepCopy()
 		if existingSecret.Data == nil {
 			existingSecret.Data = make(map[string][]byte)
 		}
 		for key, value := range data {
 			existingSecret.Data[key] = value
 		}
-		if err := kube.Patch(ctx, &existingSecret, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
+	}
+	identity.apply(&existingSecret)
+	if !apiequality.Semantic.DeepEqual(beforeSecret, &existingSecret) {
+		if err := kube.Patch(ctx, &existingSecret, client.MergeFromWithOptions(beforeSecret, client.MergeFromWithOptimisticLock{})); err != nil {
 			return &operationError{message: "repair admission TLS Secret failed", cause: err}
 		}
 	}
 	configuration := desiredWebhook(existingSecret.Data["ca.crt"])
+	identity.apply(configuration)
 	if !webhookExists {
 		if err := kube.Create(ctx, configuration); apierrors.IsAlreadyExists(err) {
 			existingWebhook = admissionv1.ValidatingWebhookConfiguration{}
@@ -114,10 +147,16 @@ func Run(ctx context.Context, kube client.Client, namespaces []string) error {
 	if existingWebhook.Labels[managedByLabel] != managedByValue || existingWebhook.DeletionTimestamp != nil {
 		return errors.New("admission webhook configuration is unmanaged or terminating")
 	}
+	if err := identity.validateResource(&existingWebhook); err != nil {
+		return err
+	}
+	beforeWebhook := existingWebhook.DeepCopy()
 	if !apiequality.Semantic.DeepEqual(existingWebhook.Webhooks, configuration.Webhooks) {
-		before := existingWebhook.DeepCopy()
 		existingWebhook.Webhooks = configuration.Webhooks
-		if err := kube.Patch(ctx, &existingWebhook, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
+	}
+	identity.apply(&existingWebhook)
+	if !apiequality.Semantic.DeepEqual(beforeWebhook, &existingWebhook) {
+		if err := kube.Patch(ctx, &existingWebhook, client.MergeFromWithOptions(beforeWebhook, client.MergeFromWithOptimisticLock{})); err != nil {
 			return &operationError{message: "repair admission webhook configuration failed", cause: err}
 		}
 	}

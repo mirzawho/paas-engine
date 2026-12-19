@@ -28,6 +28,13 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	var identity bootstrap.Identity
+	if config.BootstrapOnly {
+		identity, err = bootstrap.IdentityFromEnvironment(os.LookupEnv)
+		if err != nil {
+			return err
+		}
+	}
 	kubeConfig, err := rest.InClusterConfig()
 	if err != nil {
 		return errors.New("in-cluster Kubernetes configuration is unavailable")
@@ -44,7 +51,7 @@ func run() error {
 		if err != nil {
 			return errors.New("create bootstrap Kubernetes client failed")
 		}
-		return bootstrap.Run(ctx, kube, config.Namespaces)
+		return bootstrap.RunWithIdentity(ctx, kube, config.Namespaces, identity)
 	}
 	manager, err := operator.NewManager(kubeConfig, config)
 	if err != nil {
