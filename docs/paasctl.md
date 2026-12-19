@@ -116,10 +116,12 @@ shared sources are preserved; downgrades and unknown predecessors are refused.
 
 ## Uninstall and explicit Application removal
 
-Default uninstall removes only receipt-recorded Operator components: the obsolete
-ValidatingWebhookConfiguration first (so it cannot block Application requests by
-pointing at a removed Service), the admission Secret, runtime Deployment/Service/
-RBAC, bootstrap Job/RBAC, and finally the installation receipt. Every deletion
+Default uninstall removes only receipt-recorded Operator components. It stops any
+recorded bootstrap Job first (so a running bootstrap cannot recreate admission
+objects), then removes the obsolete ValidatingWebhookConfiguration (so it cannot
+block Application requests by pointing at a removed Service) and the admission
+Secret, then runtime Deployment/Service/RBAC and the remaining bootstrap RBAC, and
+finally the installation receipt. Every deletion
 checks the recorded UID against the live object and uses its current
 resourceVersion with foreground propagation; a foreign replacement is refused. The CRD, Applications, application workloads, user
 namespaces and shared sources are always preserved. Reinstall starts from an

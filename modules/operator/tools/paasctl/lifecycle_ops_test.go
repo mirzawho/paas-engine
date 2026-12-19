@@ -398,3 +398,33 @@ func TestUninstallRemovesAllRecordedBootstrapJobsAndAllowsReinstall(t *testing.T
 		t.Fatalf("reinstall after duplicate-Job uninstall: exit=%d status=%s message=%q", r.exit, rv.Status, rv.Message)
 	}
 }
+
+// A normal partial state can have a recorded component already gone. Uninstall
+// must drop that receipt entry and finish boundedly, not loop or fail.
+func TestUninstallToleratesAlreadyRemovedRecordedComponent(t *testing.T) {
+	seed := executionInstall(t, "ok")
+	state := executionDecode(t, executionRead(t, filepath.Join(seed.dir, "api.json")))
+	receipt := opsReceiptState(t, state)
+	jobName := ""
+	for _, raw := range receipt["resources"].([]any) {
+		entry := executionMap(raw)
+		if executionString(entry, "id") == "bootstrap-job" {
+			jobName = executionString(entry, "name")
+			break
+		}
+	}
+	if jobName == "" {
+		t.Fatal("seed receipt has no bootstrap Job")
+	}
+	delete(executionMap(state["objects"]), "batch/v1|Job|paas-system|"+jobName)
+	executionWrite(t, filepath.Join(seed.dir, "api.json"), executionJSON(t, state), 0600)
+
+	r := opsRun(t, seed.dir, "uninstall", "--yes", "--output", "json", "--timeout", "3")
+	v := opsResult(t, r, "uninstall")
+	if r.exit != 0 || v.Status != "success" {
+		t.Fatalf("uninstall with an already-removed component: exit=%d status=%s message=%q", r.exit, v.Status, v.Message)
+	}
+	if r.object("ConfigMap", "paasctl-installation") != nil {
+		t.Error("uninstall left the installation receipt")
+	}
+}

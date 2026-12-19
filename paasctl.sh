@@ -1607,8 +1607,13 @@ remove_recorded() {
     rv=$(printf '%s' "$entry" | jq -r .resourceVersion)
     get_descriptor "$entry"
     object=$query_result
-    # Already-removed components are tolerated; a foreign replacement is not.
-    [[ -n $object ]] || return 0
+    # An already-removed component is tolerated, but its receipt entry must be
+    # dropped so callers make progress. A foreign replacement is still refused.
+    if [[ -z $object ]]; then
+        operation_state=$(printf '%s' "$operation_state" | jq -c --arg uid "$uid" '.resources|=map(select(.uid!=$uid))')
+        persist_state
+        return 0
+    fi
     if [[ $kind == Secret ]]; then
         object=$(printf '%s' "$object" | jq -c '{apiVersion:"v1",kind:"Secret",metadata:.}')
     fi
@@ -1645,8 +1650,11 @@ remove_applications() {
 }
 
 remove_all_recorded() {
-    local id=$1
-    while [[ -n $(receipt_uid "$id") ]]; do remove_recorded "$id"; done
+    local id=$1 guard=0
+    while [[ -n $(receipt_uid "$id") ]]; do
+        ((guard++ < 64)) || fail 4 'Recorded component removal did not make progress.'
+        remove_recorded "$id"
+    done
 }
 
 remove_owned_unrecorded() {
@@ -1733,7 +1741,9 @@ wait_pods_gone() {
         selector=$(printf '%s' "$query_result" | jq -r '
           [.spec.selector.matchExpressions[]? |
             if .operator=="In" then "\(.key) in (\(.values|join(",")))"
-            elif .operator=="Exists" then .key else empty end] | join(",")')
+            elif .operator=="NotIn" then "\(.key) notin (\(.values|join(",")))"
+            elif .operator=="Exists" then .key
+            elif .operator=="DoesNotExist" then "!"+.key else empty end] | join(",")')
     fi
     [[ -n $selector ]] || fail 5 'The Operator Deployment has no usable Pod selector.'
     query get pods -l "$selector" --namespace=paas-system -o json
