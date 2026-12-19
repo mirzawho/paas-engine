@@ -245,13 +245,14 @@ unattributed/foreign collisions produce partial/conflict rather than complete
 absence; Forbidden access is a discovery failure. Retained CRD/namespace alone
 and unrelated cluster resources are not treated as remnants.
 Receipt/configuration/Deployment consistency and observed identity checks support
-status; they do not authorize adoption, resume, update or removal. Unknown and contradictory metadata
-are conflicts. Discovery does not fetch Secrets or emit raw kubeconfig/client
+status; discovery alone does not authorize adoption or any mutation. Resume, update
+and removal each perform their own receipt, ownership and UID/resourceVersion checks.
+Unknown and contradictory metadata are conflicts. Discovery does not fetch Secrets or emit raw kubeconfig/client
 errors. Only known configuration fields are included.
 
 | Exit | Meaning |
 | --- | --- |
-| 0 | Successful plan/status/help/fresh install, or truthful human cancellation |
+| 0 | Successful plan/status/help, lifecycle execution, exact no-change, or truthful human cancellation |
 | 2 | Invalid usage or missing choices |
 | 3 | Missing prerequisite or discovery failure |
 | 4 | Ownership/conflict/unsupported migration |
@@ -265,7 +266,11 @@ or `shasum`), OpenSSL for identity entropy, and ordinary shell utilities
 (`mktemp`, `cat`, `wc`, `cmp`, `rm`, `rmdir`). No runtime Go/Python/FIGlet/Node helper
 or tool installer is used.
 Synthetic fake-client tests prove attempted-command boundaries; PTY tests prove
-the sequential interface. External staged execution tests are still separately
-activated by Planner; they prove fake-client order/failure scope, not actual
-certificate validity, public resolver configuration or isolated-cluster acceptance
-for exact public package/image bytes and installed routing integration.
+the sequential interface. Committed tests in `modules/operator/tools/paasctl` and
+`modules/operator/tools/lifecyclepackage` cover parsing, discovery, the human PTY,
+package verification, fresh-install execution, and uninstall/explicit-removal
+execution against recording fake clients. Supported update execution was exercised
+during development by an external, uncommitted overlay (20 cases); that overlay is
+not part of this branch and is not reproducible from it, so the committed tests do
+**not** establish update execution. No committed test establishes live cluster,
+public artifact/authenticity, or TLS/resolver/routing behavior.

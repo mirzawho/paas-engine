@@ -181,7 +181,7 @@ fail() {
         fi
         installed_version='' ready=false
         refresh_data
-        message+=" Installation is incomplete; completed changes were retained. Inspect status and the operation receipt before recovery; automatic resume/rollback is not available."
+        message+=" Installation is incomplete; completed changes were retained. Inspect status and the operation receipt. An interrupted fresh install can be resumed by rerunning install with its recorded target version; automatic rollback is not implemented."
     fi
     emit error "$message"
     exit "$1"
@@ -1054,7 +1054,7 @@ permission_check() {
 preflight_install() {
     local entry kind ns id node_count
     [[ $installation == absent && $modern_receipt == '' ]] ||
-        fail 4 'Fresh install requires an absent installation; adoption, migration and resume are not implemented.'
+        fail 4 'Fresh install requires an absent installation; an interrupted fresh install is resumed by rerunning install with its recorded target, while adoption and migration are not implemented.'
     query version -o json
     printf '%s' "$query_result" | jq -e '.serverVersion.gitVersion | test("\\Av1\\.37\\.[0-9]+([+.-][A-Za-z0-9.-]+)?\\z")' >/dev/null 2>&1 ||
         fail 3 'This package requires Kubernetes 1.37.'
