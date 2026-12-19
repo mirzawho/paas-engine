@@ -181,7 +181,11 @@ fail() {
         fi
         installed_version='' ready=false
         refresh_data
-        message+=" Installation is incomplete; completed changes were retained. Inspect status and the operation receipt. An interrupted fresh install can be resumed by rerunning install with its recorded target version; automatic rollback is not implemented."
+        if [[ $command == install ]]; then
+            message+=" Installation is incomplete; completed changes were retained. Inspect status and the operation receipt. An interrupted fresh install can be resumed by rerunning install with its recorded target version; automatic rollback is not implemented."
+        else
+            message+=" Installation is incomplete; completed changes were retained. Inspect status and the operation receipt before retrying; automatic rollback is not implemented."
+        fi
     fi
     emit error "$message"
     exit "$1"
@@ -301,22 +305,37 @@ discover_installation() {
         image_version=${image_version##*:}
         if [[ $record_is_modern == true ]]; then
             if [[ $installation != conflict ]]; then
-                if ! printf '%s' "$deployment" | jq -e --argjson state "$modern_receipt" '
+                local op_stage
+                op_stage=$(printf '%s' "$modern_receipt" | jq -r .operation.stage)
+                if ! printf '%s' "$deployment" | jq -e --argjson state "$modern_receipt" --arg stage "$op_stage" '
                     .metadata.labels["app.kubernetes.io/managed-by"]=="paas-engine" and
                     .metadata.labels["paas.mhmirzaei.ir/installation-id"]==$state.installationId and
                     .metadata.annotations["paas.mhmirzaei.ir/package-schema"]=="1" and
-                    .metadata.annotations["paas.mhmirzaei.ir/release-version"]==$state.targetPackage.version and
                     .metadata.uid==([$state.resources[]|select(.id=="operator-deployment")][0].uid) and
-                    ([.spec.template.spec.containers[]?|select(.name=="operator")][0].image)==
-                      ($state.targetPackage.image.repository+"@"+$state.targetPackage.image.manifestDigest)' >/dev/null 2>&1; then
+                    (($stage=="complete" and
+                        .metadata.annotations["paas.mhmirzaei.ir/release-version"]==$state.targetPackage.version and
+                        ([.spec.template.spec.containers[]?|select(.name=="operator")][0].image)==
+                          ($state.targetPackage.image.repository+"@"+$state.targetPackage.image.manifestDigest))
+                     or
+                     ($stage!="complete" and
+                        ((.metadata.annotations["paas.mhmirzaei.ir/release-version"]==$state.targetPackage.version and
+                          ([.spec.template.spec.containers[]?|select(.name=="operator")][0].image)==
+                            ($state.targetPackage.image.repository+"@"+$state.targetPackage.image.manifestDigest))
+                         or
+                         ($state.installedPackage!=null and
+                          .metadata.annotations["paas.mhmirzaei.ir/release-version"]==$state.installedPackage.version and
+                          ([.spec.template.spec.containers[]?|select(.name=="operator")][0].image)==
+                            ($state.installedPackage.image.repository+"@"+$state.installedPackage.image.manifestDigest)))))' >/dev/null 2>&1; then
                     installation=conflict ready=false
-                elif [[ -n $installed_version ]]; then
+                elif [[ $op_stage == complete && -n $installed_version ]]; then
                     installation=installed
                     ready=$(printf '%s' "$deployment" | jq '
                       (.spec.replicas//1) as $n | .metadata.deletionTimestamp==null and $n>0 and
                       .status.observedGeneration>=.metadata.generation and .status.updatedReplicas==$n and
                       .status.replicas==$n and .status.readyReplicas>=$n and .status.availableReplicas>=$n and
                       any(.status.conditions[]?;.type=="Available" and .status=="True")')
+                else
+                    installation=partial ready=false
                 fi
             fi
         elif [[ $valid != true || $record == null || $installation == conflict || $image_version != "$installed_version" ]]; then
@@ -334,6 +353,28 @@ discover_installation() {
                 (.status.availableReplicas // 0) >= $desired and
                 any(.status.conditions[]?; .type == "Available" and .status == "True")')
         fi
+    fi
+    if [[ $record_is_modern == true && $modern_receipt != '' ]]; then
+        # A recorded component that is missing or replaced means the installation
+        # is not healthy, even if the Deployment still looks ready.
+        local rec_entry rec_object rec_uid
+        while IFS= read -r rec_entry; do
+            [[ $rec_entry != null ]] || continue
+            get_descriptor "$rec_entry"
+            rec_object=$query_result
+            rec_uid=$(printf '%s' "$rec_entry" | jq -r .uid)
+            if [[ -z $rec_object ]]; then
+                [[ $installation == conflict ]] || installation=partial
+                ready=false
+                continue
+            fi
+            if [[ $(printf '%s' "$rec_entry" | jq -r .kind) == Secret ]]; then
+                rec_object=$(printf '%s' "$rec_object" | jq -c '{metadata:.}')
+            fi
+            if ! printf '%s' "$rec_object" | jq -e --arg uid "$rec_uid" '.metadata.uid==$uid' >/dev/null 2>&1; then
+                installation=conflict ready=false
+            fi
+        done < <(printf '%s' "$modern_receipt" | jq -c '.resources[]')
     fi
     if [[ -n $installed_version && ! $installed_version =~ ^operator-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
         installed_version=''
@@ -380,8 +421,10 @@ read_modern_record() {
       $s.targetPackage.platform=="linux/arm64" and $s.targetPackage.kubernetesMinor=="1.37" and
       $s.targetPackage.scope=="all-namespaces" and $s.targetPackage.namespace=="paas-system" and
       ($s.targetPackage.sourceRevision|test("\\A([0-9a-f]{40}|[0-9a-f]{64})\\z")) and
-      .metadata.annotations["paas.mhmirzaei.ir/source-revision"]==$s.targetPackage.sourceRevision and
-      .metadata.annotations["paas.mhmirzaei.ir/release-version"]==$s.targetPackage.version and
+      (.metadata.annotations["paas.mhmirzaei.ir/source-revision"]==$s.targetPackage.sourceRevision or
+       ($s.installedPackage!=null and .metadata.annotations["paas.mhmirzaei.ir/source-revision"]==$s.installedPackage.sourceRevision)) and
+      (.metadata.annotations["paas.mhmirzaei.ir/release-version"]==$s.targetPackage.version or
+       ($s.installedVersion!="" and .metadata.annotations["paas.mhmirzaei.ir/release-version"]==$s.installedVersion)) and
       ($s.targetPackage.image|keys_are(["repository","manifestDigest"])) and
       $s.targetPackage.image.repository=="ghcr.io/mirzawho/paas-engine/operator" and
       ($s.targetPackage.image.manifestDigest|test("\\Asha256:[0-9a-f]{64}\\z")) and
@@ -401,7 +444,11 @@ read_modern_record() {
         keys_are(["id","apiVersion","kind","namespace","name","stage","origin","condition","retain","uid","resourceVersion"]) and
         (.uid|type)=="string" and (.uid|length)>0 and (.resourceVersion|type)=="string" and
         any($s.targetPackage.resources[]; .id==$r.id and .apiVersion==$r.apiVersion and .kind==$r.kind and
-          .namespace==$r.namespace and (.name==$r.name or (.id=="bootstrap-job" and $r.name==$s.operation.jobName)))) and
+          .namespace==$r.namespace and
+          (.name==$r.name or
+           (.id=="bootstrap-job" and
+            ($r.name==$s.operation.jobName or
+             ($s.operation.stage!="complete" and ($r.name|test("\\Aoperator-bootstrap-[0-9a-f]{24}\\z")))))))) and
       (if $s.installedVersion!="" then
         $s.installedPackage!=null and $s.installedPackage.version==$s.installedVersion and
         ($s.operation.stage!="complete" or
@@ -1051,6 +1098,15 @@ permission_check() {
     fi
 }
 
+# Remove only documented apiserver defaults so a live CRD can be compared with
+# the manifest-derived specification.
+normalize_crd_spec() {
+    jq -S -c '.spec
+      | if ((.conversion // {}) | keys | sort) == ["strategy"] and .conversion.strategy=="None"
+        then del(.conversion) else . end
+      | if .preserveUnknownFields==false then del(.preserveUnknownFields) else . end'
+}
+
 preflight_install() {
     local entry kind ns id node_count
     [[ $installation == absent && $modern_receipt == '' ]] ||
@@ -1077,7 +1133,17 @@ preflight_install() {
     # install must not silently reuse any unrecorded collision.
     while IFS= read -r entry; do
         get_descriptor "$entry"
-        [[ -z $query_result ]] || fail 4 'An expected installation identity already exists without a fresh-install receipt.'
+        if [[ -n $query_result ]]; then
+            if [[ $(printf '%s' "$entry" | jq -r .id) == application-crd ]] &&
+                printf '%s' "$query_result" | jq -e '.metadata.labels["app.kubernetes.io/managed-by"]=="paas-engine"' >/dev/null 2>&1; then
+                printf '%s' "$query_result" | normalize_crd_spec > "$workspace/preserved-crd.json" 2>/dev/null ||
+                    fail 4 'Cannot inspect the preserved Application CRD.'
+                cmp -s "$workspace/preserved-crd.json" "$workspace/crd-spec.json" ||
+                    fail 4 'The preserved Application CRD specification differs from the package; refusing to adopt it.'
+                continue
+            fi
+            fail 4 'An expected installation identity already exists without a fresh-install receipt.'
+        fi
     done < <(printf '%s' "$package_metadata" | jq -c '.resources[]')
     permission_check create configmaps paas-system
     permission_check update configmaps/paasctl-installation paas-system
@@ -1362,13 +1428,13 @@ fresh_install() {
     complete_stage
     set_stage runtime
     execution_progress 3 'Create runtime dependencies; wait for CRD Established and current Deployment'
-    create_component application-crd
+    ensure_application_crd
     execution_wait wait customresourcedefinitions.apiextensions.k8s.io/applications.paas.mhmirzaei.ir --for=condition=Established
     query get customresourcedefinitions.apiextensions.k8s.io/applications.paas.mhmirzaei.ir -o json
     expected_uid=$(printf '%s' "$operation_state" | jq -r '.resources[]|select(.id=="application-crd")|.uid')
     printf '%s' "$query_result" | jq -e --arg uid "$expected_uid" --arg id "$installation_id" '
         .metadata.uid==$uid and .metadata.deletionTimestamp==null and
-        .metadata.labels["paas.mhmirzaei.ir/installation-id"]==$id and
+        .metadata.labels["app.kubernetes.io/managed-by"]=="paas-engine" and
         .spec.group=="paas.mhmirzaei.ir" and .spec.names.kind=="Application" and .spec.scope=="Namespaced" and
         any(.spec.versions[];.name=="v1alpha1" and .served==true) and
         any(.status.conditions[]?;.type=="Established" and .status=="True")' >/dev/null 2>&1 ||
@@ -1442,12 +1508,18 @@ receipt_uid() {
 
 # An existing recorded component must still be the same object with our markers.
 verify_component() {
-    local id=$1 entry desired
+    local id=$1 entry object
     entry=$(receipt_entry "$id")
     [[ $entry != null ]] || fail 4 'A recorded component identity is missing from the receipt.'
-    desired=$(printf '%s' "$package_metadata" | jq -c --arg id "$id" '.resources[]|select(.id==$id)')
-    get_descriptor "$desired"
-    printf '%s' "$query_result" | jq -e --argjson entry "$entry" --arg id "$installation_id" '
+    # Look up the recorded identity itself (the bootstrap Job has a unique name,
+    # not the catalogue name), then require the same UID and markers.
+    get_descriptor "$entry"
+    object=$query_result
+    [[ -n $object ]] || fail 4 'A recorded installation component is missing; refusing to adopt or recreate it.'
+    if [[ $(printf '%s' "$entry" | jq -r .kind) == Secret ]]; then
+        object=$(printf '%s' "$object" | jq -c '{apiVersion:"v1",kind:"Secret",metadata:.}')
+    fi
+    printf '%s' "$object" | jq -e --argjson entry "$entry" --arg id "$installation_id" '
         .metadata.uid==$entry.uid and .metadata.deletionTimestamp==null and
         .metadata.labels["app.kubernetes.io/managed-by"]=="paas-engine" and
         .metadata.labels["paas.mhmirzaei.ir/installation-id"]==$id' >/dev/null 2>&1 ||
@@ -1456,6 +1528,23 @@ verify_component() {
 
 ensure_component() {
     if [[ -n $(receipt_uid "$1") ]]; then verify_component "$1"; else create_component "$1"; fi
+}
+
+# A CRD preserved by a previous default uninstall may be reused only when it is
+# engine-owned and semantically identical; it is then recorded for the new run.
+ensure_application_crd() {
+    local entry object
+    entry=$(printf '%s' "$package_metadata" | jq -c '.resources[]|select(.id=="application-crd")')
+    get_descriptor "$entry"
+    object=$query_result
+    if [[ -z $object ]]; then create_component application-crd; return; fi
+    printf '%s' "$object" | jq -e '.metadata.labels["app.kubernetes.io/managed-by"]=="paas-engine"' >/dev/null 2>&1 ||
+        fail 4 'An existing Application CRD is not owned by this engine; refusing to adopt it.'
+    printf '%s' "$object" | normalize_crd_spec > "$workspace/preserved-crd.json" 2>/dev/null ||
+        fail 4 'Cannot inspect the preserved Application CRD.'
+    cmp -s "$workspace/preserved-crd.json" "$workspace/crd-spec.json" ||
+        fail 4 'The preserved Application CRD specification differs from the package; refusing to adopt it.'
+    add_receipt "$entry" "$object"
 }
 
 # Read-only ownership check for dynamic admission identities (Secret metadata only).
@@ -1518,6 +1607,9 @@ remove_recorded() {
     fi
     printf '%s' "$object" | jq -e --arg uid "$uid" '.metadata.uid==$uid' >/dev/null 2>&1 ||
         fail 4 'A recorded component was replaced by a foreign object; refusing to delete it.'
+    # Controllers bump resourceVersion for status updates, so use the live value
+    # with the immutable recorded UID rather than the stale create-time value.
+    rv=$(printf '%s' "$object" | jq -r .metadata.resourceVersion)
     delete_owned "$(printf '%s' "$entry" | jq -r .apiVersion)" "$kind" "$ns" "$name" "$uid" "$rv"
     operation_state=$(printf '%s' "$operation_state" | jq -c --arg id "$id" '.resources|=map(select(.id!=$id))')
     persist_state
@@ -1543,6 +1635,27 @@ remove_applications() {
     done
 }
 
+remove_owned_unrecorded() {
+    local kind=$1 name=$2 ns=$3 object uid rv api
+    resource_name "$kind"
+    local args=(get "$resource_result/$name" --ignore-not-found)
+    [[ -z $ns ]] || args+=(--namespace="$ns")
+    if [[ $kind == Secret ]]; then args+=('-o=jsonpath-as-json={.metadata}'); else args+=(-o json); fi
+    query "${args[@]}"
+    object=$query_result
+    [[ -n $object ]] || return 0
+    if [[ $kind == Secret ]]; then
+        object=$(printf '%s' "$object" | jq -c '{metadata:.}')
+    fi
+    printf '%s' "$object" | jq -e '
+        .metadata.labels["app.kubernetes.io/managed-by"]=="paas-engine" or
+        .metadata.labels["app.kubernetes.io/managed-by"]=="paasctl"' >/dev/null 2>&1 || return 0
+    uid=$(printf '%s' "$object" | jq -r .metadata.uid)
+    rv=$(printf '%s' "$object" | jq -r .metadata.resourceVersion)
+    api=$(printf '%s' "$object" | jq -r .apiVersion)
+    delete_owned "$api" "$kind" "$ns" "$name" "$uid" "$rv"
+}
+
 uninstall_operation() {
     local id state_uid state_rv
     [[ $installation == installed || $installation == partial ]] ||
@@ -1555,11 +1668,14 @@ uninstall_operation() {
     load_receipt
     execution_started=true changes='[]' completed_stages='[]' current_stage=runtime
     operation_state=$(printf '%s' "$operation_state" | jq -c \
-        '.operation.stage="runtime" | .operation.completedStages=[]')
+        '.operation.command="uninstall" | .operation.stage="runtime" | .operation.completedStages=[]')
     persist_state
     # Remove obsolete admission configuration first so it cannot block
     # Application requests while pointing at a Service that is going away.
     for id in admission-webhook admission-secret; do remove_recorded "$id"; done
+    # A partial bootstrap may have created these without recording them.
+    remove_owned_unrecorded ValidatingWebhookConfiguration operator-validating-webhook ""
+    remove_owned_unrecorded Secret operator-webhook-tls paas-system
     for id in operator-deployment operator-service ingressclass-binding ingressclass-role \
         operator-binding operator-role operator-account; do remove_recorded "$id"; done
     for id in bootstrap-job bootstrap-binding bootstrap-role bootstrap-cluster-binding \
@@ -1571,7 +1687,11 @@ uninstall_operation() {
     installation=absent installed_version='' ready=false modern_receipt='' stored_configuration='{}'
     failed_stage=''
     refresh_data
-    emit success 'Operator installation removed. Applications, workloads, shared sources, the CRD and namespaces were preserved; reconciliation is unavailable until reinstall.'
+    if [[ ${#applications[@]} -gt 0 ]]; then
+        emit success 'Operator installation removed. Selected Applications were removed; unrelated Applications, workloads, shared sources, the CRD and namespaces were preserved.'
+    else
+        emit success 'Operator installation removed. Applications, workloads, shared sources, the CRD and namespaces were preserved; reconciliation is unavailable until reinstall.'
+    fi
 }
 
 # ---- supported update ------------------------------------------------------
@@ -1585,8 +1705,11 @@ version_gt() {
 }
 
 wait_pods_gone() {
-    local names name
-    query get pods -l app.kubernetes.io/name=operator --namespace=paas-system -o json
+    local names name selector
+    query get deployments.apps/operator --namespace=paas-system -o json
+    selector=$(printf '%s' "$query_result" | jq -r '.spec.selector.matchLabels // {} | to_entries | map("\(.key)=\(.value)") | join(",")')
+    [[ -n $selector ]] || fail 5 'The Operator Deployment has no usable Pod selector.'
+    query get pods -l "$selector" --namespace=paas-system -o json
     names=$(printf '%s' "$query_result" | jq -r '.items[]?.metadata.name')
     for name in $names; do
         if ! kubectl --context="$context" --request-timeout="${timeout}s" \
@@ -1595,7 +1718,7 @@ wait_pods_gone() {
             [[ -z $query_result ]] || fail 5 'An old Operator Pod did not terminate within the bounded wait.'
         fi
     done
-    query get pods -l app.kubernetes.io/name=operator --namespace=paas-system -o json
+    query get pods -l "$selector" --namespace=paas-system -o json
     [[ $(printf '%s' "$query_result" | jq '.items|length') == 0 ]] ||
         fail 5 'Old Operator Pods are still present; refusing overlapping runtimes.'
 }
@@ -1661,7 +1784,7 @@ update_operation() {
         .metadata.uid==$uid and .metadata.deletionTimestamp==null and
         any(.status.conditions[]?;.type=="Established" and .status=="True")' >/dev/null 2>&1 ||
         fail 4 'The live Application CRD is missing, replaced or not established.'
-    printf '%s' "$live_crd" | jq -S -c .spec > "$workspace/live-crd.json" 2>/dev/null ||
+    printf '%s' "$live_crd" | normalize_crd_spec > "$workspace/live-crd.json" 2>/dev/null ||
         fail 4 'Cannot inspect the live CRD specification.'
     hash_file "$workspace/live-crd.json"; live_fingerprint="sha256:$digest_result"
     target_fingerprint=$(printf '%s' "$package_metadata" | jq -r .applicationCRDSpecSHA256)
@@ -1713,6 +1836,9 @@ update_operation() {
         '.+[{action:"scale",kind:"Deployment",namespace:"paas-system",name:"operator",uid:$object.metadata.uid}]')
     wait_pods_gone
     execution_progress 2 'Create a unique bootstrap Job and wait for Complete'
+    # Keep the previous Job entry until post-admission cleanup so its exact
+    # identity remains auditable; the receipt validator accepts the previous
+    # unique Job while the operation is not complete.
     receipt_mode=append
     create_component bootstrap-job
     receipt_mode=replace
@@ -1762,6 +1888,10 @@ update_operation() {
     operation_state=$(printf '%s' "$operation_state" | jq -c --arg version "$version" '
         .installedVersion=$version | .installedPackage=.targetPackage | .operation.stage="complete" |
         .operation.completedStages+=["admission"]')
+    # The receipt metadata annotations follow the verified target after success.
+    state_object=$(printf '%s' "$state_object" | jq -c --arg version "$version" --arg source "$source_revision" '
+        .metadata.annotations["paas.mhmirzaei.ir/release-version"]=$version |
+        .metadata.annotations["paas.mhmirzaei.ir/source-revision"]=$source')
     persist_state
     completed_stages=$(printf '%s' "$operation_state" | jq -c .operation.completedStages)
     installed_version=$version installation=installed ready=true
@@ -1771,8 +1901,14 @@ update_operation() {
     # Cleanup is allowed only after successful target admission. The previous
     # completed Job and any obsolete HTTPS-only class access are removed by
     # exact recorded identity; the CRD and Applications are never touched.
-    if [[ -n $old_job_uid && -n $old_job_rv ]]; then
-        delete_owned batch/v1 Job paas-system "$old_job_name" "$old_job_uid" "$old_job_rv"
+    if [[ -n $old_job_uid ]]; then
+        query get "jobs.batch/$old_job_name" --namespace=paas-system --ignore-not-found -o json
+        if [[ -n $query_result ]]; then
+            printf '%s' "$query_result" | jq -e --arg uid "$old_job_uid" '.metadata.uid==$uid' >/dev/null 2>&1 ||
+                fail 4 'The previous bootstrap Job was replaced by a foreign object; refusing to delete it.'
+            old_job_rv=$(printf '%s' "$query_result" | jq -r .metadata.resourceVersion)
+            delete_owned batch/v1 Job paas-system "$old_job_name" "$old_job_uid" "$old_job_rv"
+        fi
         operation_state=$(printf '%s' "$operation_state" | jq -c --arg name "$old_job_name" \
             '.resources|=map(select(.id!="bootstrap-job" or .name!=$name))')
         modern_receipt=$operation_state
@@ -1783,7 +1919,11 @@ update_operation() {
             ingress_entry=$(receipt_entry "$component")
             [[ $ingress_entry != null ]] || continue
             ingress_uid=$(printf '%s' "$ingress_entry" | jq -r .uid)
-            ingress_rv=$(printf '%s' "$ingress_entry" | jq -r .resourceVersion)
+            get_descriptor "$ingress_entry"
+            [[ -n $query_result ]] || continue
+            printf '%s' "$query_result" | jq -e --arg uid "$ingress_uid" '.metadata.uid==$uid' >/dev/null 2>&1 ||
+                fail 4 'Obsolete IngressClass access was replaced by a foreign object; refusing to delete it.'
+            ingress_rv=$(printf '%s' "$query_result" | jq -r .metadata.resourceVersion)
             delete_owned "$(printf '%s' "$ingress_entry" | jq -r .apiVersion)" \
                 "$(printf '%s' "$ingress_entry" | jq -r .kind)" "" \
                 "$(printf '%s' "$ingress_entry" | jq -r .name)" "$ingress_uid" "$ingress_rv"
@@ -1805,7 +1945,7 @@ resume_install() {
     load_receipt
     recorded=$modern_receipt
     [[ $(printf '%s' "$recorded" | jq -r .operation.command) == install ]] ||
-        fail 4 'Resume is only supported for an interrupted fresh install; use update for a completed installation.'
+        fail 4 'Resume is only supported for an interrupted fresh install; an interrupted update or uninstall is not resumed automatically (uninstall and reinstall explicitly).'
     [[ $(printf '%s' "$recorded" | jq -r .targetPackage.version) == "$version" ]] ||
         fail 4 'Resume requires the exact target version recorded by the interrupted operation.'
     installer_workspace
@@ -1845,7 +1985,7 @@ resume_install() {
     fi
     if ! printf '%s' "$completed_stages" | jq -e 'index("runtime")' >/dev/null 2>&1; then
         set_stage runtime
-        ensure_component application-crd
+        ensure_application_crd
         execution_wait wait customresourcedefinitions.apiextensions.k8s.io/applications.paas.mhmirzaei.ir --for=condition=Established
         for component in operator-account operator-role operator-binding operator-service; do ensure_component "$component"; done
         if [[ $effective_configuration == *'"networkMode":"traefik-https"'* ]]; then

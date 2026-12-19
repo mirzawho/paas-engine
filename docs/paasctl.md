@@ -84,9 +84,14 @@ Kubernetes authorization and later API races can still fail after preflight.
 
 Legacy/provisional records are supported **only for read-only discovery**. Fresh
 execution refuses existing partial/unattributed/legacy objects and unrecorded
-retained CRDs. UID receipts are not adoption rights. A partial schema-v1 receipt
-created by an interrupted install can be resumed only for the exact recorded
-target and package bytes; unrecorded or foreign objects are refused, never adopted.
+retained identities. One exception is deliberate: a CRD preserved by a previous
+default uninstall is reused only when it is engine-owned and semantically identical
+to the package, and it is recorded for the new run; this is what lets reinstall
+resume managing preserved Applications. UID receipts are not adoption rights. A
+partial schema-v1 receipt created by an interrupted install can be resumed only for
+the exact recorded target and package bytes; unrecorded or foreign objects are
+refused, never adopted. An interrupted update or uninstall is not resumed
+automatically; recover it by an explicit uninstall followed by reinstall.
 
 ## Update execution
 
