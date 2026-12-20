@@ -56,6 +56,19 @@ publisher never rebuilds it.
 
 ## Release-tool contract
 
+The standalone [paasctl tool](paasctl.md) consumes these same four assets,
+including the published restricted `operator-v0.1.0`; it does not require a
+different package producer or a registry image. It validates all checksums and
+version/source/image identities before applying bootstrap resources, waiting for
+the Job, then applying runtime resources. Its offline CI integration exercises
+the actual Makefile render/metadata recipe, not a replacement installation fixture.
+The archive image must already be present on eligible nodes. The tool does not
+choose an import mechanism, verify prior node image availability, or publish an
+image. A distribution method and the next release number remain owner decisions.
+Installing the currently published release installs the older restricted HTTP
+product, not today's all-namespace or HTTPS capability. Unsupported requested
+settings are rejected rather than silently ignored.
+
 From `modules/operator/`, the implemented CLI is
 `go run ./tools/release --mode prepare|verify|publish --package-dir ... --version ... --source-revision ...`.
 The modes below are separate invocations, not a literal pipe expression.

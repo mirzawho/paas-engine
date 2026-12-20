@@ -28,6 +28,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -50,6 +51,17 @@ jobs:
           make generate manifests
           git diff --exit-code -- api config/crd/bases config/rbac/role.yaml
           test -z "$(git ls-files --others --exclude-standard -- api config/crd/bases config/rbac/role.yaml)"
+      - name: Prepare pinned offline installer prerequisites
+        run: |
+          make tools
+          go mod download
+      - name: Execute offline installer and real builder contract
+        env:
+          GOPROXY: 'off'
+          GOSUMDB: 'off'
+        run: |
+          set -euo pipefail
+          PAASCTL_CONTRACT_TOOLBIN="$(pwd)/bin" go test -count=1 -v ./tools/release -run '^(TestConsumeActualBuilderOutputWithPaasctlOffline|TestRejectReleaseContractMismatchesBeforePaasctlMutation|TestDiscoverExplicitPublishedOperatorVersionsWithoutGuessing|TestRemoveUnsupportedPackageComponents|TestPaasctl.*)$'
       - name: Require contract test suites
         run: |
           set -euo pipefail

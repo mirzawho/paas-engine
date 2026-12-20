@@ -10,7 +10,6 @@ import (
 
 const (
 	installationIDLabel      = "paas.mhmirzaei.ir/installation-id"
-	packageSchemaAnnotation  = "paas.mhmirzaei.ir/package-schema"
 	releaseVersionAnnotation = "paas.mhmirzaei.ir/release-version"
 )
 
@@ -21,7 +20,6 @@ var (
 
 type Identity struct {
 	InstallationID string
-	PackageSchema  string
 	ReleaseVersion string
 }
 
@@ -30,15 +28,14 @@ func IdentityFromEnvironment(lookup func(string) (string, bool)) (Identity, erro
 		return Identity{}, errors.New("bootstrap identity lookup is unavailable")
 	}
 	id, hasID := lookup("PAAS_INSTALLATION_ID")
-	schema, hasSchema := lookup("PAAS_PACKAGE_SCHEMA")
 	release, hasRelease := lookup("PAAS_RELEASE_VERSION")
-	if !hasID && !hasSchema && !hasRelease {
+	if !hasID && !hasRelease {
 		return Identity{}, nil
 	}
-	if !hasID || !hasSchema || !hasRelease {
-		return Identity{}, errors.New("bootstrap identity requires all three identity environment variables")
+	if !hasID || !hasRelease {
+		return Identity{}, errors.New("bootstrap identity requires both identity environment variables")
 	}
-	identity := Identity{InstallationID: id, PackageSchema: schema, ReleaseVersion: release}
+	identity := Identity{InstallationID: id, ReleaseVersion: release}
 	if err := identity.validate(); err != nil {
 		return Identity{}, err
 	}
@@ -59,9 +56,6 @@ func (identity Identity) validate() error {
 	if len(identity.InstallationID) > 63 || !installationIDPattern.MatchString(identity.InstallationID) {
 		return errors.New("bootstrap installation identity must be a DNS1123 label of 1..63 characters")
 	}
-	if identity.PackageSchema != "1" {
-		return errors.New("bootstrap package identity requires schema 1")
-	}
 	if !releaseVersionPattern.MatchString(identity.ReleaseVersion) {
 		return errors.New("bootstrap release identity must be operator-vMAJOR.MINOR.PATCH")
 	}
@@ -77,7 +71,6 @@ func (identity Identity) validateResource(object client.Object) error {
 	if object.GetDeletionTimestamp() != nil ||
 		object.GetLabels()[managedByLabel] != managedByValue ||
 		object.GetLabels()[installationIDLabel] != identity.InstallationID ||
-		object.GetAnnotations()[packageSchemaAnnotation] != identity.PackageSchema ||
 		!releaseVersionPattern.MatchString(object.GetAnnotations()[releaseVersionAnnotation]) {
 		return errors.New("bootstrap admission resource identity conflicts or resource is terminating")
 	}
@@ -98,7 +91,6 @@ func (identity Identity) apply(object client.Object) {
 	if annotations == nil {
 		annotations = make(map[string]string)
 	}
-	annotations[packageSchemaAnnotation] = identity.PackageSchema
 	annotations[releaseVersionAnnotation] = identity.ReleaseVersion
 	object.SetAnnotations(annotations)
 }
