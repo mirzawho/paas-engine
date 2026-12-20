@@ -1334,9 +1334,10 @@ verify_admission() {
           .apiGroups==["paas.mhmirzaei.ir"] and .apiVersions==["v1alpha1"] and
           .resources==["applications"] and (.operations|sort)==["CREATE","UPDATE"] and .scope=="Namespaced"))' >/dev/null 2>&1 ||
         fail 5 'Admission webhook is not an unrestricted fail-closed Application validation profile.'
+    # TestAdmissionProbeMatchesRealValidator checks this payload against the real validator.
     probe=$(jq -cn --arg name "paasctl-admission-${operation_id#op-}" '
         {apiVersion:"paas.mhmirzaei.ir/v1alpha1",kind:"Application",metadata:{namespace:"paas-system",name:$name},
-         spec:{image:"nginx:latest",resources:{cpu:"10m",memory:"16Mi"},port:80}}')
+         spec:{image:"nginx:latest",resources:{cpu:"100m",memory:"64Mi"},port:80}}')
     if ! query_result=$(printf '%s' "$probe" | kubectl --context="$context" --request-timeout="${timeout}s" \
         create --dry-run=server --namespace=paas-system -f - -o json 2>/dev/null); then
         fail 5 'Server-side Application dry-run could not reach trusted admission.'
