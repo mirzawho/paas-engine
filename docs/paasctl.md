@@ -77,6 +77,9 @@ modifies Application routing resources or annotations.
 Admission checks inspect the expected fail-closed webhook rules, review versions,
 service/path/port/trust profile and unrestricted selectors/match conditions, then
 issue an actual server-side dry-run Application CREATE. The probe is not persisted.
+Its CPU and memory values meet the admission minimums (`100m` and `64Mi`). The offline
+`TestAdmissionProbeMatchesRealValidator` test checks the CLI's actual request against
+the real Operator validator so validation-contract changes cannot silently invalidate it.
 Only successful readiness/admission permits recording `installedVersion`.
 Admission failure retains completed runtime changes and reports the failed stage
 and recovery guidance; no automatic destructive rollback or blind rerun occurs.
