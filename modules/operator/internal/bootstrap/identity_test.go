@@ -24,12 +24,11 @@ import (
 
 const (
 	identityIDKey      = "paas.mhmirzaei.ir/installation-id"
-	identitySchemaKey  = "paas.mhmirzaei.ir/package-schema"
 	identityReleaseKey = "paas.mhmirzaei.ir/release-version"
 )
 
 func fixtureIdentity() Identity {
-	return Identity{InstallationID: "fixture-install", PackageSchema: "1", ReleaseVersion: "operator-v1.2.3"}
+	return Identity{InstallationID: "fixture-install", ReleaseVersion: "operator-v1.2.3"}
 }
 
 // Check the independent TLS fixture and fake-client termination semantics even
@@ -59,12 +58,14 @@ func TestBootstrapIdentityFixtures(t *testing.T) {
 
 // TestValidateOptionalBootstrapInstallationIdentity describes: Validate optional bootstrap installation identity
 //
-// IdentityFromEnvironment reads only PAAS_INSTALLATION_ID/PAAS_PACKAGE_SCHEMA/PAAS_RELEASE_VERSION using injected lookup. All absent yields zero optional identity; any present requires all3 nonempty, DNS1123 label1..63 installationID, schema1 and strict operator-vMAJOR.MINOR.PATCH. Reject partial/unsafe/unsupported values with sanitized messages that do not repeat raw input. No Kubernetes calls. Empty identity preserves original Run behavior.
+// IdentityFromEnvironment reads only installation ID and release version. Both
+// absent yields optional zero identity; either present requires both nonempty,
+// a DNS1123 installation label and strict operator-vMAJOR.MINOR.PATCH.
 func TestValidateOptionalBootstrapInstallationIdentity(t *testing.T) {
 	t.Run("all absent is optional", func(t *testing.T) {
 		got, err := IdentityFromEnvironment(func(key string) (string, bool) {
 			switch key {
-			case "PAAS_INSTALLATION_ID", "PAAS_PACKAGE_SCHEMA", "PAAS_RELEASE_VERSION":
+			case "PAAS_INSTALLATION_ID", "PAAS_RELEASE_VERSION":
 			default:
 				t.Error("lookup accessed an unrelated environment variable")
 			}
@@ -79,14 +80,14 @@ func TestValidateOptionalBootstrapInstallationIdentity(t *testing.T) {
 			t.Run("valid "+id+"/"+version, func(t *testing.T) {
 				want := fixtureIdentity()
 				want.InstallationID, want.ReleaseVersion = id, version
-				got, err := IdentityFromEnvironment(identityLookup(t, want, 7))
+				got, err := IdentityFromEnvironment(identityLookup(t, want, 3))
 				if err != nil || got != want {
 					t.Error("valid identity was rejected or changed")
 				}
 			})
 		}
 	}
-	for mask := 1; mask < 7; mask++ {
+	for mask := 1; mask < 3; mask++ {
 		t.Run("partial "+string(rune('0'+mask)), func(t *testing.T) {
 			_, err := IdentityFromEnvironment(identityLookup(t, fixtureIdentity(), mask))
 			if err == nil {
@@ -96,7 +97,7 @@ func TestValidateOptionalBootstrapInstallationIdentity(t *testing.T) {
 	}
 	for _, tc := range invalidIdentityCases() {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := IdentityFromEnvironment(identityLookup(t, tc.identity, 7))
+			_, err := IdentityFromEnvironment(identityLookup(t, tc.identity, 3))
 			if err == nil {
 				t.Error("invalid identity accepted")
 			}
@@ -125,7 +126,8 @@ func TestValidateOptionalBootstrapInstallationIdentity(t *testing.T) {
 
 // TestAttributeBootstrapAdmissionResourcesToInstallationIdentity describes: Attribute bootstrap admission resources to installation identity
 //
-// RunWithIdentity creates TLS Secret and ValidatingWebhookConfiguration with managed-by paas-engine, installation-id label, package-schema and release-version annotations. Same installation reuses valid cert/trust without replacement; release metadata update changes metadata only. Invalid TLS repair preserves identity and extra metadata/data; repeated runs idempotent. Do not require source annotation on dynamic resources because no source env exists. Legacy Run and empty identity retain old semantics.
+// RunWithIdentity attributes admission resources to the installation ID and
+// release, preserving TLS, trust, unrelated metadata and legacy Run behavior.
 func TestAttributeBootstrapAdmissionResourcesToInstallationIdentity(t *testing.T) {
 	ctx, identity := context.Background(), fixtureIdentity()
 	t.Run("create and repeat", func(t *testing.T) {
@@ -220,7 +222,6 @@ func TestAttributeBootstrapAdmissionResourcesToInstallationIdentity(t *testing.T
 		secret, webhook := identityFixtures(t)
 		for _, object := range []client.Object{secret, webhook} {
 			delete(object.GetLabels(), identityIDKey)
-			delete(object.GetAnnotations(), identitySchemaKey)
 			delete(object.GetAnnotations(), identityReleaseKey)
 		}
 		writes := 0
@@ -243,7 +244,7 @@ func TestAttributeBootstrapAdmissionResourcesToInstallationIdentity(t *testing.T
 		secret, webhook := readIdentityResources(t, kube)
 		assertIdentityTLS(t, secret, webhook)
 		for _, object := range []client.Object{secret, webhook} {
-			if object.GetLabels()[identityIDKey] != "" || object.GetAnnotations()[identitySchemaKey] != "" || object.GetAnnotations()[identityReleaseKey] != "" {
+			if object.GetLabels()[identityIDKey] != "" || object.GetAnnotations()[identityReleaseKey] != "" {
 				t.Error("zero identity claimed lifecycle ownership")
 			}
 		}
@@ -252,11 +253,12 @@ func TestAttributeBootstrapAdmissionResourcesToInstallationIdentity(t *testing.T
 
 // TestRefuseForeignBootstrapResourcesAndRevalidateRaces describes: Refuse foreign bootstrap resources and revalidate races
 //
-// Identity mode rejects foreign or missing installation-id, inconsistent schema, terminating Secret/webhook, and create-AlreadyExists race winners without verified matching identity. Preflight both existing resources before mutation where possible; never adopt or repair foreign objects even if generic managed-by label matches. Verify same-install TLS repair then trust-patch failure is recoverable on rerun with valid repaired TLS reused. No Secret values/raw errors in published diagnostics.
+// Identity mode rejects foreign or missing installation ID, invalid release,
+// terminating resources and unverified create-race winners before adoption.
 func TestRefuseForeignBootstrapResourcesAndRevalidateRaces(t *testing.T) {
 	ctx, identity := context.Background(), fixtureIdentity()
 	for _, kind := range []string{"Secret", "Webhook"} {
-		for _, defect := range []string{"foreign ID", "missing ID", "missing manager", "foreign manager", "missing schema", "unsupported schema", "missing release", "invalid release", "terminating"} {
+		for _, defect := range []string{"foreign ID", "missing ID", "missing manager", "foreign manager", "missing release", "invalid release", "terminating"} {
 			t.Run(kind+"/"+defect+" preflight", func(t *testing.T) {
 				secret, webhook := identityFixtures(t)
 				// A broken companion makes premature mutation observable.
@@ -281,7 +283,7 @@ func TestRefuseForeignBootstrapResourcesAndRevalidateRaces(t *testing.T) {
 				}
 			})
 		}
-		for _, defect := range []string{"matching", "foreign ID", "missing ID", "missing manager", "unsupported schema", "missing release", "terminating"} {
+		for _, defect := range []string{"matching", "foreign ID", "missing ID", "missing manager", "missing release", "terminating"} {
 			t.Run(kind+"/"+defect+" create race", func(t *testing.T) {
 				secret, webhook := identityFixtures(t)
 				var winner, companion client.Object = webhook, secret
@@ -439,10 +441,8 @@ func identityLookup(t *testing.T, identity Identity, mask int) func(string) (str
 		switch key {
 		case "PAAS_INSTALLATION_ID":
 			return identity.InstallationID, mask&1 != 0
-		case "PAAS_PACKAGE_SCHEMA":
-			return identity.PackageSchema, mask&2 != 0
 		case "PAAS_RELEASE_VERSION":
-			return identity.ReleaseVersion, mask&4 != 0
+			return identity.ReleaseVersion, mask&2 != 0
 		default:
 			t.Error("identity lookup read an unrelated environment variable")
 			return "", false
@@ -460,7 +460,6 @@ func invalidIdentityCases() []struct {
 	}
 	for field, values := range map[string][]string{
 		"id":      {"", "Upper", "-start", "end-", "dot.name", "under_score", "two words", "../escape", strings.Repeat("a", 64), "identity-private-fixture-marker\n"},
-		"schema":  {"", "0", "2", "01", " 1", "identity-private-fixture-marker"},
 		"release": {"", "v1.2.3", "1.2.3", "operator-v1.2", "operator-v01.2.3", "operator-v1.02.3", "operator-v1.2.03", "operator-v1.2.3-rc.1", "operator-v1.2.3+build", "operator-v1.2.3\n", "identity-private-fixture-marker"},
 	} {
 		for i, value := range values {
@@ -468,8 +467,6 @@ func invalidIdentityCases() []struct {
 			switch field {
 			case "id":
 				identity.InstallationID = value
-			case "schema":
-				identity.PackageSchema = value
 			case "release":
 				identity.ReleaseVersion = value
 			}
@@ -534,7 +531,7 @@ func identityFixtures(t *testing.T) (*corev1.Secret, *admissionv1.ValidatingWebh
 	webhook := desiredWebhook(data["ca.crt"])
 	for _, object := range []client.Object{secret, webhook} {
 		object.SetLabels(map[string]string{managedByLabel: managedByValue, identityIDKey: fixtureIdentity().InstallationID, "example.test/extra": "keep"})
-		object.SetAnnotations(map[string]string{identitySchemaKey: "1", identityReleaseKey: fixtureIdentity().ReleaseVersion, "example.test/extra": "keep"})
+		object.SetAnnotations(map[string]string{identityReleaseKey: fixtureIdentity().ReleaseVersion, "example.test/extra": "keep"})
 	}
 	return secret, webhook
 }
@@ -553,7 +550,7 @@ func readIdentityResources(t *testing.T, kube client.Client) (*corev1.Secret, *a
 
 func assertIdentityMetadata(t *testing.T, object client.Object, identity Identity) {
 	t.Helper()
-	if object.GetLabels()[managedByLabel] != managedByValue || object.GetLabels()[identityIDKey] != identity.InstallationID || object.GetAnnotations()[identitySchemaKey] != identity.PackageSchema || object.GetAnnotations()[identityReleaseKey] != identity.ReleaseVersion {
+	if object.GetLabels()[managedByLabel] != managedByValue || object.GetLabels()[identityIDKey] != identity.InstallationID || object.GetAnnotations()[identityReleaseKey] != identity.ReleaseVersion {
 		t.Error("admission resource lacks the expected lifecycle identity metadata")
 	}
 }
@@ -607,10 +604,6 @@ func defectIdentityObject(object client.Object, defect string) {
 		delete(object.GetLabels(), managedByLabel)
 	case "foreign manager":
 		object.GetLabels()[managedByLabel] = "other-manager"
-	case "missing schema":
-		delete(object.GetAnnotations(), identitySchemaKey)
-	case "unsupported schema":
-		object.GetAnnotations()[identitySchemaKey] = "2"
 	case "missing release":
 		delete(object.GetAnnotations(), identityReleaseKey)
 	case "invalid release":

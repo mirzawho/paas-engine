@@ -16,7 +16,7 @@ func TestRejectInvalidBootstrapIdentityBeforeKubernetesSetup(t *testing.T) {
 	t.Setenv("KUBERNETES_SERVICE_PORT", "")
 	originalArgs := os.Args
 	t.Cleanup(func() { os.Args = originalArgs })
-	keys := []string{"PAAS_INSTALLATION_ID", "PAAS_PACKAGE_SCHEMA", "PAAS_RELEASE_VERSION"}
+	keys := []string{"PAAS_INSTALLATION_ID", "PAAS_RELEASE_VERSION"}
 	for _, key := range keys {
 		value, present := os.LookupEnv(key)
 		t.Cleanup(func() {
@@ -35,11 +35,11 @@ func TestRejectInvalidBootstrapIdentityBeforeKubernetesSetup(t *testing.T) {
 	}{
 		{name: "all absent retains legacy startup"},
 		{name: "installation only", env: map[string]string{keys[0]: "fixture-install"}, reject: true},
-		{name: "all empty is not absent", env: map[string]string{keys[0]: "", keys[1]: "", keys[2]: ""}, reject: true},
-		{name: "unsafe installation", env: map[string]string{keys[0]: "identity-private-fixture-marker\n", keys[1]: "1", keys[2]: "operator-v1.2.3"}, reject: true},
-		{name: "unsupported schema", env: map[string]string{keys[0]: "fixture-install", keys[1]: "2", keys[2]: "operator-v1.2.3"}, reject: true},
-		{name: "invalid release", env: map[string]string{keys[0]: "fixture-install", keys[1]: "1", keys[2]: "identity-private-fixture-marker"}, reject: true},
-		{name: "valid identity reaches Kubernetes setup", env: map[string]string{keys[0]: "fixture-install", keys[1]: "1", keys[2]: "operator-v1.2.3"}},
+		{name: "release only", env: map[string]string{keys[1]: "operator-v1.2.3"}, reject: true},
+		{name: "all empty is not absent", env: map[string]string{keys[0]: "", keys[1]: ""}, reject: true},
+		{name: "unsafe installation", env: map[string]string{keys[0]: "identity-private-fixture-marker\n", keys[1]: "operator-v1.2.3"}, reject: true},
+		{name: "invalid release", env: map[string]string{keys[0]: "fixture-install", keys[1]: "identity-private-fixture-marker"}, reject: true},
+		{name: "valid identity reaches Kubernetes setup", env: map[string]string{keys[0]: "fixture-install", keys[1]: "operator-v1.2.3"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
