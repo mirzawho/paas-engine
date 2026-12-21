@@ -684,7 +684,7 @@ verify_admission() {
     hook=$query_result
     printf '%s' "$hook" | jq -e '.metadata.deletionTimestamp==null and (.webhooks|length)==1 and (.webhooks[0]|.failurePolicy=="Fail" and .sideEffects=="None" and (.namespaceSelector//{})=={} and (.objectSelector//{})=={} and (.matchConditions//[]|length)==0 and .clientConfig.service=={namespace:"paas-system",name:"operator-webhook",path:"/validate-application",port:443} and (.clientConfig.caBundle|length)>0)' >/dev/null 2>&1 || fail 5 'Admission webhook wiring or fail-closed profile is invalid.'
     uid=$(printf '%s' "$hook" | jq -r .metadata.uid); rv=$(printf '%s' "$hook" | jq -r .metadata.resourceVersion)
-    probe='{"apiVersion":"paas.mhmirzaei.ir/v1alpha1","kind":"Application","metadata":{"namespace":"paas-system","name":"paasctl-admission-check"},"spec":{"image":"nginx:latest","resources":{"cpu":"10m","memory":"16Mi"},"port":80}}'
+    probe='{"apiVersion":"paas.mhmirzaei.ir/v1alpha1","kind":"Application","metadata":{"namespace":"paas-system","name":"paasctl-admission-check"},"spec":{"image":"nginx:latest","resources":{"cpu":"100m","memory":"64Mi"},"port":80}}'
     printf '%s' "$probe" | kubectl --context="$context" --request-timeout="${timeout}s" create --dry-run=server -f - -o json >/dev/null 2>&1 || fail 5 'Server-side Application dry-run could not reach admission.'
     query get validatingwebhookconfigurations.admissionregistration.k8s.io/operator-validating-webhook -o json
     printf '%s' "$query_result" | jq -e --arg u "$uid" --arg r "$rv" '.metadata.uid==$u and .metadata.resourceVersion==$r and .metadata.deletionTimestamp==null' >/dev/null 2>&1 || fail 5 'Admission changed during verification.'

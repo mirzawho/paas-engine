@@ -98,8 +98,11 @@ After read-only identity and permission checks, installation creates the system
 namespace only if absent, persists `paas-system/paasctl-installation`, applies
 the actual bootstrap resources, waits for Job completion, then applies runtime
 resources. It waits for the CRD and current Deployment, inspects admission and
-issues a nonpersistent server-side Application dry-run. Only then is the
-installed version recorded. This is not end-to-end routing validation.
+issues a nonpersistent server-side Application dry-run. Only then is the installed
+version recorded. The probe's CPU and memory values meet the admission minimums
+(`100m` and `64Mi`). The offline `TestAdmissionProbeMatchesRealValidator` test
+checks the CLI's actual request body against the real Operator validator. This is
+not end-to-end routing validation.
 
 The receipt stores effective configuration, package identity, operation progress
 and observed resource UIDs/resourceVersions. Existing unrecorded resources are

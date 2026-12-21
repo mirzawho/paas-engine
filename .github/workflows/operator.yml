@@ -61,7 +61,7 @@ jobs:
           GOSUMDB: 'off'
         run: |
           set -euo pipefail
-          PAASCTL_CONTRACT_TOOLBIN="$(pwd)/bin" go test -count=1 -v ./tools/release -run '^(TestConsumeActualBuilderOutputWithPaasctlOffline|TestRejectReleaseContractMismatchesBeforePaasctlMutation|TestDiscoverExplicitPublishedOperatorVersionsWithoutGuessing|TestRemoveUnsupportedPackageComponents|TestPaasctl.*)$'
+          PAASCTL_CONTRACT_TOOLBIN="$(pwd)/bin" go test -count=1 -v ./tools/release -run '^(TestConsumeActualBuilderOutputWithPaasctlOffline|TestRejectReleaseContractMismatchesBeforePaasctlMutation|TestDiscoverExplicitPublishedOperatorVersionsWithoutGuessing|TestRemoveUnsupportedPackageComponents|TestAdmissionProbeMatchesRealValidator|TestPaasctl.*)$'
       - name: Require contract test suites
         run: |
           set -euo pipefail
@@ -120,7 +120,8 @@ jobs:
             TestRejectInconsistentOrExcessClusterWideReleasePermissions \
             TestRequireTheOfflineScopeFixtureGuardInValidationCIWithoutRunningLiveTests \
             TestReportLiveAPIFailureStatusWithoutDisclosingValues \
-            TestRetryOnlyLiveOptimisticPATCHConflictsWithinTheSameUID
+            TestRetryOnlyLiveOptimisticPATCHConflictsWithinTheSameUID \
+            TestAdmissionProbeMatchesRealValidator
       - name: Compile, test and build coordinated package
         env:
           IMAGE: paas-engine/operator:${{ github.sha }}

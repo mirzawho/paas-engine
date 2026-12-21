@@ -265,9 +265,10 @@ type paasctlCall struct {
 	Body     string           `json:"body,omitempty"`
 }
 type paasctlResult struct {
-	Status  string         `json:"status"`
-	Message string         `json:"message"`
-	Data    map[string]any `json:"data"`
+	Status      string         `json:"status"`
+	Message     string         `json:"message"`
+	FailedStage string         `json:"failedStage"`
+	Data        map[string]any `json:"data"`
 }
 type paasctlExecution struct {
 	exit               int
@@ -736,6 +737,9 @@ func paasctlKubectl(call paasctlCall, words []string) int {
 	}
 	if !call.Mutation && len(call.Objects) > 0 {
 		if paasctlFlag(call.Args, "--dry-run") == "server" {
+			if os.Getenv("PAASCTL_CONTRACT_MODE") == "admission-unavailable" {
+				return 1
+			}
 			if len(call.Objects) != 1 || call.Objects[0]["kind"] != "Application" {
 				return 97
 			}
