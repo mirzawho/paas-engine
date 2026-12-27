@@ -1,21 +1,138 @@
 {
-  "sharedBaseline": {
-    "MODE": {
-      "value": "shared",
-      "sensitive": false
+  "cases": [
+    {
+      "name": "last-envFrom-source-wins-and-keeps-secret-sensitivity",
+      "envFrom": [
+        {
+          "configMapRef": {
+            "name": "shared-settings"
+          },
+          "data": {
+            "MODE": "config-map-value",
+            "ORDINARY_ONLY": "ordinary-value"
+          }
+        },
+        {
+          "secretRef": {
+            "name": "shared-credentials"
+          },
+          "data": {
+            "MODE": "synthetic-secret-value",
+            "SECRET_ONLY": "synthetic-secret-value"
+          }
+        }
+      ],
+      "expected": {
+        "MODE": {
+          "value": "synthetic-secret-value",
+          "sensitive": true,
+          "source": "secretRef:shared-credentials"
+        },
+        "ORDINARY_ONLY": {
+          "value": "ordinary-value",
+          "sensitive": false,
+          "source": "configMapRef:shared-settings"
+        },
+        "SECRET_ONLY": {
+          "value": "synthetic-secret-value",
+          "sensitive": true,
+          "source": "secretRef:shared-credentials"
+        }
+      }
+    },
+    {
+      "name": "ordinary-inline-without-overwrite-preserves-shared-secret",
+      "sharedBaseline": {
+        "PASSWORD": {
+          "value": "synthetic-shared-secret",
+          "sensitive": true,
+          "source": "secretRef:shared-credentials"
+        }
+      },
+      "inline": [
+        {
+          "name": "PASSWORD",
+          "value": "ordinary-fallback",
+          "secret": false,
+          "overwrite": false
+        }
+      ],
+      "expected": {
+        "PASSWORD": {
+          "value": "synthetic-shared-secret",
+          "sensitive": true,
+          "source": "secretRef:shared-credentials"
+        }
+      }
+    },
+    {
+      "name": "last-secret-duplicate-controls-overwrite",
+      "sharedBaseline": {
+        "MODE": {
+          "value": "shared-config-map-value",
+          "sensitive": false,
+          "source": "configMapRef:shared-settings"
+        }
+      },
+      "inline": [
+        {
+          "name": "MODE",
+          "value": "secret-first",
+          "secret": 1,
+          "overwrite": true
+        },
+        {
+          "name": "MODE",
+          "value": "ordinary-later",
+          "secret": "1",
+          "overwrite": true
+        },
+        {
+          "name": "MODE",
+          "value": "secret-winner",
+          "secret": "true",
+          "overwrite": false
+        }
+      ],
+      "expected": {
+        "MODE": {
+          "value": "shared-config-map-value",
+          "sensitive": false,
+          "source": "configMapRef:shared-settings",
+          "reason": "the final Secret-group winner has overwrite=false"
+        }
+      }
+    },
+    {
+      "name": "secret-inline-winner-overwrites-shared-baseline",
+      "sharedBaseline": {
+        "MODE": {
+          "value": "shared-config-map-value",
+          "sensitive": false,
+          "source": "configMapRef:shared-settings"
+        }
+      },
+      "inline": [
+        {
+          "name": "MODE",
+          "value": "secret-winner",
+          "secret": true,
+          "overwrite": true
+        },
+        {
+          "name": "MODE",
+          "value": "ordinary-later",
+          "secret": false,
+          "overwrite": true
+        }
+      ],
+      "expected": {
+        "MODE": {
+          "value": "secret-winner",
+          "sensitive": true,
+          "source": "inline-secret"
+        }
+      }
     }
-  },
-  "inline": [
-    {"name": "MODE", "value": "ordinary-first", "secret": false, "overwrite": true},
-    {"name": "MODE", "value": "ordinary-winner", "secret": "1", "overwrite": false},
-    {"name": "MODE", "value": "secret-first", "secret": 1, "overwrite": false},
-    {"name": "MODE", "value": "secret-winner", "secret": "true", "overwrite": true}
-  ],
-  "expected": {
-    "MODE": {
-      "value": "secret-winner",
-      "sensitive": true,
-      "overwritesSharedBaseline": true
-    }
-  }
+  ]
 }

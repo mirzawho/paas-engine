@@ -77,6 +77,8 @@ Effective values are computed in this order:
 
 Direct final text must be valid UTF-8 without NUL. Structured JSON may contain control characters when their serialized text safely escapes them. The accepted environment-name and ConfigMap-key validation rule is the intersection proposed in task #17. Reject invalid effective keys; never skip them silently. The exact edge cases must be recorded with API-server fixtures before S01 acceptance.
 
+For example, if an ordered Secret source provides `PASSWORD=synthetic-shared-secret` and the inline ordinary candidate is `PASSWORD=fallback` with `overwrite: false`, the effective value remains the shared Secret, keeps Secret sensitivity, and does not modify the source. If a ConfigMap source and a later Secret source both provide `MODE`, the later Secret wins and remains Secret-classified. The `environment-precedence.json` fixture records these cases, duplicate grouping, and a case where an earlier duplicate's `overwrite: true` must not override the final winner's `false`.
+
 ## Configuration revision proposal
 
 An effective snapshot includes inline values and every selected shared source. Ordinary values go to immutable ConfigMaps; sensitive values go to immutable Secrets. The Application status records only an opaque pending intent at `status.pendingConfigurationRevision`, written through the single status writer. Do not put secret values, hashes of Secret values, or derived checksums in Application status, metadata, logs, metrics, or events.
@@ -84,6 +86,8 @@ An effective snapshot includes inline values and every selected shared source. O
 The proposed operator-controlled cap is 20 retained configuration revisions. Safe garbage collection happens before allocation. If every retained revision is in use, the controller reports `RevisionLimitExceeded`, preserves the current workload and history, and defers the desired snapshot. This bounds configuration revisions, not all ReplicaSets, and is not an end-user quota. Respect Kubernetes object-size limits; report `ConfigurationTooLarge` rather than truncate values or invent a smaller business limit.
 
 Reuse only an exactly matching retained, valid snapshot. If an old snapshot was deleted externally, reconstruct it only when its original data can be proven; otherwise report `SnapshotMissing` and do not write current data under the old identity. For cap-full recovery, an administrator may temporarily raise `--max-config-revisions` within the measured storage budget, finish a valid rollout, verify safe garbage collection, and restore the cap. The controller never raises it automatically and never deletes referenced history to make room.
+
+Concrete cap case: if 20 retained revisions are all still referenced or otherwise required for safe recovery when configuration changes, keep the 20 snapshots and current workload, set the desired revision pending, and report `RevisionLimitExceeded`. Do not delete the live snapshot or claim the requested change is active.
 
 ## Routing, TLS, and trust proposal
 
