@@ -10,6 +10,8 @@ What requirement does this PR satisfy? List the changed behavior or documentatio
 
 Record commands that actually ran and their outcomes. Mark checks that do not apply or were skipped, with a reason. Do not claim a suite that does not exist.
 
+Validated head SHA:
+
 | Command or check | Outcome | Evidence / reason |
 | --- | --- | --- |
 |  |  |  |

@@ -76,7 +76,8 @@ The Merge Gate verifies the live PR head again immediately before merge and supp
 | Compile, test, or behavior regression introduced by this change | Repair it within the current issue and budget. |
 | Transient network/API failure | Retry within the configured limit, preserving consumed attempts, then record sanitized evidence. |
 | Independent missing prerequisite or capability | Search existing issues. Reuse or create one narrow blocker with reproduction, SHA/version, affected files, acceptance, validation, non-goals, timebox, parent, blocks edge, and next action. |
-| Uncertain API/library behavior | Run a bounded experiment and record the result and decision. |
+| Accepted Application API cannot be represented by the candidate CRD or real API server | Run a bounded persistence/admission experiment and create a bounded decision blocker with the accepted contract, reproduction, exact versions/SHA, observed result, affected paths, alternatives, acceptance, and validation. Preserve accepted semantics such as absent versus explicit `null`; do not silently prune an accepted field or move rejection from admission into reconcile. Stop only dependent work until the reviewed decision is resolved. |
+| Other uncertain API/library behavior | Run a bounded experiment and record the result and decision. |
 | Public API, trust, architecture, or release-policy change | Follow the reviewed ADR/owner-decision path; do not silently weaken acceptance. |
 | Missing credential, permission, runtime, or review/check producer | Block only dependent work and state the exact failed operation and recovery action. Continue independent eligible work. |
 
