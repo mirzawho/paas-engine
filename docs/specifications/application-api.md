@@ -1,8 +1,8 @@
 # Application API proposal
 
-**Decision state: proposed for S01 owner review.** This document is the candidate contract for `paas.mhmirzaei.ir/v1alpha1`. It does not record owner approval. Do not select different local defaults in implementation tasks. Task [P1-009 / issue #17](https://github.com/mirzawho/paas-engine/issues/17) must record schema and API-server evidence before the owner reviews this batch.
+**S01 status: proposal; batch decision pending.** This document records both the already accepted baseline and production proposals for the owner. It does not record acceptance of the proposals. Task [P1-009 / issue #17](https://github.com/mirzawho/paas-engine/issues/17) must record schema and API-server evidence before the owner reviews this batch. Implementation tasks must preserve accepted invariants and must not invent defaults for pending proposals.
 
-The API is namespaced and describes one application container. Users provide an existing image and a small set of configuration. Kubernetes stores desired state; the Operator owns the resources needed to run it. The API does not expose raw Deployment, Service, Ingress, image pull secret, probe, or rollout objects.
+The accepted baseline is a namespaced `paas.mhmirzaei.ir/v1alpha1` Application with one container, a required valid image, string CPU and memory resources with the stated minimums, an optional integer port, and at most one domain that requires a port. Absent/null/empty domain disables routing. The application API supports the simple `probe.startup` and `probe.readiness` shapes and ordered `envFrom`; the heterogeneous JSON environment semantics remain required. These accepted invariants are not part of the pending decision. Replica, strategy, timing, trust, TLS, image-pull, retention, and other operational defaults remain proposals where marked below. Users provide an existing image and a small set of configuration. Kubernetes stores desired state; the Operator owns the resources needed to run it. The API does not expose raw Deployment, Service, Ingress, image pull secret, probe, or rollout objects.
 
 ## Resource identity
 
@@ -16,28 +16,28 @@ metadata:
 
 `metadata.name` and `metadata.namespace` are Kubernetes identity. The Operator observes Applications in all existing and future namespaces and does not create user namespaces. Same-name Applications in different namespaces are independent. The group, version, kind, namespaced scope, and one-container limit are proposed for Phase 1.
 
-## Proposed field and admission table
+## Field table and decision state
 
-All fields and defaults below remain proposals until the owner records the S01 batch decision. Admission errors must identify the field and a bounded reason without echoing environment values, Secret data, credentials, or the whole object. Invalid updates must be rejected before persistence and leave the prior valid object and generation unchanged.
+The status column separates accepted constraints from proposed defaults. Any proposed value must remain visibly proposed until the owner records the S01 batch decision. Admission errors must identify the field and a bounded reason without echoing environment values, Secret data, credentials, or the whole object. Invalid updates must be rejected before persistence and leave the prior valid object and generation unchanged.
 
-| Field | Type and default | Proposed rule |
+| Field | Type and default | Contract rule | Status |
 | --- | --- | --- |
-| `spec.image` | Required string | Nonempty, syntactically valid image reference. Admission does not contact a registry. A syntactically valid but unavailable image is an execution failure. Use a pinned digest when the test requires reproducible bytes. The exact parser and cases must be locked by task #17. |
-| `spec.resources.cpu` | Required string | Parse as Kubernetes `resource.Quantity`; at least `100m`. |
-| `spec.resources.memory` | Required string | Parse as Kubernetes `resource.Quantity`; at least `64Mi`. |
-| `spec.replicas` | Optional integer; default `1` | Positive `int32`; zero is unsupported. No autoscaling. |
-| `spec.port` | Optional integer | Range 1 through 65535. Absence means no Service and no Ingress; it is not network isolation. |
-| `spec.domain` | Optional string; absent, `null`, or empty disables routing | A nonempty domain requires `port` and identifies one host. The controller proposes `/` with `Prefix`; ingress class comes from installation configuration. No multi-domain or user path field. Syntactic host validation is admission; live collisions are reported without changing a foreign Ingress. |
-| `spec.registrySecret` | Optional Secret name | Proposes an existing `kubernetes.io/dockerconfigjson` Secret in the Application namespace. It references the Secret; raw `imagePullSecrets` are not exposed. The precise pre-storage versus reconcile check must follow task #17 evidence and remain visible in the decision packet. |
-| `spec.strategy` | Optional enum; default `rolling` | `rolling` or `replace`. `replace` allows downtime and does not promise exactly-once execution. |
-| `spec.probe.startup.path` | Optional absolute HTTP path | Uses `spec.port`. A probe without `port` is invalid. No automatic liveness probe. |
-| `spec.probe.readiness.path` | Optional absolute HTTP path | Uses `spec.port`. A probe without `port` is invalid. |
-| `spec.envFrom` | Ordered list; optional | Each item has exactly one `configMapRef.name` or `secretRef.name`, in the same namespace. Referenced objects and keys are required; an existing empty source is valid. No `optional`, prefix, or key-selection surface is proposed. Read ConfigMap `Data`, never `BinaryData`. |
-| `spec.env` | Ordered list; optional | Each item has a Kubernetes-compatible name, a JSON `value`, and optional `secret` and `overwrite` attributes. Semantics are specified below and must survive real API persistence. |
+| `spec.image` | Required string | Nonempty, syntactically valid image reference. Admission does not contact a registry. A syntactically valid but unavailable image is an execution failure. Use a pinned digest when reproducible bytes are required. Task #17 proves parser cases. | Accepted behavior; parser implementation pending evidence |
+| `spec.resources.cpu` | Required string | Parse as Kubernetes `resource.Quantity`; at least `100m`. | Accepted |
+| `spec.resources.memory` | Required string | Parse as Kubernetes `resource.Quantity`; at least `64Mi`. | Accepted |
+| `spec.replicas` | Optional integer; proposed default `1` | If present, positive `int32`; zero is unsupported. No autoscaling. | Proposed |
+| `spec.port` | Optional integer | Range 1 through 65535. Absence means no Service and no Ingress; it is not network isolation. | Accepted |
+| `spec.domain` | Optional string; absent, `null`, or empty disables routing | A nonempty domain requires `port` and identifies one host. Route `/` with `Prefix`; ingress class comes from installation configuration. No multi-domain or user path field. Host syntax validation is an implementation detail; live collisions are reported without changing a foreign Ingress. | Accepted shape; host-validation mechanism pending |
+| `spec.registrySecret` | Optional Secret name | Proposed same-namespace `kubernetes.io/dockerconfigjson` Secret reference; raw `imagePullSecrets` are not exposed. The precise pre-storage versus reconcile check must follow task #17 evidence and remain visible in the decision packet. | Proposed |
+| `spec.strategy` | Optional enum; proposed default `rolling` | `rolling` or `replace`. `replace` allows downtime and does not promise exactly-once execution. | Proposed |
+| `spec.probe.startup.path` | Optional absolute HTTP path | Uses `spec.port`. A probe without `port` is invalid. | Accepted shape; timing defaults proposed |
+| `spec.probe.readiness.path` | Optional absolute HTTP path | Uses `spec.port`. A probe without `port` is invalid. | Accepted shape; timing defaults proposed |
+| `spec.envFrom` | Ordered list; optional | Supported shared-source input. Each item has exactly one `configMapRef.name` or `secretRef.name`, in the same namespace. Referenced sources and effective keys are required; an existing empty source is valid. No `optional`, prefix, or key-selection field. Read ConfigMap `Data`, never `BinaryData`. | Supported feature accepted; edge-case representation must be proved |
+| `spec.env` | Ordered list; optional | Preserve absent/null/empty, exact JSON numbers, arrays/objects, duplicate order, Secret classification, and winner-only overwrite as specified below. | Required semantics accepted; API-server proof pending |
 
 CPU and memory are strings so the public shape is simple and Kubernetes quantity parsing remains exact. Requests equal limits for the single container, per replica. There are no hidden resource defaults or invented business quotas. The initial minimum example uses `100m` CPU and `128Mi` memory; `64Mi` remains the minimum accepted memory.
 
-### Probe and rollout defaults
+### Proposed probe and rollout defaults
 
 The proposed probe defaults are timeout 2 seconds and period 5 seconds. Startup failure threshold is 60. Readiness failure threshold is 3 and success threshold is 1. `minReadySeconds` is 10. Probe objects contain only an absolute HTTP `path`; users cannot pass a Kubernetes `Probe`, port override, command, headers, or liveness configuration. A worker without `port` remains valid but cannot request these HTTP probes.
 
@@ -49,7 +49,7 @@ The image pull policy proposal is `IfNotPresent` for fixed references. Behavior 
 
 ## Environment values and precedence
 
-The contract preserves raw JSON meaning until the final container environment string is produced. It must not pass a JSON number through `float64`.
+The accepted contract preserves raw JSON meaning until the final container environment string is produced. It must not pass a JSON number through `float64`. Task #17 must prove the representation in an API server; the experiment cannot weaken these semantics.
 
 | Input | Proposed result |
 | --- | --- |
@@ -87,6 +87,8 @@ Reuse only an exactly matching retained, valid snapshot. If an old snapshot was 
 
 ## Routing, TLS, and trust proposal
 
+The accepted routing shape is one optional domain, disabled by absence/null/empty, requiring `port`, and producing one host with path `/` and `Prefix`. The ingress class is installation configuration. The following trust, conflict, and TLS lifecycle details are proposals for the S01 batch.
+
 Application authors are trusted namespace administrators. Creating an Application can start workloads and select same-namespace Secret data, so namespace equality is not authorization and this alpha makes no hostile-tenant isolation claim. The Operator service account must not automount its token into workloads. No host networking, host paths, privileged mode, arbitrary security context, or other powerful Kubernetes fields are exposed through this API.
 
 Domains are allocated by an administrator; there is no DNS ownership service. Detect a conflicting host, including one in an unmanaged Ingress, and leave the foreign object untouched. HTTP routing is independent of TLS.
@@ -95,7 +97,7 @@ TLS is opt-in through installation configuration and an explicitly configured Cl
 
 ## Status, ownership, and failure behavior
 
-Status is proposed to contain `observedGeneration` and stable Kubernetes-style Conditions. Application and Deployment generations are independent. `Ready=True` certifies the current accepted Application generation, coherent required owned resources, and a completed Deployment rollout after the stability interval. A healthy previous revision or stale event cannot certify a failed target generation. No-op reconciliation preserves condition transition timestamps.
+Generation-correct readiness, preservation of a healthy previous revision, UID-safe ownership, and no automatic rollback are required baseline behavior. The exact status field shape and stable reason vocabulary are proposals. Application and Deployment generations are independent. `Ready=True` certifies the current accepted Application generation, coherent required owned resources, and a completed Deployment rollout after the stability interval. A healthy previous revision or stale event cannot certify a failed target generation. No-op reconciliation preserves condition transition timestamps.
 
 For invalid input, admission rejects the request before persistence; the previous valid spec and generation remain stored. For a valid spec whose new Deployment fails, report the target generation as not ready while preserving the previous healthy revision and its configuration. Do not rewrite the Application spec, automatically roll back, or latch the controller into a permanent stopped-generation state. Retry transient errors with bounded backoff and API pressure.
 
@@ -169,16 +171,16 @@ spec:
 
 The worker example intentionally has no port and no HTTP probe. A separate pinned digest fixture is under `modules/operator/tests/testdata/contracts/` for deterministic compatibility tests. Pinned image evidence is tied to the exact digest in that fixture, not to the moving tag above.
 
-## Explicit limitations and owner decisions
+## Fixed boundaries and unresolved owner decisions
 
-This proposal is one container, one optional port, one optional domain, and one namespaced Application. It does not include Builder, Registry service, Core/API/MCP, UI, billing, PVC/backup, HPA, multi-domain routing, tenant network policy, raw Kubernetes knobs, or automatic rollback. HTTP-only startup does not depend on cert-manager. A valid reference that cannot be pulled is reported as an execution error, not an admission format error.
+The accepted contract is one container, one optional port, one optional domain, and one namespaced Application. It does not include Builder, Registry service, Core/API/MCP, UI, billing, PVC/backup, HPA, multi-domain routing, tenant network policy, raw Kubernetes knobs, or automatic rollback. HTTP-only startup does not depend on cert-manager. A valid reference that cannot be pulled is reported as an execution error, not an admission format error.
 
 The following remain visibly proposed until evidence and owner action settle them:
 
 | Question | Required evidence or decision |
 | --- | --- |
 | Can the real schema preserve absent, explicit null, arbitrary JSON, duplicates, and exact large numbers? | Task #17 create/get/update experiments and generation/schema inspection; otherwise a bounded decision blocker before implementation. |
-| Which env and ConfigMap-key inputs are accepted, including UTF-8, NUL, and escaped controls? | Task #17 exact table-driven cases against the locked API-server version. |
+| Which env and ConfigMap-key inputs are accepted, including UTF-8, NUL, and escaped controls? | The value semantics remain accepted; task #17 must prove the exact representable input cases against the locked API-server version. |
 | Which mechanism rejects unknown or otherwise invalid opaque fields before storage? | Task #17 structural-schema/CEL proof; a narrow validating webhook only where proved necessary, with TLS/bootstrap/availability consequences. |
 | How are registry Secret existence/type and domain collisions surfaced? | Owner ratification of the admission-versus-runtime boundary, preserving pre-storage rejection of malformed fields and no mutation of foreign objects. |
 | What is the image pull policy for mutable tags and `latest`? | Owner decision after a real image pull smoke run records the digest. |
