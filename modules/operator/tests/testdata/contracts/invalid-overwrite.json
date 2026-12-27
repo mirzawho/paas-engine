@@ -1,0 +1,10 @@
+{
+  "env": [
+    {
+      "name": "APP_MODE",
+      "value": "demo",
+      "overwrite": 1
+    }
+  ],
+  "expected": "reject before persistence: overwrite must be a boolean"
+}

@@ -1,0 +1,11 @@
+apiVersion: paas.mhmirzaei.ir/v1alpha1
+kind: Application
+metadata:
+  name: invalid-domain
+  namespace: demo
+spec:
+  image: nginx:stable
+  resources:
+    cpu: "100m"
+    memory: "128Mi"
+  domain: web.example.test
