@@ -1,0 +1,46 @@
+# ADR 0001: Application contract and Phase 1 operating profile
+
+- **Status:** Proposed; owner decision pending at S01 acceptance.
+- **Date:** 2026-12-28
+- **Related work:** [Issue #1](https://github.com/mirzawho/paas-engine/issues/1), [Issue #16](https://github.com/mirzawho/paas-engine/issues/16), [Issue #17](https://github.com/mirzawho/paas-engine/issues/17).
+- **Canonical proposal:** [Application API](../specifications/application-api.md).
+
+## Context
+
+The Application Operator needs one small, persisted contract that future Core/API/MCP clients can use without another deployment engine. The contract must preserve JSON environment semantics, reject invalid requests before storage, avoid secret leakage, and remain implementable as a structural Kubernetes API. Kubernetes is the execution state store. Phase 1 does not add a Builder, Registry service, database, broker, tenant control plane, or raw Deployment-shaped API.
+
+Issue #1 distinguishes prior product invariants from proposals requiring one S01 owner decision. This ADR records the proposals and trade-offs; it does not mark them accepted. Issue #17 supplies the real schema/API-server evidence that may refine feasibility before the owner reviews the batch.
+
+## Proposal table
+
+| Group | Proposed decision | Reason | Complexity rejected | Owner status |
+| --- | --- | --- | --- | --- |
+| Version and shape | Namespaced `paas.mhmirzaei.ir/v1alpha1` `Application`; one container; required image plus string CPU and memory quantities; no hidden resource defaults. | A stable, simple contract is suitable for direct users and future Core clients. | Multiple containers, a generic Pod template, root module, and a second deployment API. | Pending |
+| Replicas, registry, strategy | `replicas` is a positive `int32`, default 1; optional same-namespace `registrySecret` names an existing Docker config Secret; `strategy` is `rolling` or `replace`, default `rolling`. Proposed rolling settings are surge 1, unavailable 0, progress deadline 600 seconds, history 3, and termination grace 30 seconds. | Covers always-running web and worker workloads with bounded choices. | Scale-to-zero, autoscaling, arbitrary pull-secret arrays, and raw Deployment strategy fields. | Pending |
+| Port, probes, and pull | Optional integer port 1..65535. Startup/readiness probes expose only absolute HTTP `path` and use that port; no automatic liveness. Proposed timeout/period are 2s/5s, startup failures 60, readiness failures 3/success 1, and stability 10s. Fixed references propose `IfNotPresent`; mutable/latest behavior needs an explicit owner decision and digest evidence. | Keeps the public API compact while making rollout and health behavior testable. | Full Kubernetes Probe and rolling-update objects, a second probe port, and unexamined `latest` claims. | Pending |
+| Domain and HTTPS | One optional domain requires a port and maps `/` with `Prefix`; ingress class is install configuration. Domain allocation is administrative and foreign host collisions are reported without mutation. TLS is install opt-in with a configured ClusterIssuer; HTTP-only startup works without cert-manager. Redirect is proposed off; issued TLS Secrets are retained by default. | Separates routing from transport security and keeps cert-manager optional. | Multi-domain, user-selected Ingress classes, automatic TLS, silent fallback, and unsafe foreign Ingress repair. | Pending |
+| Environment contract | Preserve omitted/null/empty and exact JSON numbers. Resolve duplicates in ordered ordinary and Secret groups; Secret wins; only the final winner's strict boolean `overwrite` can replace a shared baseline. Ordered `envFrom` uses same-namespace ConfigMap/Secret refs; last source wins and sensitivity is preserved. | Existing user-facing values must stay deterministic across API storage and reconciliation. | Float64 conversion, unordered map merging, shared-source mutation, and copying Secret values into ConfigMaps. | Pending; task #17 must prove persistence and validation cases |
+| Configuration revisions | Immutable effective snapshots include shared sources. Sensitive values live only in Secrets. Application status holds an opaque pending intent through one status writer; no Secret checksums are exposed. Proposed cap 20; garbage collect only safely unreferenced revisions first; otherwise defer with `RevisionLimitExceeded`. | A failed new rollout must not change the configuration used by healthy old Pods. | Mutable shared snapshots, secret-derived public hashes, truncation, automatic cap increases, and deleting live history. | Pending |
+| Trust and lifecycle | Trusted namespace administrators can create Applications and thereby start workloads or consume same-namespace Secrets. No hostile-tenant claim. No workload service-account token automount or powerful public host/privileged fields. Stable UID ownership, narrow writes, and safe uninstall preserve user resources and installation namespace. | Makes authority and destructive boundaries explicit. | A generic tenant authorization service and implicit resource adoption/deletion. | Pending |
+| Status and failures | `Ready=True` requires the current Application generation, coherent required resources, and rollout completion after the stability interval. A failed target remains not ready while healthy prior workloads/configuration are preserved. No automatic rollback or spec rewrite. | Conditions must be truthful across delayed events and failures. | Stale generation success, stopped-generation latch, and implicit rollback. | Pending |
+
+## Alternatives considered
+
+| Alternative | Reason not proposed |
+| --- | --- |
+| Expose native Kubernetes Deployment/Probe/Ingress fields | It widens the public API and couples users to controller implementation details. |
+| Accept or prune unknown fields and reject later in reconcile | It reports invalid API input after persistence and can silently lose user data. Task #17 must prove the admission path. |
+| Put shared Secret data in a ConfigMap or Application status | It increases exposure and violates source sensitivity. |
+| Delete a live historical snapshot to satisfy the cap | Existing ReplicaSets and replacement Pods may still depend on it. |
+| Add a broad tenant isolation layer | The current alpha explicitly targets trusted namespace administrators; this would make an unsupported security claim and add a new subsystem. |
+
+## Open evidence and decisions
+
+1. Task #17 must prove absent versus null, arbitrary JSON, duplicate preservation, and exact large-number round trips using create/get/update on the selected API-server target. A failed invariant creates a bounded decision blocker; the API is not silently weakened.
+2. Task #17 must identify the smallest structural schema/CEL/admission path that rejects invalid opaque fields before storage, including fields that ordinary clients submit without strict field validation. If a webhook is required, its TLS, availability, bootstrap, and uninstall work is part of the design.
+3. Task #17 must prove environment and ConfigMap-key edge cases, UTF-8/NUL handling, and safe serialization of structured control characters.
+4. The owner must ratify or change the complete proposal table in the S01 packet. Mutable/latest image-pull behavior, registry Secret checks, host collisions, and exact API versus runtime errors must remain explicit in that decision.
+
+## Consequences if accepted
+
+Implementation issues use the single canonical table and examples. A change to an accepted invariant updates the table and dependent fixtures in one reviewed decision. Later tasks must not choose local defaults or claim hostile-tenant isolation. Until the owner records the batch decision, this ADR and the Application API remain proposals.

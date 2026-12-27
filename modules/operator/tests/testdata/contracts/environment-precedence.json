@@ -1,0 +1,21 @@
+{
+  "sharedBaseline": {
+    "MODE": {
+      "value": "shared",
+      "sensitive": false
+    }
+  },
+  "inline": [
+    {"name": "MODE", "value": "ordinary-first", "secret": false, "overwrite": true},
+    {"name": "MODE", "value": "ordinary-winner", "secret": "1", "overwrite": false},
+    {"name": "MODE", "value": "secret-first", "secret": 1, "overwrite": false},
+    {"name": "MODE", "value": "secret-winner", "secret": "true", "overwrite": true}
+  ],
+  "expected": {
+    "MODE": {
+      "value": "secret-winner",
+      "sensitive": true,
+      "overwritesSharedBaseline": true
+    }
+  }
+}

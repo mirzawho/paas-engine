@@ -1,0 +1,28 @@
+apiVersion: paas.mhmirzaei.ir/v1alpha1
+kind: Application
+metadata:
+  name: web
+  namespace: demo
+spec:
+  image: nginx:stable
+  resources:
+    cpu: "100m"
+    memory: "128Mi"
+  replicas: 1
+  port: 80
+  domain: web.example.test
+  strategy: rolling
+  probe:
+    startup:
+      path: /
+    readiness:
+      path: /
+  envFrom:
+    - configMapRef:
+        name: shared-settings
+    - secretRef:
+        name: shared-credentials
+  env:
+    - name: APP_MODE
+      value: production
+      overwrite: true
