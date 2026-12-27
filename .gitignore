@@ -1,0 +1,20 @@
+# Local Go build output and coverage.
+/modules/operator/bin/
+/coverage.out
+/coverage.html
+/.tmp/
+/tmp/
+*.test
+*.prof
+
+# Local credentials and environment files.
+/.env
+/.env.*
+!/.env.example
+/kubeconfig
+/*.kubeconfig
+
+# Editor and operating-system artifacts.
+.DS_Store
+.idea/
+.vscode/
