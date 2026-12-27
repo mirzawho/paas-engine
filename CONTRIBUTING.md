@@ -49,4 +49,4 @@ The initial execution budget proposal for S01 is 60 minutes of active work, thre
 
 ## Stage boundaries
 
-At the end of each stage, prepare its acceptance packet with exact candidate SHA and artifact identities, commands, expected and actual observations, CI/review evidence, limitations, and cleanup. Stop before selecting work from the next stage. Only the owner accepts the checkpoint and authorizes the next stage. S01 acceptance never authorizes production cluster changes or final alpha publication.
+At the end of each stage, prepare its acceptance packet with exact candidate SHA and artifact identities, commands, expected and actual observations, CI/review evidence, limitations, and cleanup. Stop before selecting work from the next stage. Only the owner accepts the checkpoint and authorizes the next stage through an authenticated manual control path that the worker cannot invoke or impersonate. If the owner and worker share a GitHub identity, a comment from that account is not owner-acceptance evidence; require the owner's manual control/resume action. S01 acceptance never authorizes production cluster changes or final alpha publication.

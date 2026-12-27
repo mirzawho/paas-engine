@@ -45,4 +45,4 @@ The one-time empty-repository seed exception was consumed by the README seed com
 
 ## Human stage acceptance
 
-At a completed stage, prepare the required acceptance packet and move its checkpoint to `status:human-review` only when the packet is ready. The owner alone accepts the candidate and authorizes the next stage through the documented authenticated control path. Do not infer acceptance from a label, closure, agent review, or worker-authored comment.
+At a completed stage, prepare the required acceptance packet and move its checkpoint to `status:human-review` only when the packet is ready. The owner alone accepts the candidate and authorizes the next stage through an authenticated manual control path that the worker cannot invoke or impersonate. If the owner and worker share a GitHub identity, a GitHub comment from that account is not proof of owner acceptance; require the owner to initiate or confirm the documented manual resume/control action. The worker must not simulate that action. Do not infer acceptance from a label, closure, agent review, or worker-authored comment.

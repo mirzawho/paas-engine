@@ -95,7 +95,7 @@ On resume, refetch the issue, status labels, branch, PR, head, checks, review re
 
 ## Stage acceptance
 
-At the end of each stage, prepare `docs/acceptance/Sxx.md` with candidate SHA and artifact identities, exact commands, expected and observed behavior, applicable CI and reviewer evidence, known limitations/blockers, and cleanup instructions. Move the stage issue to `status:human-review` only when that packet is complete. Stop scheduling later-stage work. The owner records accept or request-changes against the candidate through an authenticated control path and authorizes the next stage. Never infer acceptance from a checkbox, issue closure, mutable label, agent review, or a worker-authored comment.
+At the end of each stage, prepare `docs/acceptance/Sxx.md` with candidate SHA and artifact identities, exact commands, expected and observed behavior, applicable CI and reviewer evidence, known limitations/blockers, and cleanup instructions. Move the stage issue to `status:human-review` only when that packet is complete. Stop scheduling later-stage work. The owner records accept or request-changes against the exact candidate through an authenticated manual control/resume path that the worker cannot invoke or impersonate, then authorizes the next stage. If owner and worker share a GitHub identity, a comment from that account is not owner-acceptance evidence; require an owner-initiated manual control action outside the worker's GitHub authority. The worker must not simulate that action. Never infer acceptance from a checkbox, issue closure, mutable label, agent review, or a worker-authored comment.
 
 Stage acceptance does not authorize production-cluster deployment or S08 publication. S07 explicitly controls publication authorization.
 
