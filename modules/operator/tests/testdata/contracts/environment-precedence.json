@@ -6,22 +6,24 @@
         {
           "configMapRef": {
             "name": "shared-settings"
-          },
-          "data": {
-            "MODE": "config-map-value",
-            "ORDINARY_ONLY": "ordinary-value"
           }
         },
         {
           "secretRef": {
             "name": "shared-credentials"
-          },
-          "data": {
-            "MODE": "synthetic-secret-value",
-            "SECRET_ONLY": "synthetic-secret-value"
           }
         }
       ],
+      "sourceData": {
+        "configMapRef:shared-settings": {
+          "MODE": "config-map-value",
+          "ORDINARY_ONLY": "ordinary-value"
+        },
+        "secretRef:shared-credentials": {
+          "MODE": "synthetic-secret-value",
+          "SECRET_ONLY": "synthetic-secret-value"
+        }
+      },
       "expected": {
         "MODE": {
           "value": "synthetic-secret-value",

@@ -14,7 +14,7 @@ metadata:
   namespace: demo
 ```
 
-`metadata.name` and `metadata.namespace` are Kubernetes identity. The Operator observes Applications in all existing and future namespaces and does not create user namespaces. Same-name Applications in different namespaces are independent. The group, version, kind, namespaced scope, and one-container limit are proposed for Phase 1.
+`metadata.name` and `metadata.namespace` are Kubernetes identity. The Operator observes Applications in all existing and future namespaces and does not create user namespaces. Same-name Applications in different namespaces are independent. The group, version, kind, namespaced scope, and one-container limit are accepted Phase 1 baseline requirements.
 
 ## Field table and decision state
 
@@ -30,8 +30,8 @@ The status column separates accepted constraints from proposed defaults. Any pro
 | `spec.domain` | Optional string; absent, `null`, or empty disables routing | A nonempty domain requires `port` and identifies one host. Route `/` with `Prefix`; ingress class comes from installation configuration. No multi-domain or user path field. Host syntax validation is an implementation detail; live collisions are reported without changing a foreign Ingress. | Accepted shape; host-validation mechanism pending |
 | `spec.registrySecret` | Optional Secret name | Proposed same-namespace `kubernetes.io/dockerconfigjson` Secret reference; raw `imagePullSecrets` are not exposed. The precise pre-storage versus reconcile check must follow task #17 evidence and remain visible in the decision packet. | Proposed |
 | `spec.strategy` | Optional enum; proposed default `rolling` | `rolling` or `replace`. `replace` allows downtime and does not promise exactly-once execution. | Proposed |
-| `spec.probe.startup.path` | Optional absolute HTTP path | Uses `spec.port`. A probe without `port` is invalid. | Accepted shape; timing defaults proposed |
-| `spec.probe.readiness.path` | Optional absolute HTTP path | Uses `spec.port`. A probe without `port` is invalid. | Accepted shape; timing defaults proposed |
+| `spec.probe.startup.path` | Optional absolute HTTP path | Uses `spec.port`. The proposal rejects a probe when `port` is absent. | Accepted shape; requires-port rule and timing defaults proposed |
+| `spec.probe.readiness.path` | Optional absolute HTTP path | Uses `spec.port`. The proposal rejects a probe when `port` is absent. | Accepted shape; requires-port rule and timing defaults proposed |
 | `spec.envFrom` | Ordered list; optional | Supported shared-source input. Each item has exactly one `configMapRef.name` or `secretRef.name`, in the same namespace. Referenced sources and effective keys are required; an existing empty source is valid. No `optional`, prefix, or key-selection field. Read ConfigMap `Data`, never `BinaryData`. | Supported feature accepted; edge-case representation must be proved |
 | `spec.env` | Ordered list; optional | Preserve absent/null/empty, exact JSON numbers, arrays/objects, duplicate order, Secret classification, and winner-only overwrite as specified below. | Required semantics accepted; API-server proof pending |
 
@@ -39,7 +39,7 @@ CPU and memory are strings so the public shape is simple and Kubernetes quantity
 
 ### Proposed probe and rollout defaults
 
-The proposed probe defaults are timeout 2 seconds and period 5 seconds. Startup failure threshold is 60. Readiness failure threshold is 3 and success threshold is 1. `minReadySeconds` is 10. Probe objects contain only an absolute HTTP `path`; users cannot pass a Kubernetes `Probe`, port override, command, headers, or liveness configuration. A worker without `port` remains valid but cannot request these HTTP probes.
+The proposed probe defaults are timeout 2 seconds and period 5 seconds. Startup failure threshold is 60. Readiness failure threshold is 3 and success threshold is 1. `minReadySeconds` is 10. The accepted public shape contains only simple startup/readiness HTTP paths; users cannot pass a Kubernetes `Probe`, port override, command, headers, or a liveness field. The proposal does not add an automatic liveness probe. A worker without `port` remains valid but cannot request these HTTP probes.
 
 For `rolling`, the proposed Deployment settings are `maxSurge: 1`, `maxUnavailable: 0`, progress deadline 600 seconds, revision history 3, and termination grace 30 seconds. For `replace`, delete and recreate behavior may cause downtime; it does not provide an exactly-once guarantee. An image or configuration change is not considered ready merely because the previous revision is healthy.
 
@@ -51,7 +51,7 @@ The image pull policy proposal is `IfNotPresent` for fixed references. Behavior 
 
 The accepted contract preserves raw JSON meaning until the final container environment string is produced. It must not pass a JSON number through `float64`. Task #17 must prove the representation in an API server; the experiment cannot weaken these semantics.
 
-| Input | Proposed result |
+| Input | Required result |
 | --- | --- |
 | `value` omitted | Ignore the item; it does not erase an earlier value. |
 | `value: null` | String `null`. |
@@ -91,13 +91,13 @@ Concrete cap case: if 20 retained revisions are all still referenced or otherwis
 
 ## Routing, TLS, and trust proposal
 
-The accepted routing shape is one optional domain, disabled by absence/null/empty, requiring `port`, and producing one host with path `/` and `Prefix`. The ingress class is installation configuration. The following trust, conflict, and TLS lifecycle details are proposals for the S01 batch.
+The accepted routing shape is one optional domain, disabled by absence/null/empty, requiring `port`, and producing one host with path `/` and `Prefix`. The ingress class is installation configuration. HTTP-only startup without cert-manager is also an accepted requirement. The following trust, collision, and TLS lifecycle details are proposals for the S01 batch.
 
 Application authors are trusted namespace administrators. Creating an Application can start workloads and select same-namespace Secret data, so namespace equality is not authorization and this alpha makes no hostile-tenant isolation claim. The Operator service account must not automount its token into workloads. No host networking, host paths, privileged mode, arbitrary security context, or other powerful Kubernetes fields are exposed through this API.
 
 Domains are allocated by an administrator; there is no DNS ownership service. Detect a conflicting host, including one in an unmanaged Ingress, and leave the foreign object untouched. HTTP routing is independent of TLS.
 
-TLS is opt-in through installation configuration and an explicitly configured ClusterIssuer. Startup and HTTP-only operation must work without cert-manager CRDs installed. No automatic HTTPS enablement or silent fallback is allowed. The proposal keeps redirect disabled unless a portable explicit policy is accepted. On Application deletion, remove owned Certificate/Ingress objects but retain an issued TLS Secret by default; cleanup of that Secret is an explicit safe operation. Deleting a Certificate is not evidence that cert-manager deleted its issued Secret.
+The proposal enables TLS only through installation configuration and an explicitly configured ClusterIssuer. It does not automatically enable HTTPS or silently fall back. Redirect remains proposed off. On Application deletion, the proposal removes owned Certificate/Ingress objects but retains an issued TLS Secret by default; cleanup of that Secret is an explicit safe operation. Deleting a Certificate is not evidence that cert-manager deleted its issued Secret.
 
 ## Status, ownership, and failure behavior
 
@@ -177,7 +177,7 @@ The worker example intentionally has no port and no HTTP probe. A separate pinne
 
 ## Fixed boundaries and unresolved owner decisions
 
-The accepted contract is one container, one optional port, one optional domain, and one namespaced Application. It does not include Builder, Registry service, Core/API/MCP, UI, billing, PVC/backup, HPA, multi-domain routing, tenant network policy, raw Kubernetes knobs, or automatic rollback. HTTP-only startup does not depend on cert-manager. A valid reference that cannot be pulled is reported as an execution error, not an admission format error.
+The accepted contract is one container, one optional port, one optional domain, and one namespaced Application. It does not include Builder, Registry service, Core/API/MCP, UI, billing, PVC/backup, HPA, multi-domain routing, tenant network policy, raw Kubernetes knobs, or automatic rollback. HTTP-only startup does not depend on cert-manager. A valid reference that cannot be pulled is reported as an execution error, not an admission format error. Normal Operator uninstall preserves CRDs, Applications, workloads, shared data, and the installation namespace; destructive purge is a separate explicit operation.
 
 The following remain visibly proposed until evidence and owner action settle them:
 
