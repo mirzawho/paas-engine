@@ -1,10 +1,10 @@
 # ADR 0003 — Application schema and admission
 
-**Status** Experimental evidence from Kubernetes 1.37.0. The [API contract](../specifications/application-api.md) remains a proposal. The [dependencies](../dependencies.md) and [integration tests](../../modules/operator/tests/integration/schema_spike_test.go) reproduce these observations.
+**Status** Experimental evidence from Kubernetes 1.37.0. The [Yellow Paper](../../yellow-paper.md) distinguishes required behavior from pending decisions. The [dependencies](../dependencies.md) and [integration tests](../../../../modules/operator/tests/integration/schema_spike_test.go) reproduce these observations.
 
 ## Representation
 
-Use a structural schema with atomic lists for `env` and `envFrom`. Preserve the original JSON for environment values and the type-sensitive `secret` classifier. Decode the wire data with number preservation and explicit field presence. A plain pointer cannot distinguish an absent value from JSON null. The generator's JSON type is useful for describing opaque data, but its zero value alone cannot represent that distinction.
+The experiment used a structural schema with atomic lists for `env` and `envFrom`. Preserve the original JSON for environment values and the type-sensitive `secret` classifier. Decode the wire data with number preservation and explicit field presence. A plain pointer cannot distinguish an absent value from JSON null. The generator's JSON type is useful for describing opaque data, but its zero value alone cannot represent that distinction.
 
 The test uses ordinary JSON requests without strict field validation. Create, get, update and a second get preserved the omitted value, explicit null, empty string, booleans, ordered duplicate names, mixed classifier types, ordered sources and the integer `9007199254740993` in both direct and nested values. Structured JSON with escaped NUL survived the round trip. This covers the tested inputs, not arbitrary-precision decimals, every client encoding or a typed controller implementation.
 
@@ -19,7 +19,7 @@ The test uses ordinary JSON requests without strict field validation. Create, ge
 | ConfigMap keys | A real create and the Application handler agreed on the sample names. Leading digits, dots, underscores and hyphens were valid. A lone dot, a double-dot prefix, spaces, equals signs, non-ASCII and keys longer than 253 bytes were invalid. The relaxed environment-name validator accepts a leading digit. |
 | Optional Certificate types | A manager and client started and read a namespace with Certificate types registered and no cert-manager API installed. |
 
-Use OpenAPI and CEL for structural and cross-field constraints. Opaque JSON is unavailable to CEL for the required inspection. The [test webhook](../../modules/operator/tests/integration/admission_test.go) demonstrates strict spec decoding, explicit-null checks and semantic validation. Preserving unknown input is necessary for inspection, but cannot reject it by itself. A webhook cannot recover fields pruned earlier.
+Use OpenAPI and CEL for structural and cross-field constraints. Opaque JSON is unavailable to CEL for the required inspection. The [test webhook](../../../../modules/operator/tests/integration/admission_test.go) demonstrates strict spec decoding, explicit-null checks and semantic validation. Preserving unknown input is necessary for inspection, but cannot reject it by itself. A webhook cannot recover fields pruned earlier.
 
 A production admission path would require a trusted serving certificate, registration after the endpoint is ready, bounded fail-closed behavior, certificate renewal, availability during upgrades and safe webhook removal before shutting down the service. This test uses a local TLS listener and disposable trust configuration. It does not install a production webhook.
 

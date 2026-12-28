@@ -1,6 +1,6 @@
 # Contributing
 
-Use English for code, comments, documentation, tests, issues and pull requests. Check the [architecture](docs/architecture.md) and [Application API](docs/specifications/application-api.md) before changing the contract. Discuss compatibility or security changes in a product issue.
+Use English for code, comments, documentation, tests, issues and pull requests. Read the [White Paper](docs/papers/white-paper.md) and [Yellow Paper](docs/papers/yellow-paper.md) before changing the contract. Keep practical documentation under `docs/guides/<language>/`. Maintain one technical specification in the Yellow Paper and put rationale and evidence in its appendices. Discuss compatibility or security changes in a product issue.
 
 ## Local checks
 
@@ -12,7 +12,7 @@ make check
 git diff --check
 ```
 
-The [pull request workflow](.github/workflows/ci.yml) runs the same checks against the proposed commit and checks whitespace against the merge base. The checks cover Markdown links, fixture syntax, module integrity, Go vet, generated files and the disposable API-server experiments. The [dependency guide](docs/dependencies.md) explains how to rerun individual checks.
+The [pull request workflow](.github/workflows/ci.yml) runs the same checks against the proposed commit and checks whitespace against the merge base. The checks cover Markdown links, fixture syntax, module integrity, Go vet, generated files and the disposable API-server experiments. The [dependency guide](docs/papers/appendices/dependencies.md) explains how to rerun individual checks.
 
 The invalid examples are intentionally well-formed documents. The schema under `modules/operator/tests/integration` exists only for tests. Do not install it in a cluster.
 

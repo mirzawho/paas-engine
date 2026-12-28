@@ -1,0 +1,21 @@
+# PaaS Engine documentation
+
+## User guides
+
+- [English](guides/en/README.md) explains what is available and how to read a sample Application.
+
+Each language has its own guide. The technical papers are shared across languages.
+
+## Technical papers
+
+- [White Paper](papers/white-paper.md) explains the deployment problem, product goals, architecture and trust model.
+- [Yellow Paper](papers/yellow-paper.md) is the canonical technical specification. It separates accepted requirements from proposed decisions and measured behavior.
+
+### Technical appendices
+
+- [Dependencies and verification](papers/appendices/dependencies.md) lists pinned tools, test platforms, checksums and reproducible commands.
+- [ADR 0001 — Application contract](papers/appendices/adr/0001-application-contract.md) explains the API choices and alternatives.
+- [ADR 0002 — Configuration revisions](papers/appendices/adr/0002-configuration-revisions.md) explains why the design uses immutable snapshots.
+- [ADR 0003 — Schema and admission](papers/appendices/adr/0003-schema-and-admission.md) records the disposable API-server experiment and its limits.
+
+The Operator is under development. See [Contributing](../CONTRIBUTING.md) to run the repository checks.
