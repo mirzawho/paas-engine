@@ -12,7 +12,7 @@ make check
 git diff --check
 ```
 
-The [pull request workflow](.github/workflows/ci.yml) runs the [same checks](#validation-example) against the proposed commit and checks whitespace against the merge base. The job checks local Markdown links, parses synthetic fixtures and reads the Go module metadata. When new Go packages or generated output are added, include the corresponding tests and generation checks in the same change.
+The [pull request workflow](.github/workflows/ci.yml) runs the same checks against the proposed commit and checks whitespace against the merge base. The job checks local Markdown links, parses synthetic fixtures and reads the Go module metadata. When new Go packages or generated output are added, include the corresponding tests and generation checks in the same change.
 
 The module path should be `github.com/mirzawho/paas-engine/modules/operator`. Parsing the fixtures checks syntax only. The invalid examples are intentionally well-formed documents. There are no Go packages or API-server tests yet.
 
