@@ -1,0 +1,44 @@
+name: Enhancement
+description: Improve an existing feature, interface or workflow.
+labels:
+- enhancement
+body:
+- type: markdown
+  attributes:
+    value: This report is public. Use synthetic data and remove credentials and personal information. For a suspected vulnerability,
+      follow the [security policy](https://github.com/mirzawho/paas-engine/blob/main/.github/SECURITY.md) before sharing any details.
+- type: textarea
+  id: current
+  attributes:
+    label: Current behavior
+    description: Identify the existing feature and describe how it works now.
+  validations:
+    required: true
+- type: textarea
+  id: improvement
+  attributes:
+    label: Proposed improvement
+    description: Show the change with a before and after example.
+  validations:
+    required: true
+- type: textarea
+  id: motivation
+  attributes:
+    label: Motivation
+    description: What is difficult or inefficient about the current behavior?
+  validations:
+    required: true
+- type: textarea
+  id: compatibility
+  attributes:
+    label: Compatibility
+    description: Which existing users, configurations or clients could be affected? State any unknowns.
+  validations:
+    required: true
+- type: textarea
+  id: outcome
+  attributes:
+    label: Expected outcome
+    description: What should a user be able to do more easily after this change?
+  validations:
+    required: true

@@ -16,8 +16,25 @@ The [pull request workflow](.github/workflows/ci.yml) runs the same checks again
 
 The invalid examples are intentionally well-formed documents. The schema under `modules/operator/tests/integration` exists only for tests. Do not install it in a cluster.
 
-## Changes
+## Issues
+
+Use the [issue chooser](https://github.com/mirzawho/paas-engine/issues/new/choose) for public reports. Choose **Bug report** for a failure, **Feature request** for a new capability, **Enhancement** for an existing feature, **Documentation** for a page or example, **Performance** for a measured regression, or **Technical task** for bounded engineering work. Use a blank issue for other public questions.
+
+Follow the [security policy](.github/SECURITY.md) for a suspected vulnerability. Keep details private.
+
+## Pull requests
+
+GitHub fills the default [pull request template](.github/pull_request_template.md) from the default branch. To select a specific template, append `?template=documentation.md` to the pull request creation URL, or use `&template=documentation.md` if the URL already has a query. Replace the filename with the appropriate template.
+
+- [Feature](.github/PULL_REQUEST_TEMPLATE/feature.md) for new behavior.
+- [Bugfix](.github/PULL_REQUEST_TEMPLATE/bugfix.md) for a reproducible defect.
+- [Refactor](.github/PULL_REQUEST_TEMPLATE/refactor.md) for an internal change that preserves behavior.
+- [Documentation](.github/PULL_REQUEST_TEMPLATE/documentation.md) for guides, papers and examples.
+- [Performance](.github/PULL_REQUEST_TEMPLATE/performance.md) for measured improvements.
+- [Maintenance](.github/PULL_REQUEST_TEMPLATE/maintenance.md) for tooling, dependencies and repository upkeep.
+
+With GitHub CLI, use `gh pr create --template documentation.md` and complete the resulting body. For a prepared description, use `gh pr create --body-file path/to/description.md`.
 
 Work on a topic branch and open a focused pull request. Include behavior tests for code changes. Keep examples, generated files and documentation consistent with the code. Explain new dependencies and changes to public behavior. List the tested commit, commands, results and any gaps. Request independent review of the current revision and rerun affected checks after edits.
 
-Use synthetic data and disposable test environments. Keep credentials, kubeconfigs, private configuration and application data out of commits, logs and reports. Report suspected security vulnerabilities privately to the maintainers.
+Use synthetic data and disposable test environments. Keep credentials, kubeconfigs, private configuration and application data out of commits, logs and reports.

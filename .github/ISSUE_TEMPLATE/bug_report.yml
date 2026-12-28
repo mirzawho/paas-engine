@@ -1,0 +1,63 @@
+name: Bug report
+description: Report behavior that differs from the documented contract.
+labels:
+- bug
+body:
+- type: markdown
+  attributes:
+    value: This report is public. Use synthetic data and remove credentials and personal information. For a suspected vulnerability,
+      follow the [security policy](https://github.com/mirzawho/paas-engine/blob/main/.github/SECURITY.md) before sharing any details.
+- type: input
+  id: version
+  attributes:
+    label: Affected version
+    description: Give the release tag or exact commit you tested.
+  validations:
+    required: true
+- type: textarea
+  id: environment
+  attributes:
+    label: Environment
+    description: Include the platform, architecture, tool versions and Kubernetes version if relevant.
+  validations:
+    required: true
+- type: textarea
+  id: steps
+  attributes:
+    label: Steps to reproduce
+    description: Start from a clean checkout or disposable test environment. Include the smallest synthetic input and the
+      commands you ran.
+  validations:
+    required: true
+- type: textarea
+  id: expected
+  attributes:
+    label: Expected behavior
+    description: What did you expect? Link the relevant documentation if available.
+  validations:
+    required: true
+- type: textarea
+  id: observed
+  attributes:
+    label: Observed behavior
+    description: What happened instead? Include the first failing step and exit code when available.
+  validations:
+    required: true
+- type: dropdown
+  id: frequency
+  attributes:
+    label: Reproducibility
+    description: How often does this happen with the same input?
+    options:
+    - Every attempt
+    - Intermittently
+    - Once so far
+    - Unable to reproduce again
+  validations:
+    required: true
+- type: textarea
+  id: logs
+  attributes:
+    label: Sanitized logs
+    description: Paste only relevant excerpts. Remove tokens, Secret data, kubeconfigs, private names and addresses.
+    render: text

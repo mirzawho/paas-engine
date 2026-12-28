@@ -1,10 +1,14 @@
 /.agents
+/.codex
+/AGENTS.md
 .git
 .env
 .env.*
 kubeconfig
 *.kubeconfig
 **/.agents
+**/.codex
+**/AGENTS.md
 **/.env
 **/.env.*
 **/*.kubeconfig

@@ -1,0 +1,42 @@
+name: Feature request
+description: Propose a new capability for a use case the product cannot currently support.
+labels:
+- type:feature
+body:
+- type: markdown
+  attributes:
+    value: This report is public. Use synthetic data and remove credentials and personal information. For a suspected vulnerability,
+      follow the [security policy](https://github.com/mirzawho/paas-engine/blob/main/.github/SECURITY.md) before sharing any details.
+- type: textarea
+  id: problem
+  attributes:
+    label: Problem
+    description: What is missing today?
+  validations:
+    required: true
+- type: textarea
+  id: use_case
+  attributes:
+    label: Use case
+    description: Who needs this capability and what are they trying to accomplish?
+  validations:
+    required: true
+- type: textarea
+  id: capability
+  attributes:
+    label: Proposed capability
+    description: Describe the desired behavior with a small example.
+  validations:
+    required: true
+- type: textarea
+  id: alternatives
+  attributes:
+    label: Alternatives
+    description: Which existing tools or workarounds have you considered? Explain any trade-offs.
+- type: textarea
+  id: benefit
+  attributes:
+    label: Expected benefit
+    description: How would you recognize a successful outcome?
+  validations:
+    required: true

@@ -1,0 +1,49 @@
+name: Technical task
+description: Describe a bounded engineering change with a verifiable outcome.
+labels:
+- type:chore
+body:
+- type: markdown
+  attributes:
+    value: This report is public. Use synthetic data and remove credentials and personal information. For a suspected vulnerability,
+      follow the [security policy](https://github.com/mirzawho/paas-engine/blob/main/.github/SECURITY.md) before sharing any details.
+- type: textarea
+  id: objective
+  attributes:
+    label: Objective
+    description: What technical problem should this work solve?
+  validations:
+    required: true
+- type: textarea
+  id: scope
+  attributes:
+    label: Technical scope
+    description: Identify the affected components and intended changes.
+  validations:
+    required: true
+- type: textarea
+  id: non_goals
+  attributes:
+    label: Non-goals
+    description: What should remain outside the change?
+  validations:
+    required: true
+- type: textarea
+  id: criteria
+  attributes:
+    label: Acceptance criteria
+    description: List observable outcomes that define completion.
+  validations:
+    required: true
+- type: textarea
+  id: dependencies
+  attributes:
+    label: Dependencies
+    description: Link any public prerequisites or describe required tools and versions. Leave blank if none.
+- type: textarea
+  id: validation
+  attributes:
+    label: Validation requirements
+    description: Specify commands, test cases and expected results, including failure cases where useful.
+  validations:
+    required: true
