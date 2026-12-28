@@ -4,24 +4,15 @@ Use English for code, comments, documentation, tests, issues and pull requests. 
 
 ## Local checks
 
-Use Git, Make, Go 1.27 and Python 3 with PyYAML for the fixture checks. From the repository root run
+Use Git, Make, Go 1.27 and Python 3 with PyYAML 6.0.3. From the repository root run
 
 ```sh
 make help
-(cd modules/operator && go mod edit -json)
+make check
 git diff --check
-python3 - <<'PY'
-import json
-from pathlib import Path
-import yaml
-
-fixtures = Path("modules/operator/tests/testdata/contracts")
-for path in fixtures.glob("*.yaml"):
-    yaml.safe_load(path.read_text())
-for path in fixtures.glob("*.json"):
-    json.loads(path.read_text())
-PY
 ```
+
+The [pull request workflow](.github/workflows/ci.yml) runs the same checks against the proposed commit and checks whitespace against the merge base. The job checks local Markdown links, parses synthetic fixtures and reads the Go module metadata. When new Go packages or generated output are added, include the corresponding tests and generation checks in the same change.
 
 The module path should be `github.com/mirzawho/paas-engine/modules/operator`. Parsing the fixtures checks syntax only. The invalid examples are intentionally well-formed documents. There are no Go packages or API-server tests yet.
 
