@@ -1,0 +1,33 @@
+name: Documentation
+description: Report an inaccurate, missing or confusing explanation or example.
+labels:
+- documentation
+body:
+- type: markdown
+  attributes:
+    value: This report is public. Use synthetic data and remove credentials and personal information. For a suspected vulnerability,
+      follow the [security policy](https://github.com/mirzawho/paas-engine/blob/main/.github/SECURITY.md) before sharing any details.
+- type: input
+  id: page
+  attributes:
+    label: Affected page
+    description: Give the URL or repository path and section. For missing content, name the closest page.
+  validations:
+    required: true
+- type: textarea
+  id: problem
+  attributes:
+    label: Documentation problem
+    description: Quote the relevant passage or describe what is missing.
+  validations:
+    required: true
+- type: textarea
+  id: correction
+  attributes:
+    label: Suggested correction
+    description: Explain what the page should say or show.
+- type: textarea
+  id: context
+  attributes:
+    label: Context
+    description: Include the version, reader goal or example you tried.

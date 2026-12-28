@@ -1,0 +1,44 @@
+name: Performance
+description: Report a measurable slowdown or excessive resource use.
+labels:
+- enhancement
+body:
+- type: markdown
+  attributes:
+    value: This report is public. Use synthetic data and remove credentials and personal information. For a suspected vulnerability,
+      follow the [security policy](https://github.com/mirzawho/paas-engine/blob/main/.github/SECURITY.md) before sharing any details.
+- type: textarea
+  id: workload
+  attributes:
+    label: Workload
+    description: Describe input size, request rate, concurrency, duration and data shape.
+  validations:
+    required: true
+- type: textarea
+  id: environment
+  attributes:
+    label: Test environment
+    description: Include revision, hardware, platform, relevant tool versions and resource limits.
+  validations:
+    required: true
+- type: textarea
+  id: observed
+  attributes:
+    label: Observed measurements
+    description: Give units, sample count and variability. Include a comparable baseline when available.
+  validations:
+    required: true
+- type: textarea
+  id: expected
+  attributes:
+    label: Expected performance
+    description: Specify a target or previous result and explain the comparison.
+  validations:
+    required: true
+- type: textarea
+  id: benchmark
+  attributes:
+    label: Benchmark instructions
+    description: Provide reproducible commands, synthetic inputs, warm-up, repetitions and the measurement method.
+  validations:
+    required: true
