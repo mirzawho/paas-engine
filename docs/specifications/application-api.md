@@ -181,8 +181,8 @@ The Operator manages one container per Pod with one optional port and one option
 
 | Question | Required evidence or decision |
 | --- | --- |
-| Can the real schema preserve absent, explicit null, arbitrary JSON, duplicates, and exact large numbers? | The experiment preserved these inputs in ordinary JSON requests. Other encodings and arbitrary-precision decimals need separate evidence. |
-| Which env and ConfigMap-key inputs are accepted, including UTF-8, NUL, and escaped controls? | The value semantics remain accepted; see the tested cases and malformed wire input limitation in the schema report. |
+| Which JSON values survived API-server storage? | On Kubernetes 1.37.0, ordinary JSON requests preserved omitted values, explicit null, empty strings, booleans, nested arrays and objects, ordered duplicates, and the integer `9007199254740993`. Arbitrary-precision decimals, other encodings and typed controller decoding remain unverified. |
+| Which environment values and ConfigMap keys passed validation? | The test webhook rejected direct NUL and invalid keys. Escaped controls inside structured JSON survived storage. Kubernetes replaced malformed UTF-8 bytes before admission. See the [tested key cases](../adr/0003-schema-and-admission.md#admission). |
 | Which mechanism rejects unknown or otherwise invalid opaque fields before storage? | The experiment used a structural schema, CEL and a temporary validating webhook. Production deployment requires TLS, bootstrap and availability checks. |
 | How are registry Secret existence/type and domain collisions surfaced? | Define the admission and runtime boundary, preserving pre-storage rejection of malformed fields and no mutation of foreign objects. |
 | What is the image pull policy for mutable tags and `latest`? | Check the digest from an actual image pull. |
