@@ -2,8 +2,8 @@
 
 help:
 	@printf '%s\n' 'make help  Show available commands.' \
-		'make check Validate links, fixtures and module metadata.'
+		'make check Validate documentation, generated files and API behavior.'
 
 check:
 	python3 scripts/check-docs.py
-	go -C modules/operator mod edit -json
+	$(MAKE) -C modules/operator check

@@ -1,0 +1,56 @@
+# Operator development dependencies
+
+The [schema experiment](adr/0003-schema-and-admission.md) uses a disposable API server and etcd. Its CRD and validation handler are test inputs. There is no deployable Operator.
+
+## Toolchain
+
+| Component | Version | Purpose |
+| --- | --- | --- |
+| Go | 1.27.5 | Compile and test the module |
+| Kubernetes API, apimachinery, client-go and apiextensions-apiserver | v0.37.4 | Client types, quantities, discovery and custom resources |
+| controller-runtime | v0.25.3 | Manager, client, admission and envtest |
+| cert-manager | v1.22.0 | Certificate API types only |
+| distribution/reference | v0.6.0 | Image reference parsing |
+| controller-gen | v0.23.0 | Generate the experimental CRD and deep copies |
+| setup-envtest | v0.25.3 | Fetch and verify the test binaries |
+| Kustomize | v5.8.3 | Verify the manifest tool version |
+
+The Kubernetes modules, controller-runtime, controller-gen and setup-envtest require Go 1.26.0. Kustomize requires Go 1.27.0, cert-manager requires Go 1.27.4 and distribution/reference requires Go 1.20.
+
+The [module](../modules/operator/go.mod) and [checksums](../modules/operator/go.sum) pin the test graph. The selected Kubernetes modules in the v0.37 family resolve to v0.37.4. The separately versioned network proxy client and utility libraries have their own versions. The [Makefile](../modules/operator/Makefile) pins tool commands separately from the module graph.
+
+The test server uses Kubernetes **1.37.0**. The [pinned release index](https://raw.githubusercontent.com/kubernetes-sigs/controller-tools/9fc0e5d79909a49a48698ca4fd58cc144afb195b/envtest-releases.yaml) provides that version for Darwin arm64 and Linux amd64. It has no 1.37.4 archive. Client module versions do not establish server compatibility. The local run used Darwin arm64, kube-apiserver v1.37.0 and etcd 3.7.0. No distribution or 1.37.4 compatibility claim follows from this test.
+
+## Verification
+
+Run the following commands from `modules/operator` in a Git checkout. Go verifies the module checksums and the pinned helper verifies downloaded archives against the index. The test target sets `KUBEBUILDER_ASSETS` for the process and refuses to use an existing cluster.
+
+```sh
+export GOTOOLCHAIN=go1.27.5
+go mod tidy -diff
+go list -m all
+go mod verify
+make tools
+go test -c -o /dev/null ./tests/integration
+make generate
+make generate
+git diff --exit-code -- tests/integration/v1alpha1
+make test-integration
+```
+
+For the full local and CI checks run `make check` at the repository root. See [Contributing](../CONTRIBUTING.md) for documentation prerequisites. Run `make -C modules/operator check` to run the Go checks alone.
+
+## Integrity and updates
+
+The pinned index lists these SHA-512 digests for the 1.37.0 archives.
+
+- Darwin arm64 `fb38cfacdd71b5e97a4d4cceac861af5f55069cf783f0e49cf181bfc32eb3e557c2091a534dc5d38f1b92c5ba142bc1979f215a5385b3630ea6a661be6fa161b`
+- Linux amd64 `1d1c453633b72c161a5d5a886cde7ac850be1a2ac796a9e1d4ffacacc64868295bdd2d57aa66cd0c158f5ce510f5dfe3fbc61ac21bd3dcfb875bd70658aa663a`
+
+The versioned tools resolved through Go with the following module sums.
+
+- `sigs.k8s.io/controller-tools@v0.23.0` `h1:GFmPTaHSyje/kZv/4XOdR1v3rWz0/OJixwpPnGyV4Sw=`
+- `sigs.k8s.io/controller-runtime/tools/setup-envtest@v0.25.3` `h1:6SzrgDmf8YueQ3IbX2cNQsg2Jkmy8FzP9dwWYYE7Vb8=`
+- `sigs.k8s.io/kustomize/kustomize/v5@v5.8.3` `h1:SJXKgCEb4Ru+8PrhwQ+ORAASc2rPWBneHjh4fKTXPWY=`
+
+When upgrading, check upstream release tags and required Go versions. Resolve the module graph with `go mod tidy` and inspect the selected Kubernetes minor versions. Verify the tool sums with `go mod download -json module@version`. Update the pinned asset index, archive version and expected server identity together when changing test targets. Regenerate and review the schema, repeat the verification commands and record actual results. Test real clusters separately for runtime behavior.
