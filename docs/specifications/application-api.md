@@ -49,7 +49,7 @@ The image pull policy proposal is `IfNotPresent` for fixed references. Behavior 
 
 ## Environment values and precedence
 
-The accepted contract preserves raw JSON meaning until the final container environment string is produced. It must not pass a JSON number through `float64`. The representation requires API-server round-trip tests.
+The accepted contract preserves raw JSON meaning until the final container environment string is produced. It must not pass a JSON number through `float64`. The [API-server experiment](../adr/0003-schema-and-admission.md) covers persistence, pruning and admission limits.
 
 | Input | Required result |
 | --- | --- |
@@ -75,7 +75,7 @@ Effective values are computed in this order:
 3. Use only the winning inline candidate's `overwrite` flag. If no shared baseline exists, apply the inline value. If a baseline exists, a winner with `overwrite: false` leaves the shared value and source class in place; `overwrite: true` replaces it. An earlier duplicate's flag has no effect.
 4. Never modify a shared ConfigMap or Secret. Never copy a selected Secret value into a ConfigMap. Preserve source sensitivity in the immutable application snapshot and Pod references.
 
-Direct final text must be valid UTF-8 without NUL. Structured JSON may contain control characters when their serialized text safely escapes them. The proposed environment-name and ConfigMap-key validation rule is their intersection; exact edge cases require API-server tests. Reject invalid effective keys; never skip them silently.
+Direct final text must be valid UTF-8 without NUL. Structured JSON may contain control characters when their serialized text safely escapes them. The proposed environment-name and ConfigMap-key rule uses their intersection. The experiment covers the relaxed Kubernetes environment-name rule and ConfigMap keys. Reject invalid effective keys; never skip them silently.
 
 For example, if an ordered Secret source provides `PASSWORD=synthetic-shared-secret` and the inline ordinary candidate is `PASSWORD=fallback` with `overwrite: false`, the effective value remains the shared Secret, keeps Secret sensitivity, and does not modify the source. If a ConfigMap source and a later Secret source both provide `MODE`, the later Secret wins and remains Secret-classified. The `environment-precedence.json` fixture records these cases, duplicate grouping, and a case where an earlier duplicate's `overwrite: true` must not override the final winner's `false`.
 

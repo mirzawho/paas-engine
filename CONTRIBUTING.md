@@ -4,7 +4,7 @@ Use English for code, comments, documentation, tests, issues and pull requests. 
 
 ## Local checks
 
-Use Git, Make, Go 1.27 and Python 3 with PyYAML 6.0.3. From the repository root run
+Use a Git checkout, Make, Go 1.27.5 and Python 3 with PyYAML 6.0.3. The first run downloads pinned tools and disposable Kubernetes binaries. From the repository root run
 
 ```sh
 make help
@@ -12,9 +12,9 @@ make check
 git diff --check
 ```
 
-The [pull request workflow](.github/workflows/ci.yml) runs the same checks against the proposed commit and checks whitespace against the merge base. The job checks local Markdown links, parses synthetic fixtures and reads the Go module metadata. When new Go packages or generated output are added, include the corresponding tests and generation checks in the same change.
+The [pull request workflow](.github/workflows/ci.yml) runs the same checks against the proposed commit and checks whitespace against the merge base. The checks cover Markdown links, fixture syntax, module integrity, Go vet, generated files and the disposable API-server experiments. The [dependency guide](docs/dependencies.md) explains how to rerun individual checks.
 
-The module path should be `github.com/mirzawho/paas-engine/modules/operator`. Parsing the fixtures checks syntax only. The invalid examples are intentionally well-formed documents. There are no Go packages or API-server tests yet.
+The invalid examples are intentionally well-formed documents. The schema under `modules/operator/tests/integration` exists only for tests. Do not install it in a cluster.
 
 ## Changes
 

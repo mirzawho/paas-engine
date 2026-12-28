@@ -1,6 +1,6 @@
 # Application Operator architecture
 
-This document describes the intended design. The [Application API](specifications/application-api.md) distinguishes required behavior from proposed defaults. The repository currently contains the Go module declaration and contract fixtures.
+This document describes the intended design. The [Application API](specifications/application-api.md) distinguishes required behavior from proposed defaults. The repository includes a disposable schema and API-server tests in the Operator module.
 
 ## Execution model
 
@@ -20,7 +20,7 @@ The Operator should run as a non-root identity with least-privilege RBAC. Diagno
 
 ## Module layout
 
-`modules/operator` is the only Go module. Its `tests/testdata/contracts` directory contains synthetic inputs and expected results. The intended package responsibilities are
+`modules/operator` is the only Go module. Its `tests/testdata/contracts` directory contains synthetic inputs and expected results. The [schema experiment](adr/0003-schema-and-admission.md) uses a temporary API server and etcd instance. The intended package responsibilities are
 
 - `api/v1alpha1` for persisted types and scheme registration.
 - `cmd/manager` for configuration, controller setup, health checks and startup.
