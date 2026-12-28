@@ -15,6 +15,8 @@ The [schema experiment](adr/0003-schema-and-admission.md) uses a disposable API 
 | setup-envtest | v0.25.3 | Fetch and verify the test binaries |
 | Kustomize | v5.8.3 | Verify the manifest tool version |
 
+The Kubernetes modules, controller-runtime, controller-gen and setup-envtest require Go 1.26.0. Kustomize requires Go 1.27.0, cert-manager requires Go 1.27.4 and distribution/reference requires Go 1.20.
+
 The [module](../modules/operator/go.mod) and [checksums](../modules/operator/go.sum) pin the test graph. The selected Kubernetes modules in the v0.37 family resolve to v0.37.4. The separately versioned network proxy client and utility libraries have their own versions. The [Makefile](../modules/operator/Makefile) pins tool commands separately from the module graph.
 
 The test server uses Kubernetes **1.37.0**. The [pinned release index](https://raw.githubusercontent.com/kubernetes-sigs/controller-tools/9fc0e5d79909a49a48698ca4fd58cc144afb195b/envtest-releases.yaml) provides that version for Darwin arm64 and Linux amd64. It has no 1.37.4 archive. Client module versions do not establish server compatibility. The local run used Darwin arm64, kube-apiserver v1.37.0 and etcd 3.7.0. No distribution or 1.37.4 compatibility claim follows from this test.

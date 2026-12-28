@@ -22,7 +22,7 @@ The status column separates accepted constraints from proposed defaults. Admissi
 
 | Field | Type and default | Contract rule | Status |
 | --- | --- | --- |
-| `spec.image` | Required string | Nonempty, syntactically valid image reference. Admission does not contact a registry. A syntactically valid but unavailable image is an execution failure. Use a pinned digest when reproducible bytes are required. | Accepted behavior; parser implementation pending evidence |
+| `spec.image` | Required string | Nonempty, syntactically valid image reference. Admission does not contact a registry. A syntactically valid but unavailable image is an execution failure. Use a pinned digest when reproducible bytes are required. | Required behavior. The experiment tested image parsing. |
 | `spec.resources.cpu` | Required string | Parse as Kubernetes `resource.Quantity`; at least `100m`. | Accepted |
 | `spec.resources.memory` | Required string | Parse as Kubernetes `resource.Quantity`; at least `64Mi`. | Accepted |
 | `spec.replicas` | Optional integer; proposed default `1` | If present, positive `int32`; zero is unsupported. No autoscaling. | Proposed |
@@ -32,8 +32,8 @@ The status column separates accepted constraints from proposed defaults. Admissi
 | `spec.strategy` | Optional enum; proposed default `rolling` | `rolling` or `replace`. `replace` allows downtime and does not promise exactly-once execution. | Proposed |
 | `spec.probe.startup.path` | Optional absolute HTTP path | Uses `spec.port`. The proposal rejects a probe when `port` is absent. | Accepted shape; requires-port rule and timing defaults proposed |
 | `spec.probe.readiness.path` | Optional absolute HTTP path | Uses `spec.port`. The proposal rejects a probe when `port` is absent. | Accepted shape; requires-port rule and timing defaults proposed |
-| `spec.envFrom` | Ordered list; optional | Supported shared-source input. Each item has exactly one `configMapRef.name` or `secretRef.name`, in the same namespace. Referenced sources and effective keys are required; an existing empty source is valid. No `optional`, prefix, or key-selection field. Read ConfigMap `Data`, never `BinaryData`. | Supported feature accepted; edge-case representation must be proved |
-| `spec.env` | Ordered list; optional | Preserve absent/null/empty, exact JSON numbers, arrays/objects, duplicate order, Secret classification, and winner-only overwrite as specified below. | Required semantics accepted; API-server proof pending |
+| `spec.envFrom` | Ordered list; optional | Supported shared-source input. Each item has exactly one `configMapRef.name` or `secretRef.name`, in the same namespace. Referenced sources and effective keys are required; an existing empty source is valid. No `optional`, prefix, or key-selection field. Read ConfigMap `Data`, never `BinaryData`. | Ordered references tested. Runtime resolution remains unimplemented. |
+| `spec.env` | Ordered list; optional | Preserve absent/null/empty, exact JSON numbers, arrays/objects, duplicate order, Secret classification, and winner-only overwrite as specified below. | Required semantics. See the [API-server results](../adr/0003-schema-and-admission.md). |
 
 CPU and memory are strings so the public shape is simple and Kubernetes quantity parsing remains exact. Requests equal limits for the single container, per replica. There are no hidden resource defaults or invented business quotas. The initial minimum example uses `100m` CPU and `128Mi` memory; `64Mi` remains the minimum accepted memory.
 
@@ -175,15 +175,15 @@ spec:
 
 The [no-port fixture](../../modules/operator/tests/testdata/contracts/worker.yaml) uses a pinned image digest and omits HTTP probes. It illustrates the worker manifest shape using nginx as a schema example. The [precedence examples](../../modules/operator/tests/testdata/contracts/environment-precedence.json) include expected results for synthetic inputs.
 
-## Scope and open questions
+## Scope and validation limits
 
 The Operator manages one container per Pod with one optional port and one optional domain. The [architecture](../architecture.md) describes the security and lifecycle boundaries. A normal uninstall must preserve CRDs, Applications, workloads, shared data and the installation namespace.
 
 | Question | Required evidence or decision |
 | --- | --- |
-| Can the real schema preserve absent, explicit null, arbitrary JSON, duplicates, and exact large numbers? | Compare raw create, get and update responses against the generated schema. |
-| Which env and ConfigMap-key inputs are accepted, including UTF-8, NUL, and escaped controls? | The value semantics remain accepted; verify the exact representable inputs against the selected API server. |
-| Which mechanism rejects unknown or otherwise invalid opaque fields before storage? | Test structural schema and CEL with ordinary clients. A validating webhook would require TLS, bootstrap and availability checks. |
+| Can the real schema preserve absent, explicit null, arbitrary JSON, duplicates, and exact large numbers? | The experiment preserved these inputs in ordinary JSON requests. Other encodings and arbitrary-precision decimals need separate evidence. |
+| Which env and ConfigMap-key inputs are accepted, including UTF-8, NUL, and escaped controls? | The value semantics remain accepted; see the tested cases and malformed wire input limitation in the schema report. |
+| Which mechanism rejects unknown or otherwise invalid opaque fields before storage? | The experiment used a structural schema, CEL and a temporary validating webhook. Production deployment requires TLS, bootstrap and availability checks. |
 | How are registry Secret existence/type and domain collisions surfaced? | Define the admission and runtime boundary, preserving pre-storage rejection of malformed fields and no mutation of foreign objects. |
 | What is the image pull policy for mutable tags and `latest`? | Check the digest from an actual image pull. |
 | Are rolling/replace, replica, TLS redirect, and retained issued-Secret proposals acceptable? | Validate rollout, routing and certificate cleanup behavior in a disposable cluster. |

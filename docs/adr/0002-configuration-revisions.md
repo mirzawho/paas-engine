@@ -47,6 +47,6 @@ For cap-full recovery, an administrator may temporarily raise `--max-config-revi
 
 ## Open evidence and design decision
 
-- Test the API representation needed to preserve null/absent and exact JSON values before any snapshot implementation begins.
+- Use the tested API representation for input presence and exact numbers. Verify snapshot serialization separately.
 - Rollout tests must prove a failed target leaves the prior healthy workload on its original immutable snapshot, and that GC only deletes demonstrably unreferenced revisions.
 - The cap and recovery procedure need validation under repeated rollout failures. Any change must retain safe recovery, source sensitivity, and current/old workload consistency.
