@@ -1,10 +1,10 @@
 # ADR 0003 — Application schema and admission
 
-**Status** Experimental evidence from Kubernetes 1.37.0. The [API contract](../../yellow-paper.md) remains a proposal. The [dependencies](../dependencies.md) and [integration tests](../../../../modules/operator/tests/integration/schema_spike_test.go) reproduce these observations.
+**Status** Experimental evidence from Kubernetes 1.37.0. The [Yellow Paper](../../yellow-paper.md) distinguishes required behavior from pending decisions. The [dependencies](../dependencies.md) and [integration tests](../../../../modules/operator/tests/integration/schema_spike_test.go) reproduce these observations.
 
 ## Representation
 
-Use a structural schema with atomic lists for `env` and `envFrom`. Preserve the original JSON for environment values and the type-sensitive `secret` classifier. Decode the wire data with number preservation and explicit field presence. A plain pointer cannot distinguish an absent value from JSON null. The generator's JSON type is useful for describing opaque data, but its zero value alone cannot represent that distinction.
+The experiment used a structural schema with atomic lists for `env` and `envFrom`. Preserve the original JSON for environment values and the type-sensitive `secret` classifier. Decode the wire data with number preservation and explicit field presence. A plain pointer cannot distinguish an absent value from JSON null. The generator's JSON type is useful for describing opaque data, but its zero value alone cannot represent that distinction.
 
 The test uses ordinary JSON requests without strict field validation. Create, get, update and a second get preserved the omitted value, explicit null, empty string, booleans, ordered duplicate names, mixed classifier types, ordered sources and the integer `9007199254740993` in both direct and nested values. Structured JSON with escaped NUL survived the round trip. This covers the tested inputs, not arbitrary-precision decimals, every client encoding or a typed controller implementation.
 

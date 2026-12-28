@@ -1,14 +1,16 @@
 # PaaS Engine user guide
 
-## What is PaaS Engine?
+## Can I install PaaS Engine?
 
-PaaS Engine aims to simplify running a containerized application on Kubernetes. Instead of managing several Kubernetes resources yourself, you describe your application using a small Application manifest.
+PaaS Engine is still in development. There is no release, installable Application resource or controller. The examples below explain the proposed interface. You can read them without a Kubernetes cluster.
 
-## Getting started
+## What would I need to run an application?
 
-**Not yet available for installation.** PaaS Engine is currently under development. There is no installable Operator, published image or supported release. Do not apply the experimental CRD or test manifests to a production cluster.
+Start with a container image that already runs your application. Decide how much CPU and memory each copy needs and whether it serves traffic. For example, a web server might listen on port 80.
 
-The following example illustrates the intended experience. It is not an installation or deployment command.
+### Read a web application example
+
+The following example describes Nginx in a namespace called `demo`. It is for illustration only. Applying it today will fail on a cluster without the Application API.
 
 ```yaml
 apiVersion: paas.mhmirzaei.ir/v1alpha1
@@ -24,12 +26,21 @@ spec:
   port: 80
 ```
 
-The intended workflow is to install the Operator on a supported Kubernetes cluster, choose an existing container image, describe the application's resources and optional port, and submit the manifest. The Operator will manage the required resources and report whether the application is ready.
+- **Name and namespace** identify the application. The namespace must already exist.
+- **Image** tells Kubernetes what to run. The `stable` tag can change. A digest identifies a specific image.
+- **CPU and memory** are per copy. Here, `100m` means one tenth of a CPU and `128Mi` means 128 mebibytes.
+- **Port** requests a Service within the cluster. Choose the port the image already listens on. Changing this number will not change the web server's settings.
 
-Installation, configuration, upgrades and troubleshooting instructions will be published here as the corresponding capabilities become available. There are no supported installation steps to follow today.
+## How would I make it reachable by name?
 
-## Where to go next
+A domain would request a route to the Service. For example, with a domain allocated by your administrator, you would add `domain: web.example.test` under `spec` alongside `port`. This example name is reserved for documentation. A domain alone does not set up DNS or enable HTTPS.
 
-- [Documentation index](../../README.md)
-- [White Paper](../../papers/white-paper.md), for a product and architecture overview.
-- [Contributing](../../../CONTRIBUTING.md), if you want to run the current source validation checks.
+## What if my application runs in the background?
+
+A worker that reads jobs from a queue may need no incoming traffic. Leave out both `port` and `domain`. The Operator would create neither a Service nor an Ingress. Use your cluster's network policies if you need to restrict traffic.
+
+## Further reading
+
+- [Documentation index](../../README.md) for guides and technical papers.
+- [White Paper](../../papers/white-paper.md) for the product design.
+- [Yellow Paper](../../papers/yellow-paper.md) for the Application fields and examples.

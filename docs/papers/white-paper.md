@@ -1,31 +1,65 @@
 # White Paper — PaaS Engine
 
-**Status:** Design proposal. The repository contains experimental API-server tests but no runnable Operator. The [Yellow Paper](yellow-paper.md) distinguishes required behavior from proposed defaults and records the technical contract.
+## Abstract
 
-## Motivation and purpose
+PaaS Engine proposes a small application interface for running existing container images on Kubernetes. An application author describes the workload, its configuration and how it should be reached. An Operator translates that intent into Kubernetes resources and reports whether the requested version is running. Kubernetes remains responsible for executing the workload and storing its state.
 
-Running an existing container image on Kubernetes involves several resources and their lifecycles. PaaS Engine aims to offer a smaller, declarative application interface while keeping Kubernetes as the execution and state-management platform. It is intended to simplify application deployment without replacing Kubernetes, exposing arbitrary workload configuration, or introducing another state store.
+This paper describes the intended system. The repository contains contract examples and API-server experiments. There is no runnable Operator or release. The [Yellow Paper](yellow-paper.md) identifies the agreed requirements, proposals and limits of the evidence.
+
+## The deployment problem
+
+A simple web application can require a Deployment, a Service, an Ingress and several configuration objects. Each resource has a separate lifecycle. A change to one can affect the others long after the original request succeeds.
+
+Consider a new image that expects a different configuration. If the rollout stalls, the previous version may still serve traffic. A replacement Pod for that version must receive the configuration it understands. Updating a shared setting in place can break that relationship. A deployment interface should preserve it and explain which version is healthy.
+
+## Motivation and objectives
+
+Application authors need a short description of what to run. Cluster administrators need control over permissions, exposure and operational policy. Both need a way to inspect the same deployment through ordinary Kubernetes tools.
+
+The product vision is a common Application resource that a person or a client can submit directly. An author can start with a worker and add a network endpoint when needed. A separate client can observe the outcome without maintaining a second account of the workload.
 
 ## Design principles
 
-The Application API should remain small and predictable. The Operator should use native Kubernetes ownership and reconciliation mechanisms, preserve healthy workloads during failures, and provide honest readiness and bounded diagnostics. Its security guarantees must match its documented trust model.
+**Keep the interface small.** Express the choices that distinguish applications. Leave cluster policy with administrators and use Kubernetes primitives for execution.
 
-## Execution model
+**Make the desired state durable.** The controller should be able to reconstruct its work after a restart from the Application and the resources it owns.
 
-Kubernetes stores desired state and observed status. The Operator watches namespaced Applications across existing and future namespaces. It uses the Application UID to distinguish replacements and keeps same-name applications in different namespaces independent. Users supply an existing image. Any external client can submit the same Application and observe its status.
+**Protect working deployments.** Keep the configuration of a running version stable. Treat a failed update as a visible result and allow a corrected request to converge.
 
-One Deployment runs one application container per Pod. A port adds a Service. A domain adds an Ingress with a single host and a prefix route for `/`. The installation supplies the Ingress class. HTTP-only operation requires no cert-manager installation. Optional TLS uses an explicitly configured ClusterIssuer.
+**Report what can be observed.** Distinguish a stored request from a completed rollout. State the limits of each readiness signal and of the evidence behind compatibility claims.
 
-The Operator verifies ownership before writing, preserves unrelated fields and uses Kubernetes garbage collection where possible. Failed updates must preserve the previous healthy workload and its configuration. [Immutable configuration revisions](appendices/adr/0002-configuration-revisions.md) describe recovery after a restart. Readiness applies to the current Application generation.
+## System architecture
 
-The design excludes image building, a registry service, a separate deployment API, billing, a UI, persistent volumes and backups, autoscaling, multi-domain routing, tenant networking and automatic rollback. It needs no separate database or message broker.
+| Participant | Responsibility |
+| --- | --- |
+| Application author or client | Provide an existing image, resources and configuration. Choose whether the application needs a network endpoint. |
+| Kubernetes API server | Store the namespaced Application, its status and the resources used to run it. |
+| Application Operator | Observe changes, reconcile owned resources and report the outcome for the requested version. |
+| Kubernetes workload and network controllers | Run Pods, manage rollouts and direct traffic through configured services and routes. |
+| Cluster administrator | Set access policy, supply the routing infrastructure and decide whether to enable certificate management. |
 
-## Security and operation
+The Operator observes existing and new namespaces. Namespaces belong to the cluster administrator. Applications with the same name in different namespaces run independently. Kubernetes assigns an identity to each instance so that deleting and recreating an Application cannot transfer ownership by name alone.
 
-The proposed trust model assumes trusted namespace administrators. Creating an Application can launch code and consume same-namespace Secrets. Namespace scope alone cannot provide hostile-tenant isolation. Workloads must disable automatic ServiceAccount token mounting and cannot request privileged or host access through this API.
+## Kubernetes execution model
 
-The Operator should run as a non-root identity with least-privilege RBAC. Diagnostic output must exclude environment values, Secret contents, credentials and raw objects. Metrics require authenticated access and bounded labels. Monitoring is optional. Ordinary uninstall preserves the CRD, Applications, workloads, shared data and installation namespace. Purge requires a separate explicit operation.
+A Deployment runs replicas of one application container. A worker can run without a Service. Declaring a port adds a Service for cluster traffic. An optional domain requests an Ingress through the cluster's chosen ingress class. HTTP operation requires no certificate manager. The proposed TLS integration depends on an explicit installation choice.
 
-## Further reading
+The Operator compares the requested state with current resources whenever relevant inputs change. Kubernetes handles scheduling, Pod replacement and rollout progress. The Operator reports the result through the Application so clients can see whether the requested version has converged.
 
-The [Yellow Paper](yellow-paper.md) contains the detailed API contract, validation rules, environment precedence, failure semantics and technical evidence. See the [user guide](../guides/en/README.md) for product availability and practical usage information.
+## Security and trust
+
+The proposed trust model assumes trusted namespace administrators. Permission to create an Application can allow a user to run code and consume Secrets in that namespace. The design makes no hostile-tenant isolation guarantee.
+
+The Operator needs narrowly scoped permissions and must check ownership before modifying resources. The workload interface excludes arbitrary privileged and host access. Workloads receive no automatic Kubernetes API token. Diagnostic output should explain failures without exposing configuration or credentials.
+
+## Reliability and operation
+
+The design uses immutable configuration revisions to keep old and new workloads consistent during a rollout. A healthy earlier version cannot establish readiness for a failed update. When a dependency is missing or a resource belongs to another owner, the Operator should identify the problem and preserve what it cannot safely change.
+
+Monitoring integrations are optional. Routine removal of the Operator must preserve applications, workloads, shared data and the installation namespace. Destructive cleanup requires a separate explicit action.
+
+## Scope and limitations
+
+The Application Operator covers running existing images. Image building, registry hosting, billing, a user interface, persistent volumes and backups, autoscaling, multiple domains, tenant networking and automatic rollback are outside this design. It requires no separate deployment API, database or message broker.
+
+The experiments exercise storage and admission on a disposable API server. They establish no production availability, throughput or rollout guarantees. See the [English guide](../guides/en/README.md) for current availability and the [Yellow Paper](yellow-paper.md) for precise behavior and technical evidence.

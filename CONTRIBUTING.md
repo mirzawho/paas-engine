@@ -1,6 +1,6 @@
 # Contributing
 
-Use English for code, comments, documentation, tests, issues and pull requests. Check the [architecture](docs/papers/white-paper.md) and [Application API](docs/papers/yellow-paper.md) before changing the contract. Discuss compatibility or security changes in a product issue.
+Use English for code, comments, documentation, tests, issues and pull requests. Read the [White Paper](docs/papers/white-paper.md) and [Yellow Paper](docs/papers/yellow-paper.md) before changing the contract. Keep practical documentation under `docs/guides/<language>/`. Maintain one technical specification in the Yellow Paper and put rationale and evidence in its appendices. Discuss compatibility or security changes in a product issue.
 
 ## Local checks
 

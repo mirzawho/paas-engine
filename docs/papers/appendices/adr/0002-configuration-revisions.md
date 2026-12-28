@@ -12,27 +12,13 @@ Content-derived public identifiers are unsafe for Secret data. Mutable shared re
 
 ## Proposal
 
-1. Resolve the effective environment from the selected ordered `envFrom` sources and inline values according to the precedence in the [Yellow Paper](../../yellow-paper.md#environment-values-and-precedence). Keep each value's source class and sensitivity.
-2. Store ordinary values only in an immutable ConfigMap and sensitive values only in an immutable Secret. A revision may refer to both resources. Never copy a Secret-selected value to a ConfigMap.
-3. Give the pair a generated opaque revision identity. Do not derive its public name, labels, annotations, status, logs, metrics, or events from a Secret value or checksum. Application identity and revision identity are metadata only; they contain no environment contents.
-4. Persist the desired opaque intent at `Application.status.pendingConfigurationRevision` through the one status writer before activation. Do not patch the whole Application spec or metadata to coordinate a rollout.
-5. Create or verify immutable snapshot objects with the Application UID ownership and revision identity. Point the desired Deployment template at those immutable object names. A replacement Pod must resolve exactly the snapshot selected by its ReplicaSet.
-6. When the target generation has a coherent Deployment template and the rollout succeeds, clear the pending intent through the same status writer. Status Conditions remain tied to the Application generation and must not report the old workload as ready for a failed new generation.
-7. If a desired snapshot exactly matches a retained valid revision, reuse it. Compare only through bounded in-memory reads needed by reconciliation; do not emit values or derived checksums in diagnostics.
+The [snapshot lifecycle](../../yellow-paper.md#snapshot-lifecycle) separates preparation from activation. Resolving the [effective environment](../../yellow-paper.md#environment-values-and-precedence) first allows a retained revision to be reused. Splitting ordinary and sensitive values keeps the contents within the appropriate Kubernetes resource type.
 
-The status field is an opaque intent, not a content digest or an environment projection. The controller does not need a database or message broker. It reconstructs work by reading the Application status and owned Kubernetes resources.
+A single status writer records the pending identity before the Deployment references it. A restart can recover by reading that identity and the owned objects. An opaque name avoids publishing a fingerprint of sensitive values. A whole-object patch or a separate transaction service would add authority or state without solving the problem of a missing historical snapshot.
 
 ## Retention and safe recovery
 
-The proposed default cap is 20 retained effective configuration revisions per Application. It is an Operator storage/recovery control, not an end-user quota. It applies to snapshots and does not claim a hard bound on Deployment ReplicaSets.
-
-Before allocation, the controller may garbage-collect only a revision that is proven unreferenced by the current Deployment template, retained owned ReplicaSets, live Pods, and pending intent. If ownership or reference state is uncertain, preserve the snapshot. If all revisions at the cap are still needed, report `RevisionLimitExceeded`, preserve the existing workload and all referenced history, and defer allocation. Never delete a healthy live revision to make room.
-
-Kubernetes object-size limits are respected. If the effective configuration cannot be represented within the platform's object limits, report `ConfigurationTooLarge`; do not truncate values or introduce an arbitrary business quota.
-
-If an owned historical snapshot is missing, reconstruct it only when its original data can be proved from retained authoritative state. Otherwise report `SnapshotMissing`; never write current values under the missing revision's old identity. A failed new rollout retains the previous healthy Deployment and its referenced snapshot.
-
-For cap-full recovery, an administrator may temporarily raise `--max-config-revisions` within a measured storage budget, finish a valid rollout, verify safe garbage collection, and restore the cap. The controller must not raise the cap automatically.
+The [retention proposal](../../yellow-paper.md#retention-and-recovery) bounds storage while preserving the configuration needed by replacement Pods. A retained ReplicaSet may still need a snapshot even when it currently has no Pods. Uncertain references favor retention. The administrator can intervene when the cap prevents a safe rollout.
 
 ## Alternatives considered
 
