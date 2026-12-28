@@ -1,8 +1,7 @@
 # ADR 0002: Immutable effective configuration revisions
 
-- **Status:** Proposed; owner decision pending at S01 acceptance.
+- **Status:** Proposed.
 - **Date:** 2026-12-28
-- **Related work:** [Issue #1](https://github.com/mirzawho/paas-engine/issues/1), [Issue #16](https://github.com/mirzawho/paas-engine/issues/16), [Issue #17](https://github.com/mirzawho/paas-engine/issues/17).
 - **Canonical proposal:** [Application API](../specifications/application-api.md#configuration-revision-proposal).
 
 ## Context
@@ -44,10 +43,10 @@ For cap-full recovery, an administrator may temporarily raise `--max-config-revi
 | Store secret checksums in Application status or annotations | A derived value can reveal change information and becomes public coordination state. |
 | Reuse an old revision identity for new current data | It breaks the guarantee that one revision identifies one immutable configuration. |
 | Delete history at the cap or auto-raise the cap | This can disrupt live ReplicaSets and hide storage pressure from the administrator. |
-| Add a database, broker, or custom transaction service | Kubernetes resources and one pending status intent are sufficient for this stage. |
+| Add a database, broker, or custom transaction service | Kubernetes resources and one pending status intent are sufficient for this design. |
 
-## Open evidence and owner decision
+## Open evidence and design decision
 
-- Task #17 must prove the API representation needed to preserve null/absent and exact JSON values before any snapshot implementation begins.
-- S02/S03 implementation tests must prove a failed target leaves the prior healthy workload on its original immutable snapshot, and that GC only deletes demonstrably unreferenced revisions.
-- The owner must ratify the cap and recovery procedure in the S01 batch. Any change must retain safe recovery, source sensitivity, and current/old workload consistency.
+- Test the API representation needed to preserve null/absent and exact JSON values before any snapshot implementation begins.
+- Rollout tests must prove a failed target leaves the prior healthy workload on its original immutable snapshot, and that GC only deletes demonstrably unreferenced revisions.
+- The cap and recovery procedure need validation under repeated rollout failures. Any change must retain safe recovery, source sensitivity, and current/old workload consistency.

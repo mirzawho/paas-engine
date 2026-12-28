@@ -1,0 +1,11 @@
+/.agents
+.git
+.env
+.env.*
+kubeconfig
+*.kubeconfig
+**/.agents
+**/.env
+**/.env.*
+**/*.kubeconfig
+**/kubeconfig

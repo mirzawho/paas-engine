@@ -7,6 +7,8 @@
 *.test
 *.prof
 
+/.agents/
+
 # Local credentials and environment files.
 /.env
 /.env.*
