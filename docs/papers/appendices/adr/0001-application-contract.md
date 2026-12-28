@@ -2,7 +2,7 @@
 
 - **Status:** Proposed.
 - **Date:** 2026-12-28
-- **Canonical proposal:** [Application API](../specifications/application-api.md).
+- **Canonical proposal:** [Application API](../../yellow-paper.md).
 
 ## Context
 

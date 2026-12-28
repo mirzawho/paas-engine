@@ -1,6 +1,6 @@
 # ADR 0003 — Application schema and admission
 
-**Status** Experimental evidence from Kubernetes 1.37.0. The [API contract](../specifications/application-api.md) remains a proposal. The [dependencies](../dependencies.md) and [integration tests](../../modules/operator/tests/integration/schema_spike_test.go) reproduce these observations.
+**Status** Experimental evidence from Kubernetes 1.37.0. The [API contract](../../yellow-paper.md) remains a proposal. The [dependencies](../dependencies.md) and [integration tests](../../../../modules/operator/tests/integration/schema_spike_test.go) reproduce these observations.
 
 ## Representation
 
@@ -19,7 +19,7 @@ The test uses ordinary JSON requests without strict field validation. Create, ge
 | ConfigMap keys | A real create and the Application handler agreed on the sample names. Leading digits, dots, underscores and hyphens were valid. A lone dot, a double-dot prefix, spaces, equals signs, non-ASCII and keys longer than 253 bytes were invalid. The relaxed environment-name validator accepts a leading digit. |
 | Optional Certificate types | A manager and client started and read a namespace with Certificate types registered and no cert-manager API installed. |
 
-Use OpenAPI and CEL for structural and cross-field constraints. Opaque JSON is unavailable to CEL for the required inspection. The [test webhook](../../modules/operator/tests/integration/admission_test.go) demonstrates strict spec decoding, explicit-null checks and semantic validation. Preserving unknown input is necessary for inspection, but cannot reject it by itself. A webhook cannot recover fields pruned earlier.
+Use OpenAPI and CEL for structural and cross-field constraints. Opaque JSON is unavailable to CEL for the required inspection. The [test webhook](../../../../modules/operator/tests/integration/admission_test.go) demonstrates strict spec decoding, explicit-null checks and semantic validation. Preserving unknown input is necessary for inspection, but cannot reject it by itself. A webhook cannot recover fields pruned earlier.
 
 A production admission path would require a trusted serving certificate, registration after the endpoint is ready, bounded fail-closed behavior, certificate renewal, availability during upgrades and safe webhook removal before shutting down the service. This test uses a local TLS listener and disposable trust configuration. It does not install a production webhook.
 

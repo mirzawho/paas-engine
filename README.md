@@ -1,14 +1,16 @@
 # PaaS Engine
 
-PaaS Engine is a Kubernetes Application Operator under development. Its proposed API describes how to run an existing container image with resource limits, optional networking and application configuration.
+PaaS Engine is a Kubernetes Application Operator under development. It aims to make running an existing container image on Kubernetes simpler, with a small Application API for resources, configuration and optional networking.
 
-**Current status.** The repository contains design documents, synthetic contract fixtures and Go integration tests. There is no runnable controller, installable CRD, image or release. The examples describe the intended API.
+**Current status.** This repository contains design documents, synthetic contract fixtures and Go integration tests. There is no runnable controller, installable CRD, container image or release yet.
 
-- [Application API](docs/specifications/application-api.md) covers fields, validation, configuration precedence and examples.
-- [Architecture](docs/architecture.md) covers reconciliation, security and resource ownership.
-- [API-server experiments](docs/adr/0003-schema-and-admission.md) report observed persistence and validation behavior.
-- [Contributing](CONTRIBUTING.md) explains how to inspect and validate the current files.
+## Documentation
 
-Run `make help` at the repository root. The Operator module lives in `modules/operator`.
+- [User guide (English)](docs/guides/en/README.md) — getting started and product availability.
+- [White Paper](docs/papers/white-paper.md) — purpose, architecture and design boundaries.
+- [Yellow Paper](docs/papers/yellow-paper.md) — precise Application API and technical behavior.
+- [Documentation index](docs/README.md) — browse the guides and technical papers.
+
+For source validation and contributions, see [Contributing](CONTRIBUTING.md). The Operator module lives in `modules/operator`.
 
 Licensed under the [Apache License 2.0](LICENSE).

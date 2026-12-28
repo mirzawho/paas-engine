@@ -1,6 +1,6 @@
-# Application API proposal
+# Yellow Paper — Application Operator technical specification
 
-**Design proposal.** The repository does not yet implement this API. Required behavior and proposed defaults are distinguished below. Examples are illustrative.
+**Status: design proposal.** The repository does not yet implement this API. Required behavior and proposed defaults are distinguished below. Examples are illustrative.
 
 The required API is a namespaced `paas.mhmirzaei.ir/v1alpha1` Application with one container, a required valid image, string CPU and memory resources with the stated minimums, an optional integer port, and at most one domain that requires a port. Absent/null/empty domain disables routing. The application API supports the simple `probe.startup` and `probe.readiness` shapes and ordered `envFrom`; the heterogeneous JSON environment semantics remain required. Replica, strategy, timing, trust, TLS, image-pull, retention, and other operational defaults remain proposals where marked below. Users provide an existing image and a small set of configuration. Kubernetes stores desired state; the Operator owns the resources needed to run it. The API does not expose raw Deployment, Service, Ingress, image pull secret, probe, or rollout objects.
 
@@ -33,7 +33,7 @@ The status column separates accepted constraints from proposed defaults. Admissi
 | `spec.probe.startup.path` | Optional absolute HTTP path | Uses `spec.port`. The proposal rejects a probe when `port` is absent. | Accepted shape; requires-port rule and timing defaults proposed |
 | `spec.probe.readiness.path` | Optional absolute HTTP path | Uses `spec.port`. The proposal rejects a probe when `port` is absent. | Accepted shape; requires-port rule and timing defaults proposed |
 | `spec.envFrom` | Ordered list; optional | Supported shared-source input. Each item has exactly one `configMapRef.name` or `secretRef.name`, in the same namespace. Referenced sources and effective keys are required; an existing empty source is valid. No `optional`, prefix, or key-selection field. Read ConfigMap `Data`, never `BinaryData`. | Ordered references tested. Runtime resolution remains unimplemented. |
-| `spec.env` | Ordered list; optional | Preserve absent/null/empty, exact JSON numbers, arrays/objects, duplicate order, Secret classification, and winner-only overwrite as specified below. | Required semantics. See the [API-server results](../adr/0003-schema-and-admission.md). |
+| `spec.env` | Ordered list; optional | Preserve absent/null/empty, exact JSON numbers, arrays/objects, duplicate order, Secret classification, and winner-only overwrite as specified below. | Required semantics. See the [API-server results](appendices/adr/0003-schema-and-admission.md). |
 
 CPU and memory are strings so the public shape is simple and Kubernetes quantity parsing remains exact. Requests equal limits for the single container, per replica. There are no hidden resource defaults or invented business quotas. The initial minimum example uses `100m` CPU and `128Mi` memory; `64Mi` remains the minimum accepted memory.
 
@@ -49,7 +49,7 @@ The image pull policy proposal is `IfNotPresent` for fixed references. Behavior 
 
 ## Environment values and precedence
 
-The accepted contract preserves raw JSON meaning until the final container environment string is produced. It must not pass a JSON number through `float64`. The [API-server experiment](../adr/0003-schema-and-admission.md) covers persistence, pruning and admission limits.
+The accepted contract preserves raw JSON meaning until the final container environment string is produced. It must not pass a JSON number through `float64`. The [API-server experiment](appendices/adr/0003-schema-and-admission.md) covers persistence, pruning and admission limits.
 
 | Input | Required result |
 | --- | --- |
@@ -177,13 +177,35 @@ The [no-port fixture](../../modules/operator/tests/testdata/contracts/worker.yam
 
 ## Scope and validation limits
 
-The Operator manages one container per Pod with one optional port and one optional domain. The [architecture](../architecture.md) describes the security and lifecycle boundaries. A normal uninstall must preserve CRDs, Applications, workloads, shared data and the installation namespace.
+The Operator manages one container per Pod with one optional port and one optional domain. The [architecture](white-paper.md) describes the security and lifecycle boundaries. A normal uninstall must preserve CRDs, Applications, workloads, shared data and the installation namespace.
 
 | Question | Required evidence or decision |
 | --- | --- |
 | Which JSON values survived API-server storage? | On Kubernetes 1.37.0, ordinary JSON requests preserved omitted values, explicit null, empty strings, booleans, nested arrays and objects, ordered duplicates, and the integer `9007199254740993`. Arbitrary-precision decimals, other encodings and typed controller decoding remain unverified. |
-| Which environment values and ConfigMap keys passed validation? | The test webhook rejected direct NUL and invalid keys. Escaped controls inside structured JSON survived storage. Kubernetes replaced malformed UTF-8 bytes before admission. See the [tested key cases](../adr/0003-schema-and-admission.md#admission). |
+| Which environment values and ConfigMap keys passed validation? | The test webhook rejected direct NUL and invalid keys. Escaped controls inside structured JSON survived storage. Kubernetes replaced malformed UTF-8 bytes before admission. See the [tested key cases](appendices/adr/0003-schema-and-admission.md#admission). |
 | Which mechanism rejects unknown or otherwise invalid opaque fields before storage? | The experiment used a structural schema, CEL and a temporary validating webhook. Production deployment requires TLS, bootstrap and availability checks. |
 | How are registry Secret existence/type and domain collisions surfaced? | Define the admission and runtime boundary, preserving pre-storage rejection of malformed fields and no mutation of foreign objects. |
 | What is the image pull policy for mutable tags and `latest`? | Check the digest from an actual image pull. |
 | Are rolling/replace, replica, TLS redirect, and retained issued-Secret proposals acceptable? | Validate rollout, routing and certificate cleanup behavior in a disposable cluster. |
+
+## Implementation organization
+
+`modules/operator` is the only Go module. Its `tests/testdata/contracts` directory contains synthetic inputs and expected results. The [schema experiment](appendices/adr/0003-schema-and-admission.md) uses a temporary API server and etcd instance. The intended package responsibilities are
+
+- `api/v1alpha1` for persisted types and scheme registration.
+- `cmd/manager` for configuration, controller setup, health checks and startup.
+- `internal/controller` for ownership, Kubernetes operations, desired resources and status.
+- `internal/env` for deterministic normalization without Kubernetes I/O.
+- `internal/config` and `internal/validation` for options and input validation.
+- `config` for generated CRDs, RBAC, installation manifests and examples.
+
+Keep unit tests with the code. Use `tests/integration` for API-server behavior and `tests/e2e` for behavior requiring a cluster, including Pods, traffic, certificates and garbage collection.
+
+## Technical appendices
+
+- [ADR 0001 — Application contract and operating profile](appendices/adr/0001-application-contract.md)
+- [ADR 0002 — Immutable effective configuration revisions](appendices/adr/0002-configuration-revisions.md)
+- [ADR 0003 — Application schema and admission](appendices/adr/0003-schema-and-admission.md)
+- [Pinned dependencies and reproducible verification](appendices/dependencies.md)
+
+The [White Paper](white-paper.md) explains the product's motivation and high-level design. These appendices preserve the design rationale and experimental evidence; they do not imply that the proposed runtime capabilities have been implemented.

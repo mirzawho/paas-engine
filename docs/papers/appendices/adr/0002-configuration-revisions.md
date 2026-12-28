@@ -2,7 +2,7 @@
 
 - **Status:** Proposed.
 - **Date:** 2026-12-28
-- **Canonical proposal:** [Application API](../specifications/application-api.md#configuration-revision-proposal).
+- **Canonical proposal:** [Application API](../../yellow-paper.md#configuration-revision-proposal).
 
 ## Context
 
@@ -12,7 +12,7 @@ Content-derived public identifiers are unsafe for Secret data. Mutable shared re
 
 ## Proposal
 
-1. Resolve the effective environment from the selected ordered `envFrom` sources and inline values according to the precedence in `application-api.md`. Keep each value's source class and sensitivity.
+1. Resolve the effective environment from the selected ordered `envFrom` sources and inline values according to the precedence in the [Yellow Paper](../../yellow-paper.md#environment-values-and-precedence). Keep each value's source class and sensitivity.
 2. Store ordinary values only in an immutable ConfigMap and sensitive values only in an immutable Secret. A revision may refer to both resources. Never copy a Secret-selected value to a ConfigMap.
 3. Give the pair a generated opaque revision identity. Do not derive its public name, labels, annotations, status, logs, metrics, or events from a Secret value or checksum. Application identity and revision identity are metadata only; they contain no environment contents.
 4. Persist the desired opaque intent at `Application.status.pendingConfigurationRevision` through the one status writer before activation. Do not patch the whole Application spec or metadata to coordinate a rollout.
