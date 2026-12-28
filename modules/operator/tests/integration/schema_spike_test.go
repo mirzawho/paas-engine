@@ -208,6 +208,16 @@ func TestSchemaSpike(t *testing.T) {
 			t.Fatalf("invalid-overwrite.json: %v", err)
 		}
 	})
+	t.Run("unknown-root", func(t *testing.T) {
+		raw := []byte(`{"apiVersion":"paas.mhmirzaei.ir/v1alpha1","kind":"Application","metadata":{"name":"unknown-root","namespace":"default"},"spec":{"image":"nginx","resources":{"cpu":"100m","memory":"64Mi"}},"future":true}`)
+		_, err := r.Post().AbsPath(endpoint).Body(raw).SetHeader("Content-Type", "application/json").Do(t.Context()).Raw()
+		if !apierrors.IsForbidden(err) {
+			t.Fatalf("expected webhook denial, got %v", err)
+		}
+		if _, err := request(t, r.Get().AbsPath(endpoint, "unknown-root"), nil); !apierrors.IsNotFound(err) {
+			t.Fatal("unknown root property persisted")
+		}
+	})
 	t.Run("persistence", func(t *testing.T) {
 		input := sample(t, "roundtrip", `,
    "env":[

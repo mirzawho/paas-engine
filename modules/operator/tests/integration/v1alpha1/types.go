@@ -9,6 +9,7 @@ import (
 )
 
 // +kubebuilder:object:root=true
+// +kubebuilder:pruning:PreserveUnknownFields
 // +kubebuilder:resource:scope=Namespaced
 type Application struct {
 	metav1.TypeMeta   `json:",inline"`

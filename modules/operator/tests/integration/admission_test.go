@@ -31,10 +31,13 @@ func checkSpec(raw []byte) string {
 		return "invalid UTF-8"
 	}
 	var obj struct {
-		Spec json.RawMessage `json:"spec"`
+		APIVersion string          `json:"apiVersion"`
+		Kind       string          `json:"kind"`
+		Metadata   json.RawMessage `json:"metadata"`
+		Spec       json.RawMessage `json:"spec"`
 	}
-	if json.Unmarshal(raw, &obj) != nil {
-		return "invalid object"
+	if problems, err := kjson.UnmarshalStrict(raw, &obj); err != nil || len(problems) != 0 {
+		return "invalid or unknown object field"
 	}
 	var spec v1alpha1.Spec
 	if problems, err := kjson.UnmarshalStrict(obj.Spec, &spec); err != nil || len(problems) > 0 {
