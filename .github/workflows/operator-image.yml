@@ -87,11 +87,19 @@ jobs:
         if: matrix.arch == 'amd64'
         run: |
           make docker-oci OCI_ARCHIVE="$RUNNER_TEMP/operator.oci.tar"
-          tar -xOf "$RUNNER_TEMP/operator.oci.tar" index.json | jq -e '
+          archive="$RUNNER_TEMP/operator.oci.tar"
+          tar -xOf "$archive" index.json > "$RUNNER_TEMP/index.json"
+          # The OCI layout may point to a nested multi-platform image index.
+          if digest=$(jq -er '.manifests[] | select(.mediaType == "application/vnd.oci.image.index.v1+json") | .digest' "$RUNNER_TEMP/index.json"); then
+            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+            tar -xOf "$archive" "blobs/sha256/${digest#sha256:}" > "$RUNNER_TEMP/index.json"
+            echo "${digest#sha256:}  $RUNNER_TEMP/index.json" | sha256sum -c -
+          fi
+          jq -e '
             .manifests | map(select(.platform.os == "linux")) |
             (map(.platform.architecture) | sort) == ["amd64","arm64"] and
-            (map(.digest) | unique | length) == 2'
-          tar -xOf "$RUNNER_TEMP/operator.oci.tar" index.json | jq '.manifests[] | {platform,digest}'
+            (map(.digest) | unique | length) == 2' "$RUNNER_TEMP/index.json"
+          jq '.manifests[] | {platform,digest}' "$RUNNER_TEMP/index.json"
       - name: Exercise the manager in a disposable cluster
         run: |
           versions=$(make -s dev-versions)
