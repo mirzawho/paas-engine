@@ -1,6 +1,6 @@
 # Operator development dependencies
 
-The [schema experiment](adr/0003-schema-and-admission.md) uses a disposable API server and etcd. Its CRD and validation handler are test inputs. There is no deployable Operator.
+The [schema experiment](adr/0003-schema-and-admission.md) uses a disposable API server and etcd. The repository also contains a read-only manager skeleton; it does not yet execute workloads or constitute a deployable Operator bundle.
 
 ## Toolchain
 

@@ -7,7 +7,13 @@ SCHEMA := ./tests/integration/v1alpha1
 API := ./api/v1alpha1
 CRDS := ./config/crd/bases
 
-.PHONY: generate manifests tools check test-integration
+.PHONY: generate manifests tools check test-integration build run
+build:
+	$(GO) build -o bin/manager ./cmd/manager
+
+run:
+	$(GO) run ./cmd/manager $(ARGS)
+
 generate:
 	$(GO) run $(CONTROLLER_GEN) object paths=$(API)
 	$(GO) run $(CONTROLLER_GEN) object crd paths=$(SCHEMA) output:crd:dir=$(SCHEMA)
@@ -26,7 +32,7 @@ check:
 	$(GO) vet ./...
 	$(GO) test ./tests/integration -run '^TestInputParsing$$' -count=1
 	$(GO) test ./api/v1alpha1 -count=1
-	$(GO) test ./internal/validation ./internal/webhook -count=1
+	$(GO) test ./internal/validation ./internal/webhook ./internal/config ./internal/controller ./internal/manager -count=1
 	$(MAKE) generate manifests
 	git diff --exit-code -- $(SCHEMA) $(API)/zz_generated.deepcopy.go $(CRDS)
 	$(GO) run $(KUSTOMIZE) build config/crd >/dev/null
@@ -35,7 +41,7 @@ check:
 
 test-integration:
 	@assets="$$($(GO) run $(ENVTEST) use --index $(INDEX) -p path 1.37.0)" && \
-		KUBEBUILDER_ASSETS="$$assets" $(GO) test ./tests/integration -run '^(TestSchemaSpike|TestApplicationAPI|TestApplicationAdmission)$$' -count=1 -timeout=3m
+		KUBEBUILDER_ASSETS="$$assets" $(GO) test ./tests/integration -run '^(TestSchemaSpike|TestApplicationAPI|TestApplicationAdmission|TestManager.*)$$' -count=1 -timeout=5m
 
 # Optional developer binaries live outside the module dependency graph.
 DEV_BIN := $(abspath ../../.tools/bin)

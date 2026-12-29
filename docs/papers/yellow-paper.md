@@ -7,7 +7,7 @@ This paper defines the intended behavior of the Application Operator. The [White
 | Accepted or required | A product constraint. An implementation must satisfy it. |
 | Proposed or pending | A candidate rule, default or mechanism awaiting a decision. Examples that use it do not settle the choice. |
 | Experimental | A result observed for specific inputs on the disposable Kubernetes 1.37.0 API server. |
-| Implemented | The repository contains baseline Go types, generated CRDs, a validating admission handler, serving and registration code, fixtures and integration tests. The manager and protected installation are still required. |
+| Implemented | The repository contains baseline Go types, generated CRDs, admission and a manager with read-only reconciliation. A protected installation and workload reconciliation are still required. |
 
 The API describes a single application container using an existing image. Kubernetes stores configuration and protected lifecycle intent separately. The Operator manages the resources needed to realize it. The public interface excludes raw Deployment, Service, Ingress, image pull secret, probe and rollout objects.
 
@@ -617,7 +617,7 @@ Verify that the Operator contains no pricing, credit, payment or accounting logi
 
 ## Module layout and verification
 
-The only Go module is `modules/operator`. The current experiment lives in `tests/integration` and `tests/testdata/contracts`. The baseline API and generated CRDs live in `api/v1alpha1` and `config/crd`. The remaining layout is planned. Create directories only when they have real responsibilities.
+The only Go module is `modules/operator`. The API tests live in `tests/integration` and `tests/testdata/contracts`. The baseline API, admission and read-only manager are implemented; the remaining layout is planned. Create directories only when they have real responsibilities.
 
 ```text
 modules/operator/
@@ -635,6 +635,8 @@ modules/operator/
   tests/e2e/             real workload and installation tests
 ```
 
+The manager starts the trusted admission endpoint before requiring the installed validating registration. Readiness requires the Application and system-namespace control caches, trusted serving TLS and the matching fail-closed registration. Its current controller only reads objects; it does not execute workloads or publish status. The baseline manager spec is an input to a future bundle and intentionally has no image. Production RBAC, an installed bundle and workload behavior remain unverified. See the [admission installation notes](../../modules/operator/config/webhook/README.md).
+
 Use the pinned [toolchain and libraries](appendices/dependencies.md). Use controller-runtime manager, clients, watches and reconciliation, Kubernetes API types and quantity helpers, and the existing logging and metrics facilities. Keep unit tests beside deterministic logic. Use live reads for decisions that cannot rely on cached observations. Do not introduce a plugin framework or Core packages.
 
 ## Technical appendices
@@ -644,4 +646,4 @@ Use the pinned [toolchain and libraries](appendices/dependencies.md). Use contro
 - [ADR 0003 — Application schema and admission](appendices/adr/0003-schema-and-admission.md)
 - [Pinned dependencies and reproducible verification](appendices/dependencies.md)
 
-The [White Paper](white-paper.md) explains the product's motivation and high-level design. These appendices preserve design rationale and experimental evidence. The runtime capabilities described here remain unimplemented.
+The [White Paper](white-paper.md) explains the product's motivation and high-level design. These appendices preserve design rationale and experimental evidence. Workload execution remains unimplemented.
