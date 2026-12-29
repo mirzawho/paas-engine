@@ -1,3 +1,4 @@
+.DEFAULT_GOAL := build
 GO := GOTOOLCHAIN=go1.27.5 go
 CONTROLLER_GEN := sigs.k8s.io/controller-tools/cmd/controller-gen@v0.23.0
 ENVTEST := sigs.k8s.io/controller-runtime/tools/setup-envtest@v0.25.3
