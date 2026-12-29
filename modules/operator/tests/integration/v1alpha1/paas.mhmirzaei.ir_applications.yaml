@@ -48,9 +48,6 @@ spec:
                     overwrite:
                       nullable: true
                       type: boolean
-                    secret:
-                      nullable: true
-                      x-kubernetes-preserve-unknown-fields: true
                     value:
                       nullable: true
                       x-kubernetes-preserve-unknown-fields: true
@@ -133,13 +130,31 @@ spec:
                 type: integer
               resources:
                 properties:
-                  cpu:
-                    type: string
-                  memory:
-                    type: string
+                  limits:
+                    properties:
+                      cpu:
+                        type: string
+                      memory:
+                        type: string
+                    required:
+                    - cpu
+                    - memory
+                    type: object
+                    x-kubernetes-preserve-unknown-fields: true
+                  requests:
+                    properties:
+                      cpu:
+                        type: string
+                      memory:
+                        type: string
+                    required:
+                    - cpu
+                    - memory
+                    type: object
+                    x-kubernetes-preserve-unknown-fields: true
                 required:
-                - cpu
-                - memory
+                - limits
+                - requests
                 type: object
                 x-kubernetes-preserve-unknown-fields: true
             required:

@@ -2,10 +2,14 @@ apiVersion: paas.mhmirzaei.ir/v1alpha1
 kind: Application
 metadata:
   name: invalid-replicas
-  namespace: demo
+  namespace: project-demo
 spec:
   image: nginx:stable
   resources:
-    cpu: "100m"
-    memory: "128Mi"
+    requests:
+      cpu: "100m"
+      memory: "64Mi"
+    limits:
+      cpu: "250m"
+      memory: "128Mi"
   replicas: 0

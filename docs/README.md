@@ -6,10 +6,14 @@
 
 Each language has its own guide. The technical papers are shared across languages.
 
+## Administration
+
+- [Provisioning, Stop and Start](guides/en/administration.md) describes the authorized Kubernetes procedure for a future installation.
+
 ## Technical papers
 
 - [White Paper](papers/white-paper.md) explains the deployment problem, product goals, architecture and trust model.
-- [Yellow Paper](papers/yellow-paper.md) is the canonical technical specification. It separates accepted requirements from proposed decisions and measured behavior.
+- [Yellow Paper](papers/yellow-paper.md) is the canonical technical specification. It separates accepted requirements from implementation proposals and measured behavior.
 
 ### Technical appendices
 

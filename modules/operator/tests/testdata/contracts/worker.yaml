@@ -6,12 +6,16 @@ apiVersion: paas.mhmirzaei.ir/v1alpha1
 kind: Application
 metadata:
   name: worker-example
-  namespace: demo
+  namespace: project-demo
 spec:
   image: nginx@sha256:3365b0811db5367912f2591c660ec6b4ec3795f3a9e02f675104d1bd25bbb652
   resources:
-    cpu: "100m"
-    memory: "128Mi"
+    requests:
+      cpu: "100m"
+      memory: "64Mi"
+    limits:
+      cpu: "250m"
+      memory: "128Mi"
   env:
     - name: NULL_TEXT
       value: null
