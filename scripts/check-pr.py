@@ -1,5 +1,7 @@
 """Read-only delivery checks. Run from a trusted checkout, never a proposed PR."""
 import argparse
+import base64
+import hashlib
 import json
 import re
 import subprocess
@@ -7,6 +9,9 @@ import subprocess
 REPO = "repos/mirzawho/paas-engine"
 REPOSITORY = 1514228696
 WORKFLOW = 471318349
+WORKFLOW_PATH = ".github/workflows/ci.yml"
+# Update only after independent review of the validation commands and action pins.
+WORKFLOW_DIGEST = "aa77ff902b79610dbad17c6e5f8bb0294c26c1a916e2690476834a3dff89d16b"
 APP = 15368
 JOB = "Validate product files"
 STEPS = ("Run actions/checkout@", "Run actions/setup-python@", "Run actions/setup-go@",
@@ -27,10 +32,16 @@ def only(page, field):
     return page[field][0]
 
 
+def verify_workflow(file):
+    require(file["type"] == "file" and file["encoding"] == "base64", "invalid workflow file")
+    contents = base64.b64decode(file["content"])
+    require(hashlib.sha256(contents).hexdigest() == WORKFLOW_DIGEST, "unreviewed workflow definition")
+
+
 def verify_ci(pr, run, checks, jobs):
     head = pr["head"]["sha"]
     require(run["workflow_id"] == WORKFLOW and run["event"] == "pull_request"
-            and run["path"] == ".github/workflows/ci.yml" and run["head_sha"] == head
+            and run["path"] == WORKFLOW_PATH and run["head_sha"] == head
             and run["repository"]["id"] == run["head_repository"]["id"] == REPOSITORY
             and run["head_branch"] == pr["head"]["ref"]
             and [p["number"] for p in run["pull_requests"]] == [pr["number"]], "unexpected run")
@@ -74,6 +85,7 @@ def verify_protection(rules):
 def check_pr(number, base, head):
     pr = api(f"pulls/{number}")
     verify_pr(pr, number, base, head)
+    verify_workflow(api(f"contents/{WORKFLOW_PATH}?ref={head}"))
     run = only(api(f"actions/workflows/{WORKFLOW}/runs?head_sha={head}&event=pull_request"),
                "workflow_runs")
     checks = api(f"commits/{head}/check-runs?filter=all&per_page=100")

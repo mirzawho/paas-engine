@@ -5,7 +5,7 @@ description: Independently review a candidate diff, resolve actionable findings 
 
 # Review the actual revision
 
-Use a separate context with the original issue, accepted contract, base, head, complete diff, tests and sanitized validation. Verify `git rev-parse HEAD`, `git status --short --branch`, `git diff --check "$base" "$head"` and `git diff "$base" "$head"` from the repository root. Split long diffs by path to avoid truncation. Confirm coverage against `git diff --name-only "$base" "$head"`.
+Use a separate context with the original issue, accepted contract, base, head, complete diff, tests and sanitized validation. Verify `git rev-parse HEAD`, `git status --short --branch`, `git diff --check "$base" "$head"` and `git diff "$base" "$head"` from the repository root. Split long diffs by path to avoid truncation. If the role lacks read-only Git access, inspect supplied evidence only and route the final verdict to a separate independent session or human reviewer with read-only Git access. Do not grant a restricted reviewer a general shell to work around its permissions. Confirm coverage against `git diff --name-only "$base" "$head"`.
 
 Trace changed behavior through callers, failure paths, concurrency, recovery, ownership, compatibility and resource costs. Inspect tests for meaningful assertions and skipped cases. Use security-review for trust or sensitive data changes. Check dependencies and packaging. Verify evidence against both hashes. Do not execute contributed code in a privileged review context. Do not repair source, approve your own work or merge.
 
