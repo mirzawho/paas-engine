@@ -111,9 +111,12 @@ func (h Handler) validateControl(ctx context.Context, req admission.Request) adm
 	if !decodeStrict(req.Object.Raw, &control) {
 		return invalid(req, field.ErrorList{field.Invalid(field.NewPath("spec"), nil, "unknown or invalid field")})
 	}
+	if len(control.Finalizers) != 0 || len(control.Labels) != 0 || len(control.Annotations) != 0 || len(control.OwnerReferences) != 0 {
+		return admission.Denied("control metadata is protected")
+	}
 	ref := control.Spec.ApplicationRef
 	if control.Namespace != api.SystemNamespace || ref.UID == "" || ref.Name == "" || ref.Namespace == "" ||
-		control.Name != api.ControlName(ref.UID) || len(control.OwnerReferences) != 0 {
+		control.Name != api.ControlName(ref.UID) {
 		return admission.Denied("invalid protected control binding")
 	}
 	if control.Spec.Intent != api.IntentRunning && control.Spec.Intent != api.IntentStopped {

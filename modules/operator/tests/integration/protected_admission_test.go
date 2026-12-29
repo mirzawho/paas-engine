@@ -5,13 +5,16 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
+	"fmt"
 	"math/big"
 	"net"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -30,8 +33,8 @@ import (
 )
 
 type admissionClients struct {
-	provisioner, writer, manager client.Client
-	stop                         context.CancelFunc
+	admin, provisioner, writer, manager, wrongRole client.Client
+	stop                                           context.CancelFunc
 }
 
 func servingIdentity(t *testing.T, dir string) []byte {
@@ -90,10 +93,17 @@ func startAdmission(t *testing.T, ctx context.Context) admissionClients {
 		t.Fatal(err)
 	}
 	const host = "127.0.0.1"
-	if _, _, err := webhook.NewServer(host, port, dir, []byte("invalid-ca"), admin); err == nil {
+	caPath := filepath.Join(dir, "ca.crt")
+	if err := os.WriteFile(caPath, []byte("invalid-ca"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := webhook.NewServer(host, port, dir, admin); err == nil {
 		t.Fatal("untrusted CA accepted")
 	}
-	server, ready, err := webhook.NewServer(host, port, dir, ca, admin)
+	if err := os.WriteFile(caPath, ca, 0600); err != nil {
+		t.Fatal(err)
+	}
+	server, ready, err := webhook.NewServer(host, port, dir, admin)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +141,50 @@ func startAdmission(t *testing.T, ctx context.Context) admissionClients {
 	address := "https://" + host + ":" + strconv.Itoa(port) + webhook.Path
 	registration.Webhooks[0].ClientConfig.Service = nil
 	registration.Webhooks[0].ClientConfig.URL = &address
-	if _, err := kube.AdmissionregistrationV1().ValidatingWebhookConfigurations().Create(ctx, registration, metav1.CreateOptions{}); err != nil {
+	hooks := kube.AdmissionregistrationV1().ValidatingWebhookConfigurations()
+	live, err := hooks.Create(ctx, registration, metav1.CreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Publish overlapping trust before replacing the serving pair, then
+	// remove old trust only after the new endpoint is actually serving.
+	next := t.TempDir()
+	newCA := servingIdentity(t, next)
+	overlap := append(append([]byte(nil), ca...), newCA...)
+	updateTrust := func(trust []byte) {
+		t.Helper()
+		live.Webhooks[0].ClientConfig.CABundle = trust
+		live, err = hooks.Update(ctx, live, metav1.UpdateOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(caPath, trust, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	updateTrust(overlap)
+	if err := ready(nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"tls.key", "tls.crt"} {
+		if err := os.Rename(filepath.Join(next, name), filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Probe the actual certificate before removing old trust.
+	pool := x509.NewCertPool()
+	pool.AppendCertsFromPEM(newCA)
+	if err := wait.PollUntilContextTimeout(ctx, 100*time.Millisecond, 15*time.Second, true, func(ctx context.Context) (bool, error) {
+		c, err := tls.DialWithDialer(&net.Dialer{Timeout: time.Second}, "tcp", net.JoinHostPort(host, strconv.Itoa(port)), &tls.Config{RootCAs: pool, ServerName: webhook.ServiceDNS, MinVersion: tls.VersionTLS12})
+		if err != nil {
+			return false, nil
+		}
+		return true, c.Close()
+	}); err != nil {
+		t.Fatal("serving pair did not rotate")
+	}
+	updateTrust(newCA)
+	if err := ready(nil); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
@@ -180,18 +233,24 @@ func startAdmission(t *testing.T, ctx context.Context) admissionClients {
 	newRole("provisioner", webhook.Provisioners, api.SystemNamespace, "applicationcontrols", "get", "create")
 	writer := newRole("writer", webhook.Writers, "admission-test", "applications", "get", "update", "patch", "create")
 	manager := newRole("manager", webhook.Managers, api.SystemNamespace, "applicationcontrols", "get", "patch")
+	// Exercise admission separately from ordinary RBAC denial. This identity
+	// can patch controls through RBAC but is not in the management group.
+	wrongRole := newRole("wrong-role", webhook.Writers, api.SystemNamespace, "applicationcontrols", "get", "patch")
 	// An ordinary user with create permission must still be rejected by admission.
 	probe := &api.Application{ObjectMeta: metav1.ObjectMeta{Name: "probe", Namespace: "admission-test"}, Spec: api.ApplicationSpec{Image: "nginx", Resources: api.Resources{Requests: api.Quantities{CPU: "100m", Memory: "64Mi"}, Limits: api.Quantities{CPU: "100m", Memory: "64Mi"}}}}
 	if err := wait.PollUntilContextTimeout(ctx, 100*time.Millisecond, 5*time.Second, true, func(ctx context.Context) (bool, error) {
 		err := writer.Create(ctx, probe.DeepCopy(), client.DryRunAll)
-		if apierrors.IsForbidden(err) {
+		if apierrors.IsForbidden(err) && strings.Contains(err.Error(), "writer role required") {
 			return true, nil
+		}
+		if apierrors.IsInternalError(err) {
+			return false, nil
 		}
 		return false, err
 	}); err != nil {
 		t.Fatal(err)
 	}
-	return admissionClients{provisioner, writer, manager, stop}
+	return admissionClients{admin, provisioner, writer, manager, wrongRole, stop}
 }
 
 func checkWriterBoundaries(t *testing.T, ctx context.Context, actors admissionClients, app *api.Application) {
@@ -208,6 +267,15 @@ func checkWriterBoundaries(t *testing.T, ctx context.Context, actors admissionCl
 	ref := api.ApplicationReference{Namespace: app.Namespace, Name: app.Name, UID: app.UID}
 	control := &api.ApplicationControl{ObjectMeta: metav1.ObjectMeta{Name: api.ControlName(app.UID), Namespace: api.SystemNamespace}, Spec: api.ApplicationControlSpec{ApplicationRef: ref, Intent: api.IntentStopped}}
 	denied("control creation", actors.writer.Create(ctx, control.DeepCopy()))
+	for _, meta := range []func(*api.ApplicationControl){
+		func(c *api.ApplicationControl) { c.Finalizers = []string{"example.test/protected"} },
+		func(c *api.ApplicationControl) { c.Labels = map[string]string{"protected": "true"} },
+		func(c *api.ApplicationControl) { c.Annotations = map[string]string{"protected": "true"} },
+	} {
+		bad := control.DeepCopy()
+		meta(bad)
+		denied("control creation with user metadata", actors.provisioner.Create(ctx, bad))
+	}
 	wrong := control.DeepCopy()
 	wrong.Spec.ApplicationRef.UID = "old-uid"
 	wrong.Name = api.ControlName(wrong.Spec.ApplicationRef.UID)
@@ -221,6 +289,9 @@ func checkWriterBoundaries(t *testing.T, ctx context.Context, actors admissionCl
 	patch := func(c client.Client, body string) error {
 		return c.Patch(ctx, control.DeepCopy(), client.RawPatch(types.MergePatchType, []byte(body)))
 	}
+	if err := patch(actors.wrongRole, `{"spec":{"intent":"running"}}`); !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), "writer role required") {
+		t.Fatalf("role admission was bypassed: %v", err)
+	}
 	denied("writer intent", patch(actors.writer, `{"spec":{"intent":"running"}}`))
 	denied("control metadata", patch(actors.manager, `{"metadata":{"annotations":{"protected":"changed"}}}`))
 	if err := patch(actors.manager, `{"spec":{"applicationRef":{"name":"changed"}}}`); !apierrors.IsInvalid(err) {
@@ -233,7 +304,11 @@ func checkWriterBoundaries(t *testing.T, ctx context.Context, actors admissionCl
 	if stored.Generation != control.Generation || stored.Spec != control.Spec || len(stored.Annotations) != 0 {
 		t.Fatal("rejected update mutated control")
 	}
-	if err := patch(actors.manager, `{"spec":{"intent":"running"}}`); err != nil {
+	if err := actors.manager.Patch(ctx, control.DeepCopy(), client.RawPatch(types.JSONPatchType, []byte(`[{"op":"test","path":"/metadata/uid","value":"stale"},{"op":"replace","path":"/spec/intent","value":"running"}]`))); err == nil {
+		t.Fatal("stale precondition accepted")
+	}
+	cmd := fmt.Sprintf(`[{"op":"test","path":"/metadata/uid","value":%q},{"op":"test","path":"/metadata/resourceVersion","value":%q},{"op":"replace","path":"/spec/intent","value":"running"}]`, control.UID, control.ResourceVersion)
+	if err := actors.manager.Patch(ctx, control.DeepCopy(), client.RawPatch(types.JSONPatchType, []byte(cmd))); err != nil {
 		t.Fatal(err)
 	}
 	if err := actors.manager.Get(ctx, client.ObjectKeyFromObject(control), &stored); err != nil {
@@ -242,6 +317,18 @@ func checkWriterBoundaries(t *testing.T, ctx context.Context, actors admissionCl
 	if stored.Spec.Intent != api.IntentRunning || stored.Generation != control.Generation+1 {
 		t.Fatal("intent update did not persist")
 	}
+	if err := actors.provisioner.Delete(ctx, app.DeepCopy()); err != nil {
+		t.Fatal(err)
+	}
+	denied("control for deleted application", patch(actors.manager, `{"spec":{"intent":"stopped"}}`))
+	replacement := &api.Application{ObjectMeta: metav1.ObjectMeta{Name: app.Name, Namespace: app.Namespace}, Spec: app.Spec}
+	if err := actors.provisioner.Create(ctx, replacement); err != nil {
+		t.Fatal(err)
+	}
+	if replacement.UID == app.UID {
+		t.Fatal("expected new instance")
+	}
+	denied("control for replaced application", patch(actors.manager, `{"spec":{"intent":"stopped"}}`))
 	actors.stop()
 	if err := wait.PollUntilContextTimeout(ctx, 100*time.Millisecond, 5*time.Second, true, func(ctx context.Context) (bool, error) {
 		err := patch(actors.manager, `{"spec":{"intent":"stopped"}}`)

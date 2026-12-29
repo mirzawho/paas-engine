@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strconv"
 	"time"
@@ -69,11 +70,18 @@ func roots(ca []byte) (*x509.CertPool, error) {
 // NewServer checks the supplied identity before startup. Controller-runtime
 // watches the files for rotation. Readiness verifies the certificate actually
 // served, so an expired or untrusted replacement cannot report ready.
-func NewServer(host string, port int, dir string, ca []byte, reader client.Reader) (webhook.Server, healthz.Checker, error) {
+func NewServer(host string, port int, dir string, reader client.Reader) (webhook.Server, healthz.Checker, error) {
 	if reader == nil || dir == "" || port < 1 || port > 65535 {
 		return nil, nil, errors.New("invalid admission server configuration")
 	}
-	pool, err := roots(ca)
+	loadTrust := func() (*x509.CertPool, error) {
+		data, err := os.ReadFile(filepath.Join(dir, "ca.crt"))
+		if err != nil {
+			return nil, errors.New("cannot read admission CA bundle")
+		}
+		return roots(data)
+	}
+	pool, err := loadTrust()
 	if err != nil {
 		return nil, nil, err
 	}
@@ -99,6 +107,10 @@ func NewServer(host string, port int, dir string, ca []byte, reader client.Reade
 		address = "127.0.0.1"
 	}
 	check := func(_ *http.Request) error {
+		pool, err := loadTrust()
+		if err != nil {
+			return err
+		}
 		conn, err := tls.DialWithDialer(&net.Dialer{Timeout: 2 * time.Second}, "tcp", net.JoinHostPort(address, strconv.Itoa(port)), &tls.Config{RootCAs: pool, ServerName: ServiceDNS, MinVersion: tls.VersionTLS12})
 		if err != nil {
 			return errors.New("admission TLS endpoint unavailable or untrusted")

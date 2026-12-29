@@ -9,8 +9,10 @@ import (
 
 	api "github.com/mirzawho/paas-engine/modules/operator/api/v1alpha1"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -27,7 +29,28 @@ func TestApplicationAdmission(t *testing.T) {
 		t.Fatal(err)
 	}
 	original := app.DeepCopy()
-	for name, mutate := range map[string]func(*unstructured.Unstructured){
+	paths := map[string]string{
+		"cpu below minimum": "spec.resources.requests.cpu", "memory below minimum": "spec.resources.requests.memory", "invalid quantity": "spec.resources.requests.memory",
+		"null memory": "spec.resources.requests.memory", "missing cpu": "spec.resources.requests.cpu", "invalid image": "spec.image", "inverted": "spec.resources.limits.cpu",
+		"null port": "spec.port", "future field": "spec", "lifecycle": "spec", "removed classifier": "spec", "fractional port": "spec.port", "string port": "spec.port",
+	}
+	checkInvalid := func(t *testing.T, err error, path string) {
+		t.Helper()
+		if !apierrors.IsInvalid(err) {
+			t.Fatalf("expected invalid %s, got %v", path, err)
+		}
+		status, ok := err.(apierrors.APIStatus)
+		if !ok || status.Status().Details == nil {
+			t.Fatalf("missing field details for %s: %v", path, err)
+		}
+		for _, cause := range status.Status().Details.Causes {
+			if cause.Field == path {
+				return
+			}
+		}
+		t.Fatalf("expected field %s: %v", path, err)
+	}
+	cases := map[string]func(*unstructured.Unstructured){
 		"cpu below minimum": func(o *unstructured.Unstructured) {
 			_ = unstructured.SetNestedField(o.Object, "99m", "spec", "resources", "requests", "cpu")
 		},
@@ -59,7 +82,12 @@ func TestApplicationAdmission(t *testing.T) {
 		"future field":    func(o *unstructured.Unstructured) { _ = unstructured.SetNestedField(o.Object, nil, "spec", "future") },
 		"fractional port": func(o *unstructured.Unstructured) { _ = unstructured.SetNestedField(o.Object, 80.5, "spec", "port") },
 		"string port":     func(o *unstructured.Unstructured) { _ = unstructured.SetNestedField(o.Object, "80", "spec", "port") },
-	} {
+	}
+	for _, key := range []string{"enabled", "paused", "suspend", "suspended", "running", "stopped", "replicas", "strategy", "registrySecret", "domain", "probe", "envFrom"} {
+		paths[key] = "spec"
+		cases[key] = func(o *unstructured.Unstructured) { _ = unstructured.SetNestedField(o.Object, nil, "spec", key) }
+	}
+	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
 			obj := &unstructured.Unstructured{}
 			obj.SetGroupVersionKind(api.GroupVersion.WithKind("Application"))
@@ -68,17 +96,15 @@ func TestApplicationAdmission(t *testing.T) {
 			}
 			mutate(obj)
 			err := c.Update(ctx, obj)
-			if err == nil {
-				t.Fatal("invalid update accepted")
-			}
+			checkInvalid(t, err, paths[name])
 			if strings.Contains(err.Error(), "secret-invalid") {
 				t.Fatal("submitted value leaked")
 			}
 			obj.Object["metadata"] = map[string]any{"name": "invalid-create", "namespace": app.Namespace}
 			delete(obj.Object, "status")
-			if err := actors.provisioner.Create(ctx, obj); err == nil {
-				t.Fatal("invalid create accepted")
-			} else if strings.Contains(err.Error(), "secret-invalid") {
+			err = actors.provisioner.Create(ctx, obj)
+			checkInvalid(t, err, paths[name])
+			if strings.Contains(err.Error(), "secret-invalid") {
 				t.Fatal("submitted value leaked on create")
 			}
 			var got api.Application
@@ -90,9 +116,16 @@ func TestApplicationAdmission(t *testing.T) {
 			}
 		})
 	}
+	app.Status.ObservedGeneration = app.Generation
+	if err := actors.admin.Status().Update(ctx, app); err != nil {
+		t.Fatal(err)
+	}
 	app.Spec.Image = "nginx:stable"
 	if err := c.Update(ctx, app); err != nil {
 		t.Fatal(err)
+	}
+	if app.Status.ObservedGeneration != original.Generation || app.Generation != original.Generation+1 {
+		t.Fatal("configuration update changed status or failed to advance generation")
 	}
 	checkWriterBoundaries(t, ctx, actors, app)
 }

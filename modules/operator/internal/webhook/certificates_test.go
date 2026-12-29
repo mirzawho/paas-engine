@@ -30,7 +30,7 @@ func TestRegistrationNeedsTrust(t *testing.T) {
 	if _, err := Registration([]byte("invalid")); err == nil {
 		t.Fatal("non-certificate input accepted")
 	}
-	if _, _, err := NewServer("", Port, t.TempDir(), nil, nil); err == nil {
+	if _, _, err := NewServer("", Port, t.TempDir(), nil); err == nil {
 		t.Fatal("missing API reader accepted")
 	}
 }

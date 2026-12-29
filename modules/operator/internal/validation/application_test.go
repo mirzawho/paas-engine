@@ -1,6 +1,7 @@
 package validation
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 
@@ -44,5 +45,24 @@ func TestApplication(t *testing.T) {
 				t.Fatal("submitted value leaked")
 			}
 		})
+	}
+}
+
+// A spec extension must update the semantic checks and their boundary cases.
+// Preservation at the CRD level alone must never silently enable a field.
+func TestValidatedSpecFields(t *testing.T) {
+	for typ, fields := range map[reflect.Type][]string{
+		reflect.TypeOf(api.ApplicationSpec{}): {"Image", "Resources", "Port"},
+		reflect.TypeOf(api.Resources{}):       {"Requests", "Limits"},
+		reflect.TypeOf(api.Quantities{}):      {"CPU", "Memory"},
+	} {
+		if typ.NumField() != len(fields) {
+			t.Fatalf("update validation and its tests for %s", typ)
+		}
+		for _, name := range fields {
+			if _, ok := typ.FieldByName(name); !ok {
+				t.Fatalf("update validation and its tests for %s.%s", typ, name)
+			}
+		}
 	}
 }
