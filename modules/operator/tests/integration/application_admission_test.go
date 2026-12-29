@@ -31,7 +31,7 @@ func TestApplicationAdmission(t *testing.T) {
 	original := app.DeepCopy()
 	paths := map[string]string{
 		"cpu below minimum": "spec.resources.requests.cpu", "memory below minimum": "spec.resources.requests.memory", "invalid quantity": "spec.resources.requests.memory",
-		"null memory": "spec.resources.requests.memory", "missing cpu": "spec.resources.requests.cpu", "invalid image": "spec.image", "inverted": "spec.resources.limits.cpu",
+		"invalid image": "spec.image", "inverted": "spec.resources.limits.cpu",
 		"null port": "spec.port", "future field": "spec", "lifecycle": "spec", "removed classifier": "spec", "fractional port": "spec.port", "string port": "spec.port",
 	}
 	checkInvalid := func(t *testing.T, err error, path string) {
@@ -60,12 +60,6 @@ func TestApplicationAdmission(t *testing.T) {
 		"invalid quantity": func(o *unstructured.Unstructured) {
 			_ = unstructured.SetNestedField(o.Object, "secret-invalid", "spec", "resources", "requests", "memory")
 		},
-		"null memory": func(o *unstructured.Unstructured) {
-			_ = unstructured.SetNestedField(o.Object, nil, "spec", "resources", "requests", "memory")
-		},
-		"missing cpu": func(o *unstructured.Unstructured) {
-			unstructured.RemoveNestedField(o.Object, "spec", "resources", "requests", "cpu")
-		},
 		"invalid image": func(o *unstructured.Unstructured) {
 			_ = unstructured.SetNestedField(o.Object, "invalid image", "spec", "image")
 		},
@@ -82,6 +76,26 @@ func TestApplicationAdmission(t *testing.T) {
 		"future field":    func(o *unstructured.Unstructured) { _ = unstructured.SetNestedField(o.Object, nil, "spec", "future") },
 		"fractional port": func(o *unstructured.Unstructured) { _ = unstructured.SetNestedField(o.Object, 80.5, "spec", "port") },
 		"string port":     func(o *unstructured.Unstructured) { _ = unstructured.SetNestedField(o.Object, "80", "spec", "port") },
+	}
+	for _, group := range []string{"requests", "limits"} {
+		for _, quantity := range []string{"cpu", "memory"} {
+			path := []string{"spec", "resources", group, quantity}
+			field := strings.Join(path, ".")
+			paths["missing "+field] = field
+			cases["missing "+field] = func(o *unstructured.Unstructured) { unstructured.RemoveNestedField(o.Object, path...) }
+			paths["null "+field] = field
+			cases["null "+field] = func(o *unstructured.Unstructured) { _ = unstructured.SetNestedField(o.Object, nil, path...) }
+		}
+	}
+	paths["inverted memory"] = "spec.resources.limits.memory"
+	cases["inverted memory"] = func(o *unstructured.Unstructured) {
+		_ = unstructured.SetNestedField(o.Object, "63Mi", "spec", "resources", "limits", "memory")
+	}
+	for _, key := range []string{"CPU", "extra"} {
+		paths["nested "+key] = "spec"
+		cases["nested "+key] = func(o *unstructured.Unstructured) {
+			_ = unstructured.SetNestedField(o.Object, "secret-invalid", "spec", "resources", "requests", key)
+		}
 	}
 	for _, key := range []string{"enabled", "paused", "suspend", "suspended", "running", "stopped", "replicas", "strategy", "registrySecret", "domain", "probe", "envFrom"} {
 		paths[key] = "spec"
