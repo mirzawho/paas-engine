@@ -1,5 +1,6 @@
 """Exercise the optional installer with real Go metadata and no network installs."""
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -13,7 +14,7 @@ OTHER = "golang.org/x/tools/gopls@v0.25.0"
 
 class InstallerTests(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
+        tmp = tempfile.TemporaryDirectory(prefix="installer path ")
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()
         self.bin = self.root / "bin"
@@ -30,8 +31,9 @@ else:
 """)
 
     def install(self):
+        driver = shlex.join([sys.executable, str(self.driver)])
         return subprocess.run(
-            ["make", "dev-tools", f"DEV_BIN={self.bin}", f"GO={sys.executable} {self.driver}",
+            ["make", "dev-tools", f"DEV_BIN={self.bin}", f"GO={driver}",
              f"DEV_TOOLS={KIND} {OTHER}"],
             cwd=MODULE, capture_output=True, text=True, timeout=90,
         )
