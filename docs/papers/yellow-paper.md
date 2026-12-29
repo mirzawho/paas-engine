@@ -7,7 +7,7 @@ This paper defines the intended behavior of the Application Operator. The [White
 | Accepted or required | A product constraint. An implementation must satisfy it. |
 | Proposed or pending | A candidate rule, default or mechanism awaiting a decision. Examples that use it do not settle the choice. |
 | Experimental | A result observed for specific inputs on the disposable Kubernetes 1.37.0 API server. |
-| Implemented | The repository contains baseline Go types, generated CRDs, synthetic fixtures, test admission handlers and integration tests. No controller, supported installation or production webhook exists. |
+| Implemented | The repository contains baseline Go types, generated CRDs, a validating admission handler, serving and registration code, fixtures and integration tests. The manager and protected installation are still required. |
 
 The API describes a single application container using an existing image. Kubernetes stores configuration and protected lifecycle intent separately. The Operator manages the resources needed to realize it. The public interface excludes raw Deployment, Service, Ingress, image pull secret, probe and rollout objects.
 
@@ -112,7 +112,15 @@ Reject malformed input before storage. Validate the declared fields, their types
 
 For example, a nonempty domain requires a port. A malformed image reference fails validation even if the registry is reachable. A syntactically valid reference that cannot be pulled fails during execution. Admission must leave a previously valid spec and generation intact on rejection. Admission validates syntax before storage and reconciliation checks live registry Secret availability, type and host collisions. A missing dependency must not block stopping.
 
-The [schema and admission experiment](appendices/adr/0003-schema-and-admission.md) used structural OpenAPI rules, CEL for cross-field constraints and a temporary validating webhook for opaque values and strict decoding. The API server must preserve inputs that the validator needs to inspect. The experimental handler cannot recover a pruned field. Require structural OpenAPI, CEL and strict fail-closed validating admission for preserved input, unknown fields, authorization and semantic checks. This requires serving trust, readiness before registration, renewal, upgrade availability and safe removal. Production enforcement still requires implementation and verification.
+The [schema and admission experiment](appendices/adr/0003-schema-and-admission.md) used structural OpenAPI rules, CEL for cross-field constraints and a temporary validating webhook for opaque values and strict decoding. The API server must preserve inputs that the validator needs to inspect. The experimental handler cannot recover a pruned field. Require structural OpenAPI, CEL and strict fail-closed validating admission for preserved input, unknown fields, authorization and semantic checks. This requires serving trust, readiness before registration, renewal, upgrade availability and safe removal. The baseline handler validates raw input and restricts writes. Actual installation and authorization depend on the manager, RBAC and protected registration.
+
+### Baseline admission installation
+
+The [admission handler](../../modules/operator/internal/webhook/application.go) checks the authenticated groups `paas-engine:provisioners` for creation, `paas-engine:configuration-writers` for Application updates and `paas-engine:management` for control intent updates. Grant only the corresponding operations through RBAC. Restrict management to authorized control names. Application deletion and status writes are separate RBAC operations. A control must bind a live Application UID at the canonical name. Admission rejects metadata edits on updates. Neither group membership nor a label alone grants access.
+
+Install the [webhook Service](../../modules/operator/config/webhook/service.yaml) with the matching manager selector. Supply the serving pair as `tls.crt` and `tls.key` and public trust as `ca.crt` from protected storage. The certificate must identify `paas-engine-webhook.paas-engine-system.svc` and chain to the installation's trusted CA. The [server and registration](../../modules/operator/internal/webhook/certificates.go) validate the serving identity and construct the fail-closed registration with the public CA bundle. Verify readiness before registering. Controller-runtime watches the serving pair for renewal. The endpoint readiness check reloads public trust and verifies the certificate actually served. For CA rotation, maintain overlapping trust during the transition and verify the replacement before removing old trust.
+
+The [admission test](../../modules/operator/tests/integration/application_admission_test.go) uses the real handler with disposable TLS and role-specific credentials on the API server. It substitutes a loopback endpoint for Service routing. It verifies denied writes, preserved state, rotation with overlapping trust and failure when admission is unavailable. It does not demonstrate a deployed manager, production policy or workloads.
 
 ## Application lifecycle
 

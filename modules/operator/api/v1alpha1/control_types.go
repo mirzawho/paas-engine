@@ -1,6 +1,8 @@
 package v1alpha1
 
 import (
+	"crypto/sha256"
+	"fmt"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 )
@@ -47,4 +49,13 @@ type ApplicationReference struct {
 	// +kubebuilder:validation:Type=string
 	// +kubebuilder:validation:MinLength=1
 	UID types.UID `json:"uid"`
+}
+
+// SystemNamespace holds the installation's protected controls.
+const SystemNamespace = "paas-engine-system"
+
+// ControlName encodes the complete UID digest as two DNS labels.
+func ControlName(uid types.UID) string {
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(uid)))
+	return "app-" + digest[:32] + "." + digest[32:]
 }
