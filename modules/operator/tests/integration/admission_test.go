@@ -39,6 +39,8 @@ func checkSpec(raw []byte) string {
 	if problems, err := kjson.UnmarshalStrict(raw, &obj); err != nil || len(problems) != 0 {
 		return "invalid or unknown object field"
 	}
+	// Strict decoding must see the preserved input, including a removed
+	// inline field even when its value is null or the entry has no value.
 	var spec v1alpha1.Spec
 	if problems, err := kjson.UnmarshalStrict(obj.Spec, &spec); err != nil || len(problems) > 0 {
 		return "invalid or unknown spec field"
@@ -72,10 +74,21 @@ func checkSpec(raw []byte) string {
 	if _, err := reference.ParseNormalizedNamed(spec.Image); err != nil {
 		return "invalid image"
 	}
-	for _, q := range []struct{ value, min string }{{spec.Resources.CPU, "100m"}, {spec.Resources.Memory, "64Mi"}} {
-		amount, err := resource.ParseQuantity(q.value)
-		if err != nil || amount.Cmp(resource.MustParse(q.min)) < 0 {
-			return "invalid resources"
+	// The experiment exercises the proposed request floors. Limits have no
+	// independent minimum and may equal or exceed the corresponding request.
+	for _, pair := range []struct {
+		request, limit, floor string
+	}{
+		{spec.Resources.Requests.CPU, spec.Resources.Limits.CPU, "100m"},
+		{spec.Resources.Requests.Memory, spec.Resources.Limits.Memory, "64Mi"},
+	} {
+		request, err := resource.ParseQuantity(pair.request)
+		if err != nil || request.Cmp(resource.MustParse(pair.floor)) < 0 {
+			return "invalid resource request"
+		}
+		limit, err := resource.ParseQuantity(pair.limit)
+		if err != nil || limit.Sign() <= 0 || request.Cmp(limit) > 0 {
+			return "invalid resource limit"
 		}
 	}
 	var entries []map[string]json.RawMessage

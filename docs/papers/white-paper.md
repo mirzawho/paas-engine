@@ -16,7 +16,7 @@ Consider a new image that expects a different configuration. If the rollout stal
 
 Application authors need a short description of what to run. Cluster administrators need control over permissions, exposure and operational policy. Both need a way to inspect the same deployment through ordinary Kubernetes tools.
 
-The product vision is a common Application resource that a person or a client can submit directly. An author can start with a worker and add a network endpoint when needed. A separate client can observe the outcome without maintaining a second account of the workload.
+The product vision is a common Application resource for authorized configuration changes. An author can start with a worker and add a network endpoint when needed. A separate client can observe the outcome without maintaining a second account of the workload.
 
 ## Design principles
 
@@ -32,20 +32,23 @@ The product vision is a common Application resource that a person or a client ca
 
 | Participant | Responsibility |
 | --- | --- |
+| Core or trusted platform administrator | Provision one Namespace per Project, manage access and policy, and submit authorized configuration and lifecycle intent. |
 | Application author or client | Provide an existing image, resources and configuration. Choose whether the application needs a network endpoint. |
-| Kubernetes API server | Store the namespaced Application, its status and the resources used to run it. |
+| Kubernetes API server | Store the namespaced Application, its status, protected lifecycle intent and the resources used to run it. |
 | Application Operator | Observe changes, reconcile owned resources and report the outcome for the requested version. |
 | Authorized management identity | Request Start or Stop for a specific Application instance. |
 | Kubernetes workload and network controllers | Run Pods, manage rollouts and direct traffic through configured services and routes. |
 | Cluster administrator | Set access policy, supply the routing infrastructure and decide whether to enable certificate management. |
 
-The Operator observes existing and new namespaces. Namespaces belong to the cluster administrator. Applications with the same name in different namespaces run independently. Kubernetes assigns an identity to each instance so that deleting and recreating an Application cannot transfer ownership by name alone.
+Core owns the Project model and its Namespace lifecycle. A trusted platform administrator fills that role before Core exists. Multiple Applications may share one Project namespace. The Operator observes provisioned namespaces and never creates, renames or deletes them. Applications with the same name in different namespaces run independently. Kubernetes assigns an identity to each instance so that deleting and recreating an Application cannot transfer ownership by name alone.
+
+Core authenticates customers, manages membership and decides who may deploy, resize, start or stop. It coordinates secret provisioning and future commercial policy. Kubernetes enforces the installed policies. The Operator can reconcile already stored intent when Core is offline. See the [resource ownership matrix](yellow-paper.md#component-and-resource-ownership).
 
 ## Kubernetes execution model
 
 A Deployment runs replicas of one application container. A worker can run without a Service. Declaring a port adds a Service for cluster traffic. An optional domain requests an Ingress through the cluster's chosen ingress class. HTTP operation requires no certificate manager. The proposed TLS integration depends on an explicit installation choice.
 
-Scaling changes how many copies run. Updating the image or effective configuration changes what those copies run. The default rolling strategy allows versions to overlap to preserve serving capacity where possible. The replacement strategy stops the old version first during an upgrade and accepts downtime. Neither strategy guarantees uninterrupted service.
+Each copy has separate CPU and memory requests and limits. Inline environment values are ordinary configuration. Credentials come from existing project Secrets. Scaling changes how many copies run. Updating the image or effective configuration changes what those copies run. The default rolling strategy allows versions to overlap to preserve serving capacity where possible. The replacement strategy stops the old version first during an upgrade and accepts downtime. Neither strategy guarantees uninterrupted service.
 
 The Operator compares the requested state with current resources whenever relevant inputs change. Kubernetes handles scheduling, Pod replacement and rollout progress. The Operator reports the result through the Application so clients can see whether the requested version has converged.
 
@@ -65,10 +68,10 @@ The Operator needs narrowly scoped permissions and must check ownership before m
 
 The design uses immutable configuration revisions to keep old and new workloads consistent during a rollout. A healthy earlier version cannot establish readiness for a failed update. When a dependency is missing or a resource belongs to another owner, the Operator should identify the problem and preserve what it cannot safely change.
 
-Monitoring integrations are optional. Routine removal of the Operator must preserve applications, lifecycle controls, workloads, shared data and the installation namespace. Destructive cleanup requires a separate explicit action.
+The Operator reports health, redacted logs, Events and bounded metrics. Platform infrastructure collects and stores them. Monitoring integrations are optional. Routine removal of the Operator must preserve applications, lifecycle controls, workloads, shared data and the installation namespace. Destructive cleanup requires a separate explicit action.
 
 ## Scope and limitations
 
-The Application Operator covers running existing images. Image building, registry hosting, billing, a user interface, persistent volumes and backups, autoscaling, multiple domains, tenant networking and automatic rollback are outside this design. It requires no separate deployment API, database or message broker.
+The intended Alpha covers running existing images on trusted, administratively managed clusters. Production support depends on measured evidence for the specific deployment environment. Image building, registry hosting, billing, a user interface, persistent volumes and backups, autoscaling, multiple domains, tenant networking and automatic rollback are outside this design. It requires no separate deployment API, database or message broker. The Operator owns no customer accounts, wallets, commercial authorization, pricing, payments or financial records.
 
 The experiments exercise storage and admission on a disposable API server. They establish no production availability, throughput or rollout guarantees. See the [English guide](../guides/en/README.md) for current availability and the [Yellow Paper](yellow-paper.md) for precise behavior and technical evidence.

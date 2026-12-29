@@ -51,6 +51,12 @@ type Spec struct {
 
 // +kubebuilder:pruning:PreserveUnknownFields
 type Resources struct {
+	Requests Quantities `json:"requests"`
+	Limits   Quantities `json:"limits"`
+}
+
+// +kubebuilder:pruning:PreserveUnknownFields
+type Quantities struct {
 	CPU    string `json:"cpu"`
 	Memory string `json:"memory"`
 }
@@ -75,9 +81,6 @@ type EnvEntry struct {
 	// +optional
 	// +nullable
 	Value ext.JSON `json:"value,omitzero"`
-	// +optional
-	// +nullable
-	Secret ext.JSON `json:"secret,omitzero"`
 	// +optional
 	// +nullable
 	Overwrite *bool `json:"overwrite,omitempty"`

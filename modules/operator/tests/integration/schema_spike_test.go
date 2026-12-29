@@ -66,7 +66,7 @@ func request(t *testing.T, r *rest.Request, body *object) (object, error) {
 func sample(t *testing.T, name, extra string) object {
 	t.Helper()
 	obj := object{APIVersion: "paas.mhmirzaei.ir/v1alpha1", Kind: "Application", Metadata: metav1.ObjectMeta{Name: name, Namespace: "default"},
-		Spec: map[string]any{"image": "nginx:stable", "resources": map[string]any{"cpu": "100m", "memory": "64Mi"}}}
+		Spec: map[string]any{"image": "nginx:stable", "resources": map[string]any{"requests": map[string]any{"cpu": "100m", "memory": "64Mi"}, "limits": map[string]any{"cpu": "250m", "memory": "128Mi"}}}}
 	if extra != "" {
 		decoder := json.NewDecoder(strings.NewReader("{" + strings.TrimPrefix(extra, ",") + "}"))
 		decoder.UseNumber()
@@ -158,6 +158,8 @@ func TestSchemaSpike(t *testing.T) {
 			"unknown-child":  `,"probe":{"startup":{"path":"/","headers":[]}},"port":80`,
 			"null-port":      `,"port":null`,
 			"null-overwrite": `,"env":[{"name":"A","overwrite":null}]`,
+			"removed-secret": `,"env":[{"name":"A","secret":null}]`,
+			"nested-unknown": `,"resources":{"requests":{"cpu":"100m","memory":"64Mi","extra":true},"limits":{"cpu":"250m","memory":"128Mi"}}}`,
 			"nul":            `,"env":[{"name":"A","value":"\u0000"}]`,
 		} {
 			input := sample(t, "schema-"+name, extra)
@@ -175,8 +177,9 @@ func TestSchemaSpike(t *testing.T) {
 		for _, name := range []string{"worker.yaml", "application.yaml"} {
 			input := fixture(t, name)
 			if name == "application.yaml" {
-				// The sample also shows strategy, which is outside the schema experiment.
+				// The experiment does not cover registry access or rollout strategy.
 				delete(input.Spec, "strategy")
+				delete(input.Spec, "registrySecret")
 			}
 			out, err := request(t, r.Post().AbsPath(endpoint), &input)
 			if err != nil {
@@ -209,7 +212,7 @@ func TestSchemaSpike(t *testing.T) {
 		}
 	})
 	t.Run("unknown-root", func(t *testing.T) {
-		raw := []byte(`{"apiVersion":"paas.mhmirzaei.ir/v1alpha1","kind":"Application","metadata":{"name":"unknown-root","namespace":"default"},"spec":{"image":"nginx","resources":{"cpu":"100m","memory":"64Mi"}},"future":true}`)
+		raw := []byte(`{"apiVersion":"paas.mhmirzaei.ir/v1alpha1","kind":"Application","metadata":{"name":"unknown-root","namespace":"default"},"spec":{"image":"nginx","resources":{"requests":{"cpu":"100m","memory":"64Mi"},"limits":{"cpu":"250m","memory":"128Mi"}}},"future":true}`)
 		_, err := r.Post().AbsPath(endpoint).Body(raw).SetHeader("Content-Type", "application/json").Do(t.Context()).Raw()
 		if !apierrors.IsForbidden(err) {
 			t.Fatalf("expected webhook denial, got %v", err)
@@ -221,12 +224,12 @@ func TestSchemaSpike(t *testing.T) {
 	t.Run("persistence", func(t *testing.T) {
 		input := sample(t, "roundtrip", `,
    "env":[
-    {"name":"DUP","value":true,"secret":true},
+    {"name":"DUP","value":true},
     {"name":"DUP"},
-    {"name":"DUP","value":null,"secret":1},
-    {"name":"DUP","value":"","secret":"1"},
-    {"name":"NUMBER","value":9007199254740993,"secret":"true"},
-    {"name":"JSON","value":[false,{"key":"\u0000","number":9007199254740993}]}
+    {"name":"DUP","value":null},
+    {"name":"DUP","value":""},
+    {"name":"NUMBER","value":9007199254740993},
+    {"name":"JSON","value":[false,{"key":"\u0000","number":9007199254740993,"secret":"ordinary nested data"}]}
    ],
    "envFrom":[{"configMapRef":{"name":"first"}},{"secretRef":{"name":"second"}}]`)
 		saved, err := request(t, r.Post().AbsPath(endpoint), &input)
@@ -236,7 +239,7 @@ func TestSchemaSpike(t *testing.T) {
 		verify := func(verb string, got object) {
 			t.Helper()
 			if !reflect.DeepEqual(got.Spec, input.Spec) {
-				t.Fatalf("%s changed spec: got %#v, want %#v", verb, got.Spec, input.Spec)
+				t.Fatalf("%s changed spec", verb)
 			}
 		}
 		verify("create", saved)
@@ -245,6 +248,10 @@ func TestSchemaSpike(t *testing.T) {
 			t.Fatal(err)
 		}
 		verify("get", fetched)
+		input.Spec["resources"] = map[string]any{
+			"requests": map[string]any{"cpu": "0.1", "memory": "67108864"},
+			"limits":   map[string]any{"cpu": "100m", "memory": "64Mi"},
+		}
 		input.Spec["port"] = json.Number("80")
 		input.Spec["domain"] = "web.example.test"
 		input.Spec["probe"] = map[string]any{"readiness": map[string]any{"path": "/ready"}}
@@ -288,17 +295,28 @@ func TestSchemaSpike(t *testing.T) {
 			}
 		}
 		for name, extra := range map[string]string{
-			"port-zero":           `,"port":0`,
-			"port-high":           `,"port":65536`,
-			"domain-without-port": `,"domain":"web.example.test"`,
-			"probe-without-port":  `,"probe":{"startup":{"path":"/"}}`,
-			"relative-path":       `,"port":80,"probe":{"readiness":{"path":"ready"}}`,
-			"overwrite":           `,"env":[{"name":"A","value":"demo","overwrite":1}]`,
-			"source":              `,"envFrom":[{}]`,
-			"replicas":            `,"replicas":0`,
-			"empty-image":         `,"image":""`,
-			"missing-cpu":         `,"resources":{"memory":"64Mi"}`,
-			"numeric-cpu":         `,"resources":{"cpu":1,"memory":"64Mi"}`,
+			"port-zero":              `,"port":0`,
+			"port-high":              `,"port":65536`,
+			"domain-without-port":    `,"domain":"web.example.test"`,
+			"probe-without-port":     `,"probe":{"startup":{"path":"/"}}`,
+			"relative-path":          `,"port":80,"probe":{"readiness":{"path":"ready"}}`,
+			"overwrite":              `,"env":[{"name":"A","value":"demo","overwrite":1}]`,
+			"source":                 `,"envFrom":[{}]`,
+			"replicas":               `,"replicas":0`,
+			"negative-replicas":      `,"replicas":-1`,
+			"fractional-replicas":    `,"replicas":1.5`,
+			"string-replicas":        `,"replicas":"3"`,
+			"overflow-replicas":      `,"replicas":2147483648`,
+			"readiness-without-port": `,"probe":{"readiness":{"path":"/"}}`,
+			"empty-image":            `,"image":""`,
+			"missing-requests":       `,"resources":{"limits":{"cpu":"250m","memory":"128Mi"}}`,
+			"missing-limits":         `,"resources":{"requests":{"cpu":"100m","memory":"64Mi"}}`,
+			"missing-cpu":            `,"resources":{"requests":{"memory":"64Mi"},"limits":{"cpu":"250m","memory":"128Mi"}}`,
+			"missing-memory":         `,"resources":{"requests":{"cpu":"100m","memory":"64Mi"},"limits":{"cpu":"250m"}}`,
+			"null-request":           `,"resources":{"requests":{"cpu":"100m","memory":null},"limits":{"cpu":"250m","memory":"128Mi"}}`,
+			"null-limit":             `,"resources":{"requests":{"cpu":"100m","memory":"64Mi"},"limits":{"cpu":null,"memory":"128Mi"}}`,
+			"legacy-resources":       `,"resources":{"cpu":"100m","memory":"64Mi"}`,
+			"numeric-cpu":            `,"resources":{"requests":{"cpu":1,"memory":"64Mi"},"limits":{"cpu":"250m","memory":"128Mi"}}`,
 		} {
 			t.Run(name, func(t *testing.T) { check(t, sample(t, name, extra), apierrors.IsInvalid) })
 		}
@@ -308,29 +326,50 @@ func TestSchemaSpike(t *testing.T) {
 			check(t, input, apierrors.IsInvalid)
 		})
 		for name, extra := range map[string]string{
-			"null-port":        `,"port":null`,
-			"future-field":     `,"future":true`,
-			"uppercase-port":   `,"Port":80`,
-			"null-replicas":    `,"replicas":null`,
-			"null-path":        `,"probe":{"startup":null},"port":80`,
-			"null-source":      `,"envFrom":[{"configMapRef":null,"secretRef":{"name":"shared"}}]`,
-			"unknown-child":    `,"probe":{"startup":{"path":"/","headers":[]}},"port":80`,
-			"unknown-resource": `,"resources":{"cpu":"100m","memory":"64Mi","disk":"1Gi"}`,
-			"unknown-env":      `,"env":[{"name":"A","extra":true}]`,
-			"unknown-source":   `,"envFrom":[{"secretRef":{"name":"shared","namespace":"other"}}]`,
-			"null-overwrite":   `,"env":[{"name":"A","overwrite":null}]`,
-			"bad-image":        `,"image":"bad image"`,
-			"bad-quantity":     `,"resources":{"cpu":"bad","memory":"64Mi"}`,
-			"low-cpu":          `,"resources":{"cpu":"99m","memory":"64Mi"}`,
-			"low-memory":       `,"resources":{"cpu":"100m","memory":"63Mi"}`,
-			"nul":              `,"env":[{"name":"A","value":"\u0000"}]`,
-			"bad-name":         `,"env":[{"name":"a=b","value":"test"}]`,
+			"null-port":               `,"port":null`,
+			"future-field":            `,"future":true`,
+			"uppercase-port":          `,"Port":80`,
+			"null-replicas":           `,"replicas":null`,
+			"null-path":               `,"probe":{"startup":null},"port":80`,
+			"null-source":             `,"envFrom":[{"configMapRef":null,"secretRef":{"name":"shared"}}]`,
+			"unknown-child":           `,"probe":{"startup":{"path":"/","headers":[]}},"port":80`,
+			"unknown-resource":        `,"resources":{"requests":{"cpu":"100m","memory":"64Mi","disk":"1Gi"},"limits":{"cpu":"250m","memory":"128Mi"}}`,
+			"unknown-env":             `,"env":[{"name":"A","extra":true}]`,
+			"unknown-source":          `,"envFrom":[{"secretRef":{"name":"shared","namespace":"other"}}]`,
+			"null-overwrite":          `,"env":[{"name":"A","overwrite":null}]`,
+			"bad-image":               `,"image":"bad image"`,
+			"state":                   `,"state":"running"`,
+			"enabled":                 `,"enabled":true`,
+			"running":                 `,"running":true`,
+			"stopped":                 `,"stopped":true`,
+			"suspend":                 `,"suspend":true`,
+			"suspended":               `,"suspended":true`,
+			"paused":                  `,"paused":true`,
+			"removed-secret":          `,"env":[{"name":"A","secret":true}]`,
+			"removed-secret-null":     `,"env":[{"name":"A","secret":null}]`,
+			"removed-secret-number":   `,"env":[{"name":"A","secret":1}]`,
+			"removed-secret-string":   `,"env":[{"name":"A","secret":"true"}]`,
+			"removed-secret-no-value": `,"env":[{"name":"A","secret":false}]`,
+			"removed-secret-object":   `,"env":[{"name":"A","secret":{}}]`,
+			"removed-secret-false":    `,"env":[{"name":"A","secret":false}]`,
+			"mixed-resources":         `,"resources":{"cpu":"100m","requests":{"cpu":"100m","memory":"64Mi"},"limits":{"cpu":"250m","memory":"128Mi"}}`,
+			"bad-limit":               `,"resources":{"requests":{"cpu":"100m","memory":"64Mi"},"limits":{"cpu":"250m","memory":"invalid"}}`,
+			"zero-limit":              `,"resources":{"requests":{"cpu":"100m","memory":"64Mi"},"limits":{"cpu":"0","memory":"128Mi"}}`,
+			"negative-limit":          `,"resources":{"requests":{"cpu":"100m","memory":"64Mi"},"limits":{"cpu":"250m","memory":"-1Mi"}}`,
+			"cpu-over-limit":          `,"resources":{"requests":{"cpu":"0.5","memory":"64Mi"},"limits":{"cpu":"499m","memory":"128Mi"}}`,
+			"memory-over-limit":       `,"resources":{"requests":{"cpu":"100m","memory":"128Mi"},"limits":{"cpu":"250m","memory":"134217727"}}`,
+			"bad-quantity":            `,"resources":{"requests":{"cpu":"bad","memory":"64Mi"},"limits":{"cpu":"250m","memory":"128Mi"}}`,
+			"zero-request":            `,"resources":{"requests":{"cpu":"0","memory":"64Mi"},"limits":{"cpu":"250m","memory":"128Mi"}}`,
+			"low-cpu":                 `,"resources":{"requests":{"cpu":"99m","memory":"64Mi"},"limits":{"cpu":"250m","memory":"128Mi"}}`,
+			"low-memory":              `,"resources":{"requests":{"cpu":"100m","memory":"63Mi"},"limits":{"cpu":"250m","memory":"128Mi"}}`,
+			"nul":                     `,"env":[{"name":"A","value":"\u0000"}]`,
+			"bad-name":                `,"env":[{"name":"a=b","value":"test"}]`,
 		} {
 			t.Run(name, func(t *testing.T) { check(t, sample(t, name, extra), apierrors.IsForbidden) })
 		}
 	})
 	t.Run("invalid-utf8-wire", func(t *testing.T) {
-		raw := []byte(`{"apiVersion":"paas.mhmirzaei.ir/v1alpha1","kind":"Application","metadata":{"name":"invalid-utf8","namespace":"default"},"spec":{"image":"nginx","resources":{"cpu":"100m","memory":"64Mi"},"env":[{"name":"A","value":"` + "\xff" + `"}]}}`)
+		raw := []byte(`{"apiVersion":"paas.mhmirzaei.ir/v1alpha1","kind":"Application","metadata":{"name":"invalid-utf8","namespace":"default"},"spec":{"image":"nginx","resources":{"requests":{"cpu":"100m","memory":"64Mi"},"limits":{"cpu":"250m","memory":"128Mi"}},"env":[{"name":"A","value":"` + "\xff" + `"}]}}`)
 		data, err := r.Post().AbsPath(endpoint).Body(raw).SetHeader("Content-Type", "application/json").Do(t.Context()).Raw()
 		if err != nil {
 			t.Fatal(err)
@@ -370,8 +409,8 @@ func TestInputParsing(t *testing.T) {
 		}
 	}
 	for _, raw := range []string{
-		`{"spec":{"image":"nginx:missing","resources":{"cpu":"0.1","memory":"67108864"}}}`,
-		`{"spec":{"image":"nginx:stable","resources":{"cpu":"100m","memory":"64Mi"},"env":[{"name":"1START","value":{"nested":"\u0000"}}]}}`,
+		`{"spec":{"image":"nginx:missing","resources":{"requests":{"cpu":"0.1","memory":"67108864"},"limits":{"cpu":"100m","memory":"64Mi"}}}}`,
+		`{"spec":{"image":"nginx:stable","resources":{"requests":{"cpu":"100m","memory":"64Mi"},"limits":{"cpu":"250m","memory":"128Mi"}},"env":[{"name":"1START","value":{"nested":"\u0000"}}]}}`,
 	} {
 		if reason := checkSpec([]byte(raw)); reason != "" {
 			t.Error(reason)

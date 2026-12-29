@@ -55,7 +55,6 @@
         {
           "name": "PASSWORD",
           "value": "ordinary-fallback",
-          "secret": false,
           "overwrite": false
         }
       ],
@@ -68,7 +67,7 @@
       }
     },
     {
-      "name": "last-secret-duplicate-controls-overwrite",
+      "name": "last-present-duplicate-controls-overwrite",
       "sharedBaseline": {
         "MODE": {
           "value": "shared-config-map-value",
@@ -79,60 +78,84 @@
       "inline": [
         {
           "name": "MODE",
-          "value": "secret-first",
-          "secret": 1,
+          "value": "first",
           "overwrite": true
         },
         {
           "name": "MODE",
-          "value": "ordinary-later",
-          "secret": "1",
-          "overwrite": true
-        },
-        {
-          "name": "MODE",
-          "value": "secret-winner",
-          "secret": "true",
+          "value": "last",
           "overwrite": false
+        },
+        {
+          "name": "MODE",
+          "overwrite": true
         }
       ],
       "expected": {
         "MODE": {
           "value": "shared-config-map-value",
           "sensitive": false,
-          "source": "configMapRef:shared-settings",
-          "reason": "the final Secret-group winner has overwrite=false"
+          "source": "configMapRef:shared-settings"
         }
       }
     },
     {
-      "name": "secret-inline-winner-overwrites-shared-baseline",
+      "name": "ordinary-override-replaces-shared-secret-without-copying-it",
       "sharedBaseline": {
-        "MODE": {
-          "value": "shared-config-map-value",
-          "sensitive": false,
-          "source": "configMapRef:shared-settings"
+        "PASSWORD": {
+          "value": "synthetic-shared-secret",
+          "sensitive": true,
+          "source": "secretRef:shared-credentials"
         }
       },
       "inline": [
         {
-          "name": "MODE",
-          "value": "secret-winner",
-          "secret": true,
-          "overwrite": true
+          "name": "PASSWORD",
+          "value": "fallback"
         },
         {
-          "name": "MODE",
-          "value": "ordinary-later",
-          "secret": false,
+          "name": "PASSWORD",
+          "value": "ordinary-override",
           "overwrite": true
         }
       ],
       "expected": {
-        "MODE": {
-          "value": "secret-winner",
-          "sensitive": true,
-          "source": "inline-secret"
+        "PASSWORD": {
+          "value": "ordinary-override",
+          "sensitive": false,
+          "source": "inline"
+        }
+      }
+    },
+    {
+      "name": "ordered-null-and-omission",
+      "inline": [
+        {
+          "name": "A",
+          "value": "initial"
+        },
+        {
+          "name": "A",
+          "value": null
+        },
+        {
+          "name": "A"
+        },
+        {
+          "name": "B",
+          "value": ""
+        }
+      ],
+      "expected": {
+        "A": {
+          "value": "null",
+          "source": "inline",
+          "sensitive": false
+        },
+        "B": {
+          "value": "",
+          "source": "inline",
+          "sensitive": false
         }
       }
     }

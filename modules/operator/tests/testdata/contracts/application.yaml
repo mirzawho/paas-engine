@@ -1,28 +1,36 @@
 apiVersion: paas.mhmirzaei.ir/v1alpha1
 kind: Application
 metadata:
-  name: web
-  namespace: demo
+  name: backend
+  namespace: project-demo
 spec:
-  image: nginx:stable
-  resources:
-    cpu: "100m"
-    memory: "128Mi"
-  replicas: 1
-  port: 80
-  domain: web.example.test
+  image: ghcr.io/example/backend:1.0.0
+  registrySecret: registry-credentials
+  replicas: 3
   strategy: rolling
+  resources:
+    requests:
+      cpu: "250m"
+      memory: "128Mi"
+    limits:
+      cpu: "500m"
+      memory: "256Mi"
+  port: 3000
+  domain: api.example.test
   probe:
     startup:
-      path: /
+      path: /health/startup
     readiness:
-      path: /
+      path: /health/ready
   envFrom:
     - configMapRef:
         name: shared-settings
     - secretRef:
-        name: shared-credentials
+        name: database-credentials
   env:
-    - name: APP_MODE
+    - name: NODE_ENV
       value: production
-      overwrite: true
+    - name: LOG_LEVEL
+      value: info
+    - name: DEBUG
+      value: false

@@ -35,6 +35,10 @@ The [retention proposal](../../yellow-paper.md#retention-and-recovery) bounds st
 
 The [stop and start contract](../../yellow-paper.md#starting-and-recovery) takes priority over configuration resolution. Check the current control revision before activating any prepared snapshot. A newer stop invalidates an in-flight start. An unavailable source must never prevent stopping. Preserve all referenced revisions, including zero-count ReplicaSets. Defer activation during a stop. At start, recheck current inputs and verify the target template at zero before restoring the requested count. The snapshot mechanism and retention cap remain proposals.
 
+## Simplification assessment
+
+Retain the proposed immutable split snapshots. Direct mutable references would let a replacement Pod for an old ReplicaSet consume new values. A single ConfigMap would expose Secret-derived data. A single Secret would broaden the sensitive surface and mix ordinary data with credentials. Empty partitions may be omitted if the same revision identity, verification and recovery rules hold. Keep the opaque pending intent and proposed cap until tests prove that a simpler approach preserves old and new Pods through failed rollouts, replacement and interruption.
+
 ## Open evidence and design decision
 
 - Use the tested API representation for input presence and exact numbers. Verify snapshot serialization separately.
