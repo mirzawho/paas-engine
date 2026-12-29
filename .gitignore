@@ -83,6 +83,10 @@
 /.agents/skills/testing/*
 !/.agents/skills/testing/SKILL.md
 !/.claude/skills/testing
+!/.agents/skills/setup-tooling/
+/.agents/skills/setup-tooling/*
+!/.agents/skills/setup-tooling/SKILL.md
+!/.claude/skills/setup-tooling
 /CLAUDE.local.md
 /AGENTS.override.md
 /.agents-private/
@@ -99,3 +103,13 @@
 .DS_Store
 .idea/
 .vscode/
+
+# Local developer tools, harness registration and test output.
+/.tools/
+/.mcp.json
+/opencode.json
+/opencode.jsonc
+/graphify-out/
+/graphify-cache/
+**/__debug_bin*
+*.test.json

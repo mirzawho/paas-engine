@@ -26,3 +26,30 @@ check:
 test-integration:
 	@assets="$$($(GO) run $(ENVTEST) use --index $(INDEX) -p path 1.37.0)" && \
 		KUBEBUILDER_ASSETS="$$assets" $(GO) test ./tests/integration -run '^TestSchemaSpike$$' -count=1 -timeout=3m
+
+# Optional developer binaries live outside the module dependency graph.
+DEV_BIN := $(abspath ../../.tools/bin)
+GRAPHIFY := graphifyy==0.9.100
+KIND_NODE_IMAGE := kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
+DEV_TOOLS := golang.org/x/tools/gopls@v0.25.0 \
+	honnef.co/go/tools/cmd/staticcheck@v0.8.2 \
+	golang.org/x/vuln/cmd/govulncheck@v1.11.0 \
+	sigs.k8s.io/kind@v0.33.0 \
+	gotest.tools/gotestsum@v1.13.0 \
+	github.com/go-delve/delve/cmd/dlv@v1.28.0
+
+.PHONY: dev-tools dev-versions
+dev-versions:
+	@printf "%s\n" $(DEV_TOOLS) $(GRAPHIFY) $(KIND_NODE_IMAGE)
+
+dev-tools:
+	@mkdir -p "$(DEV_BIN)"
+	@set -eu; for spec in $(DEV_TOOLS); do \
+		pkg=$${spec%@*}; version=$${spec##*@}; bin="$(DEV_BIN)/$${pkg##*/}"; \
+		if test -x "$$bin" && $(GO) version -m "$$bin" | \
+			awk -v pkg="$$pkg" -v version="$$version" '$$1 == "path" && $$2 == pkg { found = 1 } $$1 == "mod" && $$3 == version { matched = 1 } END { exit !(found && matched) }'; then \
+			printf 'Reusing %s\n' "$$spec"; \
+		else \
+			GOBIN="$(DEV_BIN)" $(GO) install "$$spec"; \
+		fi; \
+	done
