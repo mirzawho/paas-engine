@@ -33,8 +33,8 @@ import (
 )
 
 type admissionClients struct {
-	admin, provisioner, writer, manager, wrongRole client.Client
-	stop                                           context.CancelFunc
+	admin, provisioner, writer, manager, wrongRole, operator client.Client
+	stop                                                     context.CancelFunc
 }
 
 func servingIdentity(t *testing.T, dir string) []byte {
@@ -236,6 +236,8 @@ func startAdmission(t *testing.T, ctx context.Context) admissionClients {
 	// Exercise admission separately from ordinary RBAC denial. This identity
 	// can patch controls through RBAC but is not in the management group.
 	wrongRole := newRole("wrong-role", webhook.Writers, api.SystemNamespace, "applicationcontrols", "get", "patch")
+	operator := newRole("operator", "paas-engine:operator", api.SystemNamespace, "applicationcontrols", "get", "delete")
+	newRole("operator", "paas-engine:operator", "admission-test", "applications", "get")
 	// An ordinary user with create permission must still be rejected by admission.
 	probe := &api.Application{ObjectMeta: metav1.ObjectMeta{Name: "probe", Namespace: "admission-test"}, Spec: api.ApplicationSpec{Image: "nginx", Resources: api.Resources{Requests: api.Quantities{CPU: "100m", Memory: "64Mi"}, Limits: api.Quantities{CPU: "100m", Memory: "64Mi"}}}}
 	if err := wait.PollUntilContextTimeout(ctx, 100*time.Millisecond, 5*time.Second, true, func(ctx context.Context) (bool, error) {
@@ -250,7 +252,7 @@ func startAdmission(t *testing.T, ctx context.Context) admissionClients {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	return admissionClients{admin, provisioner, writer, manager, wrongRole, stop}
+	return admissionClients{admin, provisioner, writer, manager, wrongRole, operator, stop}
 }
 
 func checkWriterBoundaries(t *testing.T, ctx context.Context, actors admissionClients, app *api.Application) {
