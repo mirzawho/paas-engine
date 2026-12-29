@@ -2,6 +2,8 @@
 
 Use English for code, comments, documentation, tests, issues and pull requests. Read the [White Paper](docs/papers/white-paper.md) and [Yellow Paper](docs/papers/yellow-paper.md) before changing the contract. Keep practical documentation under `docs/guides/<language>/`. Maintain one technical specification in the Yellow Paper and put rationale and evidence in its appendices. Discuss compatibility or security changes in a product issue.
 
+For agent-assisted work see the [portable engineering workflow](docs/engineering.md).
+
 ## Local checks
 
 Use a Git checkout, Make, Go 1.27.5 and Python 3 with PyYAML 6.0.3. The first run downloads pinned tools and disposable Kubernetes binaries. From the repository root run
