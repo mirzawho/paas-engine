@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	api "github.com/mirzawho/paas-engine/modules/operator/api/v1alpha1"
@@ -22,6 +23,9 @@ type ApplicationReconciler struct {
 }
 
 func (r *ApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	if req.Namespace == "" || req.Name == "" {
+		return ctrl.Result{}, fmt.Errorf("application namespace and name are required")
+	}
 	if err := r.Protected(ctx); err != nil {
 		return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
 	}
@@ -45,15 +49,37 @@ func (r *ApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	return ctrl.Result{}, nil
 }
 
-func (r *ApplicationReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	// Multiple manager instances may run in one process in integration tests.
-	// Metrics are disabled, so the global metric-name collision check is irrelevant.
-	skipNameValidation := true
-	return ctrl.NewControllerManagedBy(mgr).WithOptions(runtimecontroller.Options{SkipNameValidation: &skipNameValidation}).For(&api.Application{}).Owns(&appsv1.Deployment{}).Watches(&api.ApplicationControl{}, handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
-		c, ok := obj.(*api.ApplicationControl)
-		if !ok || c.Namespace != api.SystemNamespace {
+// controlRequests treats events as hints and never binds an old control to a
+// replacement Application with the same name. The API reader bypasses the cache.
+func (r *ApplicationReconciler) controlRequests(ctx context.Context, obj client.Object) []reconcile.Request {
+	c, ok := obj.(*api.ApplicationControl)
+	if !ok || c.Namespace != api.SystemNamespace {
+		return nil
+	}
+	ref := c.Spec.ApplicationRef
+	if ref.Namespace == "" || ref.Name == "" || ref.UID == "" || c.Name != api.ControlName(ref.UID) {
+		return nil
+	}
+	key := types.NamespacedName{Namespace: ref.Namespace, Name: ref.Name}
+	var app api.Application
+	if err := r.Reader.Get(ctx, key, &app); err != nil {
+		if apierrors.IsNotFound(err) {
 			return nil
 		}
-		return []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: c.Spec.ApplicationRef.Namespace, Name: c.Spec.ApplicationRef.Name}}}
-	})).Complete(r)
+		// The key is only a retry hint, not a binding to this control. Reconcile
+		// rereads the Application and looks up control by its live UID. This also
+		// preserves retries when the failed event was a control deletion.
+		ctrl.LoggerFrom(ctx).Error(err, "cannot verify control event", "namespace", key.Namespace, "name", key.Name)
+		return []reconcile.Request{{NamespacedName: key}}
+	}
+	if app.UID != ref.UID {
+		return nil
+	}
+	return []reconcile.Request{{NamespacedName: key}}
+}
+
+func (r *ApplicationReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	// Multiple manager instances may run in one process in integration tests.
+	skipNameValidation := true
+	return ctrl.NewControllerManagedBy(mgr).WithOptions(runtimecontroller.Options{SkipNameValidation: &skipNameValidation}).For(&api.Application{}).Owns(&appsv1.Deployment{}).Watches(&api.ApplicationControl{}, handler.EnqueueRequestsFromMapFunc(r.controlRequests)).Complete(r)
 }

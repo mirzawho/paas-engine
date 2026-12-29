@@ -15,7 +15,7 @@ The API describes a single application container using an existing image. Kubern
 
 Core owns the Project model. Each Project has exactly one Kubernetes Namespace, which can contain multiple Applications. Before Core exists a trusted platform administrator provisions the Namespace and its policy. Core later owns provisioning, customer authentication, membership, business authorization and the decision to deploy, resize, start or stop. It coordinates secret provisioning and writes authorized configuration and protected intent through Kubernetes.
 
-The Operator observes Applications across existing and future provisioned namespaces. It never creates, renames or deletes project namespaces. It validates the execution contract, reconciles authorized resources and reports observations. Kubernetes persists the inputs, so reconciliation continues without a live Core connection. Kubernetes and installed infrastructure controllers enforce policy and execute the resulting resources.
+The Operator observes Applications across existing and future provisioned namespaces, including `paas-engine-system`, with one shared all-namespace Application watch. It never creates, renames or deletes project namespaces. It validates the execution contract, reconciles authorized resources and reports observations. Kubernetes persists the inputs, so reconciliation continues without a live Core connection. Kubernetes and installed infrastructure controllers enforce policy and execute the resulting resources.
 
 | Resource | Create and modify | Reconcile, failure and removal |
 | --- | --- | --- |
@@ -634,6 +634,8 @@ modules/operator/
   tests/testdata/contracts/ synthetic inputs and expected results
   tests/e2e/             real workload and installation tests
 ```
+
+The shared Application and Deployment watches require cluster-wide list/watch access; protected ApplicationControl reads and watches are limited to the installation namespace. This is a requirement for the future RBAC matrix, not a claim that production permissions have been tested. Application keys and future shared configuration and registry references stay within the Application namespace. The trusted-administrator profile still applies. Because Applications may reside in `paas-engine-system`, deleting that namespace can delete user workloads; ordinary uninstall must preserve it.
 
 The manager starts the trusted admission endpoint before requiring the installed validating registration. Readiness requires the Application and system-namespace control caches, trusted serving TLS and the matching fail-closed registration. Its current controller only reads objects; it does not execute workloads or publish status. The baseline manager spec is an input to a future bundle and intentionally has no image. Production RBAC, an installed bundle and workload behavior remain unverified. See the [admission installation notes](../../modules/operator/config/webhook/README.md).
 

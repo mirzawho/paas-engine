@@ -41,7 +41,7 @@ check:
 
 test-integration:
 	@assets="$$($(GO) run $(ENVTEST) use --index $(INDEX) -p path 1.37.0)" && \
-		KUBEBUILDER_ASSETS="$$assets" $(GO) test ./tests/integration -run '^(TestSchemaSpike|TestApplicationAPI|TestApplicationAdmission|TestManager.*)$$' -count=1 -timeout=5m
+		KUBEBUILDER_ASSETS="$$assets" $(GO) test ./tests/integration -run '^(TestSchemaSpike|TestApplicationAPI|TestApplicationAdmission|TestManager.*|TestNamespaces.*)$$' -count=1 -timeout=5m
 
 # Optional developer binaries live outside the module dependency graph.
 DEV_BIN := $(abspath ../../.tools/bin)
@@ -87,3 +87,8 @@ dev-tools:
 			printf 'Failed to install %s\n' "$$spec" >&2; failed=1; \
 		}; \
 	done; exit "$$failed"
+
+.PHONY: test-namespaces
+test-namespaces:
+	@assets="$$($(GO) run $(ENVTEST) use --index $(INDEX) -p path 1.37.0)" && \
+		KUBEBUILDER_ASSETS="$$assets" $(GO) test ./tests/integration -run '^TestNamespaces' -count=1 -timeout=2m
