@@ -41,8 +41,7 @@ func (r *ApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	ref := control.Spec.ApplicationRef
-	if ref.UID != app.UID || ref.Name != app.Name || ref.Namespace != app.Namespace || (control.Spec.Intent != api.IntentRunning && control.Spec.Intent != api.IntentStopped) {
+	if VerifyControl(&control, &app) != nil || (control.Spec.Intent != api.IntentRunning && control.Spec.Intent != api.IntentStopped) {
 		return ctrl.Result{}, nil
 	}
 	// This skeleton intentionally makes no workload or status mutations.
