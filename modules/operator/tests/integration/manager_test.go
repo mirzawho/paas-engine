@@ -183,12 +183,27 @@ type managerTransport func(*http.Request) (*http.Response, error)
 
 func (f managerTransport) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
 
-func observeReads(cfg *rest.Config, count *atomic.Int32, blocked *atomic.Bool) *rest.Config {
+type pendingRead struct {
+	hold             atomic.Bool
+	started, stopped chan struct{}
+}
+
+func observeReads(cfg *rest.Config, count *atomic.Int32, blocked *atomic.Bool, active *pendingRead) *rest.Config {
 	copy := rest.CopyConfig(cfg)
 	copy.Wrap(func(base http.RoundTripper) http.RoundTripper {
 		return managerTransport(func(req *http.Request) (*http.Response, error) {
 			if strings.HasSuffix(req.URL.Path, "/applications/observed") {
 				count.Add(1)
+				if active != nil && active.hold.CompareAndSwap(true, false) {
+					close(active.started)
+					select {
+					case <-req.Context().Done():
+						close(active.stopped)
+						return nil, req.Context().Err()
+					case <-time.After(12 * time.Second):
+						return nil, errors.New("fixture read not canceled")
+					}
+				}
 			}
 			if blocked != nil && req.Method == http.MethodGet && strings.HasSuffix(req.URL.Path, "/applicationcontrols") && blocked.Load() {
 				return nil, errors.New("fixture control cache unavailable")
@@ -222,7 +237,8 @@ func TestManager(t *testing.T) {
 	var primary, standby atomic.Int32
 	var blocked atomic.Bool
 	blocked.Store(true)
-	mgr, err := operatormanager.New(observeReads(cfg, &primary, &blocked), o)
+	active := &pendingRead{started: make(chan struct{}), stopped: make(chan struct{})}
+	mgr, err := operatormanager.New(observeReads(cfg, &primary, &blocked, active), o)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -336,7 +352,7 @@ func TestManager(t *testing.T) {
 	o2 := o
 	o2.AdmissionPort = freePort(t)
 	o2.HealthAddress = net.JoinHostPort("127.0.0.1", strconv.Itoa(freePort(t)))
-	second, err := operatormanager.New(observeReads(cfg, &standby, nil), o2)
+	second, err := operatormanager.New(observeReads(cfg, &standby, nil, nil), o2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -377,7 +393,26 @@ func TestManager(t *testing.T) {
 		t.Fatal(err)
 	}
 	poll(func() bool { return status("/readyz") != http.StatusOK })
+	if _, err := hooks.Create(ctx, registration, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	poll(func() bool { return status("/readyz") == http.StatusOK })
+	active.hold.Store(true)
+	dep.Annotations = map[string]string{"fixture": "trigger"}
+	if err := mgr.GetClient().Update(ctx, dep); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-active.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no active reconciliation")
+	}
 	stop()
+	select {
+	case <-active.stopped:
+	case <-time.After(o.ShutdownTimeout):
+		t.Fatal("manager did not cancel the active read")
+	}
 	select {
 	case err := <-done:
 		firstStopped = true
@@ -393,9 +428,6 @@ func TestManager(t *testing.T) {
 		t.Fatal("standby did not acquire the expired Lease")
 	}
 
-	if _, err := hooks.Create(ctx, registration, metav1.CreateOptions{}); err != nil {
-		t.Fatal(err)
-	}
 	poll(func() bool { return standby.Load() > 0 })
 	if err := hooks.Delete(ctx, registration.Name, metav1.DeleteOptions{}); err != nil {
 		t.Fatal(err)
