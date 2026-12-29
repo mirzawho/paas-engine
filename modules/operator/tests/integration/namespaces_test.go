@@ -59,6 +59,8 @@ func TestNamespaces(t *testing.T) {
 	var appWatch, controlWatch io.ReadCloser
 	var interruptControl atomic.Bool
 	var reconnectAttempt, relisted atomic.Bool
+	var workerMapped, workerReconciled atomic.Bool
+	var workerPath, workerControlPath string
 	resumeControl := make(chan struct{})
 	controlReads := map[string]int{}
 	watchCount := 0
@@ -70,6 +72,16 @@ func TestNamespaces(t *testing.T) {
 		return managerTransport(func(req *http.Request) (*http.Response, error) {
 			if (req.URL.Path == "/api/v1/namespaces" || strings.HasPrefix(req.URL.Path, "/api/v1/namespaces/") && strings.Count(req.URL.Path, "/") == 4) && req.Method != http.MethodGet {
 				namespaceWrites.Add(1)
+			}
+			if req.Method == http.MethodGet && relisted.Load() {
+				mu.Lock()
+				if req.URL.Path == workerPath {
+					workerMapped.Store(true)
+				}
+				if req.URL.Path == workerControlPath && workerMapped.Load() {
+					workerReconciled.Store(true)
+				}
+				mu.Unlock()
 			}
 			if req.Method == http.MethodGet && strings.Contains(req.URL.Path, "/applicationcontrols/") {
 				mu.Lock()
@@ -126,11 +138,16 @@ func TestNamespaces(t *testing.T) {
 		return &api.Application{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns}, Spec: api.ApplicationSpec{Image: "nginx", Resources: api.Resources{Requests: api.Quantities{CPU: "100m", Memory: "64Mi"}, Limits: api.Quantities{CPU: "100m", Memory: "64Mi"}}}}
 	}
 	a := makeApp("team-a", "web")
-	for _, app := range []*api.Application{a, makeApp("team-a", "worker"), makeApp(api.SystemNamespace, "web")} {
+	worker := makeApp("team-a", "worker")
+	for _, app := range []*api.Application{a, worker, makeApp(api.SystemNamespace, "web")} {
 		if err := fixture.Create(ctx, app); err != nil {
 			t.Fatal(err)
 		}
 	}
+	mu.Lock()
+	workerPath = "/apis/" + api.GroupVersion.String() + "/namespaces/" + worker.Namespace + "/applications/" + worker.Name
+	workerControlPath = "/apis/" + api.GroupVersion.String() + "/namespaces/" + api.SystemNamespace + "/applicationcontrols/" + api.ControlName(worker.UID)
+	mu.Unlock()
 	stopped := &api.ApplicationControl{ObjectMeta: metav1.ObjectMeta{Name: api.ControlName(a.UID), Namespace: api.SystemNamespace}, Spec: api.ApplicationControlSpec{ApplicationRef: api.ApplicationReference{Namespace: a.Namespace, Name: a.Name, UID: a.UID}, Intent: api.IntentStopped}}
 	if err := fixture.Create(ctx, stopped); err != nil {
 		t.Fatal(err)
@@ -252,6 +269,10 @@ func TestNamespaces(t *testing.T) {
 	}
 	// Interrupt only the control stream. A control GET can only come from
 	// Reconcile, not the event mapper or the separate fixture client.
+	// Use a quiet key with no previous control or application edits. Only the
+	// recovered control snapshot names this worker. Synchronize its first read
+	// before cutting the stream so initial list traffic cannot satisfy the test.
+	poll(func() bool { return controlCount(worker) > 0 })
 	poll(func() bool { mu.Lock(); defer mu.Unlock(); return controlWatch != nil })
 	interruptControl.Store(true)
 	mu.Lock()
@@ -264,21 +285,20 @@ func TestNamespaces(t *testing.T) {
 	if err := hooks.Delete(ctx, reg.Name, metav1.DeleteOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	stopped.Spec.Intent = api.IntentRunning
-	if err := fixture.Update(ctx, stopped); err != nil {
+	missed := &api.ApplicationControl{ObjectMeta: metav1.ObjectMeta{Name: api.ControlName(worker.UID), Namespace: api.SystemNamespace}, Spec: api.ApplicationControlSpec{ApplicationRef: api.ApplicationReference{Namespace: worker.Namespace, Name: worker.Name, UID: worker.UID}, Intent: api.IntentStopped}}
+	if err := fixture.Create(ctx, missed); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := hooks.Create(ctx, reg, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	beforeResume := controlCount(a)
+	beforeResume := controlCount(worker)
 	close(resumeControl)
-	poll(func() bool { return relisted.Load() && controlCount(a) > beforeResume })
+	poll(func() bool { return relisted.Load() && workerReconciled.Load() && controlCount(worker) > beforeResume })
 	if err := hooks.Delete(ctx, reg.Name, metav1.DeleteOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	stopped.Spec.Intent = api.IntentStopped
-	if err := fixture.Update(ctx, stopped); err != nil {
+	if err := fixture.Delete(ctx, missed); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := hooks.Create(ctx, reg, metav1.CreateOptions{}); err != nil {
@@ -308,7 +328,7 @@ func TestNamespaces(t *testing.T) {
 	if err := fixture.Delete(ctx, a); err != nil {
 		t.Fatal(err)
 	}
-	if err := fixture.Delete(ctx, &api.Application{ObjectMeta: metav1.ObjectMeta{Namespace: a.Namespace, Name: "worker"}}); err != nil {
+	if err := fixture.Delete(ctx, worker); err != nil {
 		t.Fatal(err)
 	}
 	// envtest runs no namespace controller. The fixture explicitly completes
