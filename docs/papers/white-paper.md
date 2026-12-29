@@ -44,6 +44,8 @@ The Operator observes existing and new namespaces. Namespaces belong to the clus
 
 A Deployment runs replicas of one application container. A worker can run without a Service. Declaring a port adds a Service for cluster traffic. An optional domain requests an Ingress through the cluster's chosen ingress class. HTTP operation requires no certificate manager. The proposed TLS integration depends on an explicit installation choice.
 
+Scaling changes how many copies run. Updating the image or effective configuration changes what those copies run. The default rolling strategy allows versions to overlap to preserve serving capacity where possible. The replacement strategy stops the old version first during an upgrade and accepts downtime. Neither strategy guarantees uninterrupted service.
+
 The Operator compares the requested state with current resources whenever relevant inputs change. Kubernetes handles scheduling, Pod replacement and rollout progress. The Operator reports the result through the Application so clients can see whether the requested version has converged.
 
 ## Security and trust

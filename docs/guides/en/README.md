@@ -2,7 +2,7 @@
 
 ## Can I install PaaS Engine?
 
-PaaS Engine is still in development. There is no release, installable Application resource or controller. The examples below explain the proposed interface. You can read them without a Kubernetes cluster.
+PaaS Engine is still in development. There is no release, installable Application resource or controller. The examples below explain the intended interface. You can read them without a Kubernetes cluster.
 
 ## What would I need to run an application?
 
@@ -30,6 +30,27 @@ spec:
 - **Image** tells Kubernetes what to run. The `stable` tag can change. A digest identifies a specific image.
 - **CPU and memory** are per copy. Here, `100m` means one tenth of a CPU and `128Mi` means 128 mebibytes.
 - **Port** requests a Service within the cluster. Choose the port the image already listens on. Changing this number will not change the web server's settings.
+
+## How many copies would run?
+
+Omitting `replicas` would request one copy. To run three copies, use this `spec` in the web example above.
+
+```yaml
+spec:
+  image: nginx:stable
+  replicas: 3
+  resources:
+    cpu: "500m"
+    memory: "256Mi"
+  port: 80
+  strategy: rolling
+```
+
+Three copies need 1.5 CPUs and 768 MiB of memory. Changing only `replicas` to `4` would add one copy, bringing the total to 2 CPUs and 1 GiB. The initial design requires at least one copy. A request for zero would be rejected.
+
+A rolling image update can need room for a fourth copy while the first three serve traffic. If your application cannot run two versions together, the `replace` strategy would stop the old version first. Expect downtime. Changing the strategy alone would leave a settled workload running. Publishing a new image under the same tag would leave running Pods unchanged. To select a specific image, update the reference to a digest.
+
+See [scaling and resource requirements](../../papers/yellow-paper.md#replicas-and-scaling) and [deployment strategies](../../papers/yellow-paper.md#deployment-and-rollout) for the accepted design.
 
 ## How would I make it reachable by name?
 
