@@ -99,7 +99,7 @@ func (s *watchState) observe(lw toolscache.ListerWatcher, active *atomic.Bool) *
 
 func New(cfg *rest.Config, o config.Options) (ctrl.Manager, error) {
 	if cfg == nil {
-		return nil, errors.New("Kubernetes configuration is required")
+		return nil, errors.New("a Kubernetes configuration is required")
 	}
 	if err := o.Validate(); err != nil {
 		return nil, err
