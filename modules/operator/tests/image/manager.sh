@@ -36,12 +36,17 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=$dns" -addext "subj
   -keyout "$dir/tls.key" -out "$dir/tls.crt" 2>"$dir/openssl.log"
 k create secret generic paas-engine-webhook-tls --from-file="$dir/tls.crt" --from-file="$dir/tls.key" --from-file="ca.crt=$dir/tls.crt"
 k create -f config/webhook/service.yaml
-k create --dry-run=client -f config/manager/manager.yaml -o json | jq --arg image "$IMAGE" '
+k create --validate=false --dry-run=client -f config/manager/manager.yaml -o json | jq --arg image "$IMAGE" '
   .spec.template.spec.containers[0] |= (.image = $image | .imagePullPolicy = "Never" |
     .securityContext = {runAsNonRoot:true,runAsUser:65532,allowPrivilegeEscalation:false,readOnlyRootFilesystem:true,capabilities:{drop:["ALL"]},seccompProfile:{type:"RuntimeDefault"}})' | k create -f -
-k wait --for=create pod -l app.kubernetes.io/name="$manager" --timeout=60s
+# Wait for the Deployment to create a Pod before selecting it.
+for attempt in {1..30}; do
+  pod=$(k get pod -l app.kubernetes.io/name="$manager" -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)
+  if [[ -n "$pod" ]]; then break; fi
+  sleep 1
+done
+test -n "$pod"
 k wait --for=jsonpath='{.status.phase}'=Running pod -l app.kubernetes.io/name="$manager" --timeout=90s
-pod=$(k get pod -l app.kubernetes.io/name="$manager" -o jsonpath='{.items[0].metadata.name}')
 k port-forward pod/"$pod" 19443:9443 >"$dir/forward.log" 2>&1 &
 forward=$!
 curl --silent --show-error --retry 20 --retry-connrefused --retry-delay 1 --max-time 4 --cacert "$dir/tls.crt" --noproxy '*' \
