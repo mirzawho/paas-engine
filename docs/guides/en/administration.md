@@ -1,6 +1,6 @@
 # Administrative provisioning, Stop and Start
 
-This is a proposed procedure for an installed Operator. No runnable Operator or control API exists today. The [Application guide](README.md) covers configuration. The [lifecycle contract](../../papers/yellow-paper.md#application-lifecycle) defines the required execution behavior.
+This procedure describes the accepted design for a future installation. No runnable Operator or control API exists today. The [Application guide](README.md) covers configuration. The [lifecycle contract](../../papers/yellow-paper.md#application-lifecycle) defines the required execution behavior.
 
 ## Provision a new instance
 
@@ -40,7 +40,7 @@ printf '%s\n' "$created_control" | jq -se --argjson expected "$control" '
 ' >/dev/null
 ```
 
-Record the returned identities and verify the binding against the live Application. The control API version is proposed. Use a single Application manifest. Verify the created object before using its UID. Recheck both objects after provisioning. If either create has an uncertain outcome, inspect the objects before retrying. Never use this procedure to recreate a missing control automatically. Verify prior intent independently or obtain a new authorized decision. A provisioner must not allow an ordinary writer to bypass a stop by replacing the Application.
+Record the returned identities and verify the binding against the live Application. Use a single Application manifest. Verify the created object before using its UID. Recheck both objects after provisioning. If either create has an uncertain outcome, inspect the objects before retrying. Never use this procedure to recreate a missing control automatically. Verify prior intent independently or obtain a new authorized decision. A provisioner must not allow an ordinary writer to bypass a stop by replacing the Application.
 
 ## Identify an existing instance
 

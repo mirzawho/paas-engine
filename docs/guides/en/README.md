@@ -32,7 +32,7 @@ spec:
 
 - **Name and namespace** identify the application. The platform provisions one namespace per Project. Several Applications can share it. A trusted administrator supplies the protected lifecycle control separately.
 - **Image** tells Kubernetes what to run. The `stable` tag can change. A digest identifies a specific image.
-- **CPU and memory** are per copy. Requests reserve scheduling capacity. Limits constrain use. The proposal requires all four quantities. Here, `100m` means one tenth of a CPU and `128Mi` means 128 mebibytes.
+- **CPU and memory** are per copy. Requests reserve scheduling capacity. Limits constrain use. Specify all four quantities. Requests must be at least `100m` CPU and `64Mi` memory. Each limit must be at least its request. Here, `100m` means one tenth of a CPU and `128Mi` means 128 mebibytes.
 - **Port** requests a Service within the cluster. Choose the port the image already listens on. Changing this number will not change the web server's settings.
 
 ## How many copies would run?

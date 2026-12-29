@@ -74,7 +74,7 @@ func checkSpec(raw []byte) string {
 	if _, err := reference.ParseNormalizedNamed(spec.Image); err != nil {
 		return "invalid image"
 	}
-	// The experiment exercises the proposed request floors. Limits have no
+	// The experiment exercises the approved request floors. Limits have no
 	// independent minimum and may equal or exceed the corresponding request.
 	for _, pair := range []struct {
 		request, limit, floor string

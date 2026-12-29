@@ -1,6 +1,6 @@
 # ADR 0001: Application contract and operating profile
 
-- **Status:** Configuration and lifecycle separation accepted. The protected control mechanism is proposed. Other proposals retain the decision states below.
+- **Status:** Accepted for the Operator Alpha. The Yellow Paper defines the contract and distinguishes it from experimental evidence.
 - **Date:** 2026-12-28
 - **Canonical specification:** [Application API](../../yellow-paper.md).
 
@@ -14,12 +14,12 @@ The [Yellow Paper](../../yellow-paper.md#field-table-and-decision-state) defines
 
 | Area | Rationale and alternatives | Decision state |
 | --- | --- | --- |
-| [Application shape](../../yellow-paper.md#field-table-and-decision-state) | A single container and independent per-replica requests and limits keep the contract small for users and clients. A generic Pod template would expose an additional workload API. | Baseline accepted |
-| [Deployment and probes](../../yellow-paper.md#deployment-and-rollout) | A small set of rollout choices covers ordinary web and worker workloads. Simple HTTP paths avoid a second port surface. Image tags can change, so a real pull must establish which bytes ran. | Separate management intent, replica bounds and default, strategies, rollout settings, pull policy, port and probe shapes accepted. Registry references and the probe port requirement accepted. Registry validation boundary, probe timing and stability interval pending. |
-| [Environment](../../yellow-paper.md#environment-values-and-precedence) | Preserving presence, number precision and ordering avoids data loss in generic maps and floating-point decoding. Keeping the winner's sensitivity protects shared Secret data. | Ordinary inline values, ordered input and external Secrets required. Shared resolution policy pending. |
-| [Configuration revisions](0002-configuration-revisions.md) | A replacement Pod must receive the configuration selected by its ReplicaSet even after a failed rollout. | Snapshot mechanism and retention pending |
-| [Routing and trust](../../yellow-paper.md#routing-tls-and-trust-proposal) | Separating HTTP routing from certificate management avoids a mandatory external dependency. Same-namespace references still confer significant authority. | Routing shape, HTTP-only operation and workload restrictions accepted. Trust, collision and TLS lifecycle pending. |
-| [Status and failures](../../yellow-paper.md#status-ownership-and-failure-behavior) | A healthy previous target cannot prove the new one is ready. Automatic rollback would change the requested state without the author's consent. | Behavior accepted. Status details pending. |
+| [Application shape](../../yellow-paper.md#field-table-and-decision-state) | A single container and independent per-replica requests and limits keep the contract small for users and clients. A generic Pod template would expose an additional workload API. | Accepted |
+| [Deployment and probes](../../yellow-paper.md#deployment-and-rollout) | A small set of rollout choices covers ordinary web and worker workloads. Simple HTTP paths avoid a second port surface. Image tags can change, so a real pull must establish which bytes ran. | Separate management intent, replica bounds and default, strategies, rollout settings, pull policy, port and probe shapes accepted. Registry references and the probe port requirement accepted. Registry validation, probe timing and the separate availability interval are accepted. |
+| [Environment](../../yellow-paper.md#environment-values-and-precedence) | Preserving presence, number precision and ordering avoids data loss in generic maps and floating-point decoding. Keeping the winner's sensitivity protects shared Secret data. | Ordinary inline values, ordered input and external Secrets required. Shared resolution and winner-only overwrite are accepted. |
+| [Configuration revisions](0002-configuration-revisions.md) | A replacement Pod must receive the configuration selected by its ReplicaSet even after a failed rollout. | Accepted immutable split snapshots and default retention cap of 20. |
+| [Routing and trust](../../yellow-paper.md#routing-tls-and-trust) | Separating HTTP routing from certificate management avoids a mandatory external dependency. Same-namespace references still confer significant authority. | Routing shape, HTTP-only operation and workload restrictions accepted. The trust profile, conflict handling, opt-in TLS, redirects off and explicit issued-Secret cleanup are accepted. |
+| [Status and failures](../../yellow-paper.md#status-ownership-and-failure-behavior) | A healthy previous target cannot prove the new one is ready. Automatic rollback would change the requested state without the author's consent. | Accepted generation-bound status and lifecycle conditions. Diagnostic reason names remain proposals. |
 | [Uninstall](../../yellow-paper.md#security-and-operational-invariants) | Removing a controller must preserve the user's workloads and data. Purge is a distinct operation. | Accepted baseline |
 
 ## Lifecycle control
@@ -28,13 +28,13 @@ The [Yellow Paper](../../yellow-paper.md#field-table-and-decision-state) defines
 
 **Rejected public state.** An earlier design put `spec.state` on the Application. It preserved the requested count and supported a safe drain, but a user who could apply a manifest could reverse an administrative stop. Reapplying a saved running manifest or relying on a default could restart a workload during an unrelated edit. A user-controlled flag or annotation has the same problem. Status is an observation channel. Using it for commands would confuse intent with evidence and couple management writes to controller updates.
 
-**Proposed implementation.** A trusted provisioner creates the Application and then an explicitly initialized control for its actual UID. Two writes can be interrupted. Missing control always blocks activation and growth. A trusted recovery decision is required. This avoids an enrollment marker, a claim protocol and extra permission to mutate Application metadata. The Operator observes intent and removes proven orphans with preconditions. No cross-namespace ownership is used.
+**Trusted provisioning.** A trusted provisioner creates the Application and then an explicitly initialized control for its actual UID. Two writes can be interrupted. Missing control always blocks activation and growth. A trusted recovery decision is required. This avoids an enrollment marker, a claim protocol and extra permission to mutate Application metadata. The Operator observes intent and removes proven orphans with preconditions. No cross-namespace ownership is used.
 
 Restrict management to named records and verify the binding on every request. A permission to patch an object is broader than permission to change just its intent. Admission must reject all other mutations by a management identity. The [administrative procedure](../../../guides/en/administration.md) uses conditional JSON Patch and the [validation matrix](../../yellow-paper.md#required-lifecycle-validation) requires separate API and workload evidence.
 
 ## Resource and environment compatibility
 
-Separate requests and limits allow scheduling capacity and execution bounds to differ. The proposed four required quantities make reservations explicit across clusters. Apply the previous floors to requests only. Keeping one pair and deriving the other would hide a capacity decision. The [migration rules](../../yellow-paper.md#compatibility-and-migration) reject legacy shapes.
+Separate requests and limits allow scheduling capacity and execution bounds to differ. The four required quantities make reservations explicit across clusters. Apply the previous floors to requests only. Keeping one pair and deriving the other would hide a capacity decision. The [migration rules](../../yellow-paper.md#compatibility-and-migration) reject legacy shapes.
 
 The removed inline classifier gave a misleading impression of confidentiality even though the value was already in the Application. Rejecting that field avoids an unintended downgrade to ordinary configuration. Keep winner-only overwrite. A future switch to unconditional inline precedence would change results for existing shared keys, including Secret-derived keys. Defer it until a separate migration and compatibility review.
 
@@ -96,15 +96,15 @@ The accepted [image policy](../../yellow-paper.md#image-pull-policy) follows Kub
 | Accept or prune unknown fields and reject later in reconcile | It reports invalid API input after persistence and can silently lose user data. Test ordinary clients for silent pruning. |
 | Put shared Secret data in a ConfigMap or Application status | It increases exposure and violates source sensitivity. |
 | Delete a live historical snapshot to satisfy the cap | Existing ReplicaSets and replacement Pods may still depend on it. |
-| Add a broad tenant isolation layer | The proposed profile targets trusted namespace administrators; this would make an unsupported security claim and add a new subsystem. |
+| Add a broad tenant isolation layer | The profile targets trusted namespace administrators; this would make an unsupported security claim and add a new subsystem. |
 
-## Validation and open decisions
+## Validation and remaining evidence
 
 1. The disposable API server preserved absent versus null, ordered duplicates, nested JSON and the tested large integer across create, get and update.
 2. The test webhook rejected invalid opaque inputs and unknown fields in ordinary JSON requests. A production webhook needs TLS, availability, bootstrap and uninstall coverage.
 3. The experiment covers environment and ConfigMap-key edge cases, NUL handling and escaped controls. Malformed UTF-8 wire bytes can be replaced before admission.
-4. Verify actual image IDs and pull policy on creation and update. Registry Secret checks, host collisions and the boundary between API and runtime errors remain open.
+4. Verify actual image IDs and pull policy on creation and update. Verify pre-storage syntax checks and runtime reporting of missing or wrong-type registry Secrets and host collisions.
 
-## Consequences if accepted
+## Consequences
 
-The API table and fixtures should share the same defaults and validation rules. The proposed trust model assumes trusted namespace administrators and provides no hostile-tenant isolation.
+The API table and fixtures share the same defaults and validation rules. The trust model assumes trusted namespace administrators and provides no hostile-tenant isolation.

@@ -21,13 +21,13 @@ The Operator observes Applications across existing and future provisioned namesp
 | --- | --- | --- |
 | Project Namespace | Platform administrator now, Core later. | Kubernetes manages namespace lifecycle. A missing namespace blocks provisioning. Project deletion is a separate destructive operation. |
 | Application | Trusted provisioner creates or deletes. Authorized configuration writers update permitted fields. The Operator writes status. | The Operator observes the current UID and generation. Invalid updates leave the stored spec intact. Deletion triggers owned cleanup. |
-| ApplicationControl | A trusted provisioner creates it under the proposed model. Authorized management changes intent. | Operator watches it and cleans up proven orphans. Missing or invalid control blocks activation and growth. |
+| ApplicationControl | A trusted provisioner creates it for the Application UID. Authorized management changes intent. | Operator watches it and cleans up proven orphans. Missing or invalid control blocks activation and growth. |
 | Deployment, ReplicaSets and Pods | Operator manages the Deployment. Kubernetes controllers create and manage descendants. | Kubernetes schedules, rolls out and terminates Pods. The Operator observes failures and repairs owned drift. Application deletion initiates owner-based cleanup. |
 | Service and Ingress | Operator manages the required objects. | Kubernetes and the selected ingress controller handle endpoints and traffic. Retain required routes on stop. Remove owned resources when disabled or deleted. |
 | Shared ConfigMaps and Secrets | Project administrators or the platform provision and rotate them. | Operator reads only authorized references. Missing inputs block preparation. Shared sources survive Application deletion. |
 | Configuration snapshots | Operator creates and verifies immutable owned objects. | Retain referenced history. Missing or inconsistent data blocks activation. Collect only proven unused revisions or clean up with the owner. |
 | Registry credentials | Platform provisions and rotates the referenced Secret. | Kubelet uses the reference for pulls. Report missing credentials and pull failures. Never modify or delete the source. |
-| Certificates and issued TLS Secrets | Operator manages the optional Certificate. cert-manager issues and renews the Secret. | Report issuance failure. Proposed deletion removes the owned Certificate and retains the issued Secret pending explicit cleanup. |
+| Certificates and issued TLS Secrets | Operator manages the optional Certificate. cert-manager issues and renews the Secret. | Report issuance failure. Deletion removes the owned Certificate and retains the issued Secret pending explicit cleanup. |
 | ResourceQuota, LimitRange, Pod Security and NetworkPolicy | Platform chooses and maintains project policy. | Kubernetes admission, scheduling and the network implementation enforce applicable policy. Report denials. Operator never relaxes or deletes policy. |
 | Observability | Operator exposes operational signals. Platform configures readers, collection, storage and retention. | Collection failure must not stop reconciliation. Collection and stored history are managed independently of Applications. |
 | Billing records | Future commercial systems own pricing, accounting and financial records. | The Operator reports execution only. Financial failures cannot rewrite Kubernetes intent. Records have a separate retention policy. |
@@ -42,12 +42,12 @@ The Operator owns no accounts, organizations, commercial Projects, subscriptions
 | Approved | One container, positive replicas, protected Start/Stop, native rollout strategies and explicit pull policy. A stopped workload stays stopped across manifest edits. |
 | Approved | Independent requests and limits. Optional HTTP startup and readiness paths require a port. No automatic liveness probe. |
 | Approved | Ordinary inline JSON, ordered duplicates, external Secrets and winner-only overwrite. No inline secret field. Preserve old revisions and selected source sensitivity. |
-| Proposed | Trusted explicit provisioning and a UID-bound control. No automatic creation on missing intent. This requires two writes and explicit recovery. |
-| Proposed | All four resource quantities required. Keep previous floors on requests, use no defaults and validate parsed quantities. Small workloads below the floors are excluded. |
-| Proposed | Preserve immutable split snapshots and a cap of 20. Require current source resolution and use the proposed key and UTF-8 rules. Test retention and recovery under pressure. |
-| Proposed | Use structural schema, CEL and strict fail-closed admission, restricted writers and trusted project administrators. Require protected installation and upgrade ordering. |
-| Proposed | Keep the current probe timing and separate availability interval. Use generation-bound conditions and a control UID/generation pair. Verify failure and recovery observations. |
-| Proposed | Validate registry and routing syntax before storage. Resolve live dependencies and conflicts during reconciliation. Keep TLS opt-in, redirects off and issued Secrets under explicit cleanup. |
+| Approved | Trusted explicit provisioning and a UID-bound control. No automatic creation on missing intent. This requires two writes and explicit recovery. |
+| Approved | All four resource quantities required. Keep previous floors on requests, use no defaults and validate parsed quantities. Small workloads below the floors are excluded. |
+| Approved | Preserve immutable split snapshots and a cap of 20. Require current source resolution and enforce the key and UTF-8 rules. Test retention and recovery under pressure. |
+| Approved | Use structural schema, CEL and strict fail-closed admission, restricted writers and trusted project administrators. Require protected installation and upgrade ordering. |
+| Approved | Keep the current probe timing and separate availability interval. Use generation-bound conditions and a control UID/generation pair. Verify failure and recovery observations. |
+| Approved | Validate registry and routing syntax before storage. Resolve live dependencies and conflicts during reconciliation. Keep TLS opt-in, redirects off and issued Secrets under explicit cleanup. |
 | Deferred | Revisit overwrite simplification only with a migration policy. Core, commercial services, builds, registry hosting, autoscaling and persistent storage products are outside this Alpha. |
 
 ## Terminology and resource identity
@@ -68,33 +68,33 @@ metadata:
 | Desired generation | The generation of the stored Application spec. A Deployment has its own independent generation. |
 | Resource version | The API server concurrency token for an object. Use it to detect conflicting writes, never as a rollout counter. |
 | Effective environment | The selected text and sensitivity of each key after resolving ordered sources and inline entries. |
-| Configuration revision | A proposed immutable snapshot of that environment with an opaque identity. It can be shared by multiple rollouts of the same Application. |
+| Configuration revision | An immutable snapshot of that environment with an opaque identity. It can be shared by multiple rollouts of the same Application. |
 | Target rollout | The Deployment transition to the desired Pod template, including its configuration references. A change to a shared source can change this target without changing the Application generation. |
 
 ## Field table and decision state
 
-The status column separates accepted constraints from proposed defaults. A proposed field or rule remains pending even when the experiment exercised it. Admission errors must identify the field and a bounded reason without echoing environment values, Secret data, credentials, or the whole object. Invalid updates must be rejected before persistence and leave the prior valid object and generation unchanged.
+The field rules and defaults are accepted. The status column identifies the scope of experimental evidence. Admission errors must identify the field and a bounded reason without echoing environment values, Secret data, credentials, or the whole object. Invalid updates must be rejected before persistence and leave the prior valid object and generation unchanged.
 
 | Field | Type and default | Contract rule | Status |
 | --- | --- | --- |
 | `spec.image` | Required string | Nonempty, syntactically valid image reference. Admission does not contact a registry. A syntactically valid but unavailable image is an execution failure. Use a pinned digest when reproducible bytes are required. | Required behavior. The experiment tested image parsing. |
-| `spec.resources.requests.cpu` | Quantity string | CPU reserved for scheduling per replica. | Independent values approved. Required, at least `100m`, proposed. |
-| `spec.resources.requests.memory` | Quantity string | Memory reserved for scheduling per replica. | Independent values approved. Required, at least `64Mi`, proposed. |
-| `spec.resources.limits.cpu` | Quantity string | CPU limit at least the request. | Independent values approved. Required, proposed. |
-| `spec.resources.limits.memory` | Quantity string | Memory limit at least the request. | Independent values approved. Required, proposed. |
+| `spec.resources.requests.cpu` | Quantity string | CPU reserved for scheduling per replica. | Required, at least `100m`. |
+| `spec.resources.requests.memory` | Quantity string | Memory reserved for scheduling per replica. | Required, at least `64Mi`. |
+| `spec.resources.limits.cpu` | Quantity string | CPU limit at least the request. | Required. |
+| `spec.resources.limits.memory` | Quantity string | Memory limit at least the request. | Required. |
 | `spec.replicas` | Optional integer; default `1` | Requested running count. Positive `int32`, minimum `1`. Reject zero, invalid types, fractions, negatives and overflow. No autoscaling. | Accepted |
 | `spec.port` | Optional integer | Range 1 through 65535. Explicit `null` is invalid. Absence means no Service and no Ingress; it is not network isolation. | Accepted |
-| `spec.domain` | Optional string; absent, `null`, or empty disables routing | A nonempty domain requires `port` and identifies one host. Route `/` with `Prefix`; ingress class comes from installation configuration. No multi-domain or user path field. Host syntax validation is an implementation detail. See the collision proposal below. | Accepted shape; host-validation mechanism pending |
-| `spec.registrySecret` | Optional Secret name | Same-namespace `kubernetes.io/dockerconfigjson` Secret reference; raw `imagePullSecrets` are not exposed. Validate the name before storage. Check existence and type during reconciliation. | Capability required. Type and validation boundary proposed |
+| `spec.domain` | Optional string; absent, `null`, or empty disables routing | A nonempty domain requires `port` and identifies one host. Route `/` with `Prefix`; ingress class comes from installation configuration. No multi-domain or user path field. Validate host syntax before storage and check for collisions during reconciliation. | Accepted |
+| `spec.registrySecret` | Optional Secret name | Same-namespace `kubernetes.io/dockerconfigjson` Secret reference; raw `imagePullSecrets` are not exposed. Validate the name before storage. Check existence and type during reconciliation. | Accepted |
 | `spec.strategy` | Optional enum; default `rolling` | `rolling` maps to `RollingUpdate` and `replace` maps to `Recreate`. | Accepted |
-| `spec.probe.startup.path` | Optional absolute HTTP path | Uses `spec.port`. Reject a probe when `port` is absent. | Shape and port rule accepted. Timing proposed |
-| `spec.probe.readiness.path` | Optional absolute HTTP path | Uses `spec.port`. Reject a probe when `port` is absent. | Shape and port rule accepted. Timing proposed |
-| `spec.envFrom` | Ordered list; optional | Supported shared-source input. Each item has exactly one `configMapRef.name` or `secretRef.name`, in the same namespace. Referenced sources and effective keys are required; an existing empty source is valid. No `optional`, prefix, or key-selection field. Read ConfigMap `Data`, never `BinaryData`. | Ordered input accepted. Source shape, required references, data selection and shared precedence proposed. Only reference persistence and shape were tested. |
+| `spec.probe.startup.path` | Optional absolute HTTP path | Uses `spec.port`. Reject a probe when `port` is absent. | Accepted |
+| `spec.probe.readiness.path` | Optional absolute HTTP path | Uses `spec.port`. Reject a probe when `port` is absent. | Accepted |
+| `spec.envFrom` | Ordered list; optional | Supported shared-source input. Each item has exactly one `configMapRef.name` or `secretRef.name`, in the same namespace. Referenced sources and effective keys are required; an existing empty source is valid. No `optional`, prefix, or key-selection field. Read ConfigMap `Data`, never `BinaryData`. | Accepted. Only reference persistence and shape were tested. |
 | `spec.env` | Ordered list; optional | Preserve absent/null/empty, exact JSON numbers, arrays/objects, duplicate order and winner-only overwrite. Inline values are ordinary configuration as specified below. | Required semantics. See the [API-server results](appendices/adr/0003-schema-and-admission.md). |
 
 ## Compatibility and migration
 
-The draft replaces the earlier flat `resources.cpu` and `resources.memory` fields. Reject the old shape and mixed shapes. For equivalent capacity, explicitly put each former quantity in both maps. To resize independently, choose each request and limit deliberately. Never silently copy values or introduce defaults.
+The contract replaces the earlier flat `resources.cpu` and `resources.memory` fields. Reject the old shape and mixed shapes. For equivalent capacity, explicitly put each former quantity in both maps. To resize independently, choose each request and limit deliberately. Never silently copy values or introduce defaults.
 
 Reject any `spec.env[].secret` field, including null, false and every earlier spelling or type. Never prune it and persist the value as ordinary configuration. Before migration, identify sensitive entries without printing their contents. Move them through an authorized secure process into existing project Secrets, remove the inline entries and reference the Secrets with `envFrom.secretRef`. Check collisions and the winning `overwrite` flag before applying. Review existing access and rotate exposed credentials through the platform's secret process. Do not include old values in diagnostics, migration logs or examples.
 
@@ -104,9 +104,9 @@ Reject public lifecycle fields and aliases. A trusted provisioner must establish
 
 Reject malformed input before storage. Validate the declared fields, their types and bounds, then check relationships between fields. Reject unsupported fields and requests for unavailable capabilities rather than pruning or accepting them silently. An omission and an explicit JSON null may have different meanings. Validate the request before applying defaults.
 
-For example, a nonempty domain requires a port. A malformed image reference fails validation even if the registry is reachable. A syntactically valid reference that cannot be pulled fails during execution. Admission must leave a previously valid spec and generation intact on rejection. The recommended boundary validates syntax before storage and checks live registry Secret availability, type and host collisions during reconciliation. A missing dependency must not block stopping.
+For example, a nonempty domain requires a port. A malformed image reference fails validation even if the registry is reachable. A syntactically valid reference that cannot be pulled fails during execution. Admission must leave a previously valid spec and generation intact on rejection. Admission validates syntax before storage and reconciliation checks live registry Secret availability, type and host collisions. A missing dependency must not block stopping.
 
-The [schema and admission experiment](appendices/adr/0003-schema-and-admission.md) used structural OpenAPI rules, CEL for cross-field constraints and a temporary validating webhook for opaque values and strict decoding. The API server must preserve inputs that the validator needs to inspect. The experimental handler cannot recover a pruned field. Recommend structural OpenAPI, CEL and strict fail-closed validating admission for preserved input, unknown fields, authorization and semantic checks. This requires serving trust, readiness before registration, renewal, upgrade availability and safe removal. The production mechanism remains pending.
+The [schema and admission experiment](appendices/adr/0003-schema-and-admission.md) used structural OpenAPI rules, CEL for cross-field constraints and a temporary validating webhook for opaque values and strict decoding. The API server must preserve inputs that the validator needs to inspect. The experimental handler cannot recover a pruned field. Require structural OpenAPI, CEL and strict fail-closed validating admission for preserved input, unknown fields, authorization and semantic checks. This requires serving trust, readiness before registration, renewal, upgrade availability and safe removal. Production enforcement still requires implementation and verification.
 
 ## Application lifecycle
 
@@ -114,9 +114,9 @@ The Application describes configuration. An authorized management request contro
 
 The management operations `StartApplication(ctx, identity)` and `StopApplication(ctx, identity)` take the Application namespace, name and Kubernetes UID. Verify authorization and identity, persist the requested intent and enqueue reconciliation through the control watch. Return the committed control revision. A successful write acknowledges the request. Completion requires separate workload observations. Repeating the same intent is a no-op. A newer committed request supersedes older work. Recheck both objects before mutating and after each write. There is no cross-object atomicity. A write already in flight can race a newer request. Reconcile promptly and never certify stale evidence. Future Core, REST and MCP callers must use the same authorized semantics. These are management-side operations. The Operator consumes the resulting control through its watch. No separate management service is required.
 
-### Proposed durable control
+### Durable control
 
-Use one namespaced `ApplicationControl` in `paas-engine-system` per Application instance. The proposed API version is `paas.mhmirzaei.ir/v1alpha1` with plural `applicationcontrols`. The control is internal to the installation. Its only proposed spec fields are an immutable `applicationRef` containing namespace, name and UID, and a required `intent` of `running` or `stopped`. No default applies to a missing intent. No command history, commercial data or credentials belong here.
+Use one namespaced `ApplicationControl` in `paas-engine-system` per Application instance. The API version is `paas.mhmirzaei.ir/v1alpha1` with plural `applicationcontrols`. The control is internal to the installation. Its only spec fields are an immutable `applicationRef` containing namespace, name and UID, and a required `intent` of `running` or `stopped`. No default applies to a missing intent. No command history, commercial data or credentials belong here.
 
 Hash the exact UTF-8 Application UID with SHA-256. Encode the full digest in lowercase hexadecimal. For digest `d`, use the DNS subdomain name `app-<first 32 characters of d>.<last 32 characters of d>`. Verify the full reference on every read and write. A collision, duplicate, malformed record or mismatched UID blocks activation. Only a record at the canonical name in the installation namespace is eligible. Reject noncanonical records at admission. Never adopt a record by name alone. Do not set a cross-namespace owner reference.
 
@@ -124,11 +124,11 @@ Watch controls only in the installation namespace. Map events to the referenced 
 
 ### Registration, loss and cleanup
 
-**Proposed provisioning.** A trusted platform administrator, later Core, creates the Application, reads its assigned UID and creates the matching control with explicit initial intent. The usual initial choice is `running`. A provisioner can choose `stopped` before any workload exists. Verify the live Application and control after each write. Use create-only operations. On a lost response, inspect existing objects and compare identities and intent. Never overwrite an existing decision or retry an uncertain create as an unconditional update.
+**Explicit provisioning.** A trusted platform administrator, later Core, creates the Application, reads its assigned UID and creates the matching control with explicit initial intent. The usual initial choice is `running`. A provisioner can choose `stopped` before any workload exists. Verify the live Application and control after each write. Use create-only operations. On a lost response, inspect existing objects and compare identities and intent. Never overwrite an existing decision or retry an uncertain create as an unconditional update.
 
 This removes the need for a one-use enrollment marker and claim protocol. The Operator never initializes intent. Missing control always has the same safe meaning, including during first provisioning. Only a trusted provisioner can distinguish an interrupted enrollment from control loss using independent evidence. Recovery requires verified prior intent or a fresh authorized decision. Never infer running from absence, age, status or a workload.
 
-| Situation | Required behavior under the proposed control model |
+| Situation | Required behavior under the control model |
 | --- | --- |
 | Application exists first | Wait for a valid bound control. Report the missing input. Create no workload. |
 | Control arrives first or outlives the Application | Never create an Application from control data. Confirm absence or a different UID with an authoritative read. Treat the record as an orphan and clean it up safely. A later instance needs a fresh binding. |
@@ -142,7 +142,7 @@ This removes the need for a one-use enrollment marker and claim protocol. The Op
 | Deletion or interrupted cleanup | Block new work on a deleting Application. Let Kubernetes collect same-namespace dependents. Recheck control identity and retry orphan cleanup after authoritative absence or UID replacement. |
 | Uninstall or purge | Preserve controls and workloads on ordinary removal. Explicit purge requires separate authorization, exact identities and verified cleanup. |
 
-The proposed control watch and periodic orphan check cover missed deletion events. Limit the check to the installation namespace and use bounded live reads of referenced Applications. Delete only canonical records with proven orphaned bindings, using the control UID and resource version as preconditions. Quarantine ambiguous records. No cross-namespace owner reference or registration finalizer is needed. A future cleanup finalizer needs a specific responsibility, restart-safe completion evidence and a removal condition.
+The control watch and periodic orphan check cover missed deletion events. Limit the check to the installation namespace and use bounded live reads of referenced Applications. Delete only canonical records with proven orphaned bindings, using the control UID and resource version as preconditions. Quarantine ambiguous records. No cross-namespace owner reference or registration finalizer is needed. A future cleanup finalizer needs a specific responsibility, restart-safe completion evidence and a removal condition.
 
 ### Lifecycle authorization
 
@@ -213,7 +213,7 @@ While running, set only the desired Deployment replica count when scaling alone.
 
 Requests and limits are independent Kubernetes quantities per application container and per replica. Parse strings using `resource.ParseQuantity` and compare with `Quantity.Cmp` for each resource. Require request ≤ limit. Equality is valid. Reject malformed or nonpositive quantities and inverted pairs before persistence. Do not compare strings or use floating-point arithmetic. Equivalent values such as `0.1` and `100m` must not trigger a rollout.
 
-**Recommended, pending review.** Require both maps and all four strings. Reject missing or null values and apply no implicit defaults. Keep the former `100m` CPU and `64Mi` memory floors on requests only as a conservative starting reservation. Limits need no separate floors. This keeps the old minimum scheduled capacity and avoids relying on cluster defaults. It also excludes smaller workloads. Revisit the floors with workload evidence. Validate Kubernetes container precision and bounds against the supported server before claiming compatibility.
+Require both maps and all four strings. Reject missing or null values and apply no implicit defaults. Keep the former `100m` CPU and `64Mi` memory floors on requests only as a conservative starting reservation. Limits need no separate floors. This keeps the old minimum scheduled capacity and avoids relying on cluster defaults. It also excludes smaller workloads. Revisit the floors with workload evidence. Validate Kubernetes container precision and bounds against the supported server before claiming compatibility.
 
 For the full example, each replica requests 250m CPU and 128Mi memory and has limits of 500m and 256Mi. These totals exclude cluster overhead and other workloads.
 
@@ -236,7 +236,7 @@ Both accepted strategies use one owned Deployment for a running workload. Kubern
 
 The optional HTTP paths and required port are accepted. A configured startup probe delays readiness checks until startup succeeds. Repeated startup failure can restart the container. Readiness failure prevents serving readiness without itself causing a restart. Without a readiness probe, Pod readiness cannot establish HTTP health.
 
-Probe timing and the independent rollout stability interval remain proposed. The defaults are timeout 2 seconds and period 5 seconds. Startup failure threshold is 60. Readiness failure threshold is 3 and success threshold is 1. `minReadySeconds` is 10. The accepted public shape contains only simple startup/readiness HTTP paths; users cannot pass a Kubernetes `Probe`, port override, command, headers, or a liveness field. Do not add an automatic liveness probe. Under this proposal a worker without `port` remains valid but cannot request these HTTP probes.
+Both probes use a 2-second timeout and a 5-second period. Startup failure threshold is 60. Readiness failure threshold is 3 and success threshold is 1. `minReadySeconds` is 10. The accepted public shape contains only simple startup/readiness HTTP paths; users cannot pass a Kubernetes `Probe`, port override, command, headers, or a liveness field. Do not add an automatic liveness probe. A worker without `port` remains valid but cannot request these HTTP probes.
 
 Both strategies use the accepted settings `progressDeadlineSeconds: 600` and `revisionHistoryLimit: 3` on the Deployment and `terminationGracePeriodSeconds: 30` on its Pod template. A new Pod must remain ready for the configured stability interval before it counts as available. Without an application readiness probe, Pod readiness cannot establish HTTP health. A progress deadline measures lack of progress, not the total duration of every rollout. Kubernetes reports `ProgressDeadlineExceeded` and continues reconciling. The Operator reports the stalled target without reverting it.
 
@@ -313,20 +313,20 @@ The accepted contract preserves raw JSON meaning until the final container envir
 
 Inline values are ordinary configuration. The Operator represents them through ConfigMaps. Sensitive inputs must use existing same-namespace Secrets via `envFrom.secretRef`. Reject the removed classifier on presence, even on an entry without a value. A nested JSON key inside `value` remains data.
 
-The accepted inline ordering and overwrite rules combine with the proposed shared-source policy as follows:
+The accepted inline ordering and overwrite rules combine with the shared-source policy as follows:
 
 1. Process `envFrom` entries in list order. Within each source, enumerate valid keys. The last source providing a key wins and retains the sensitivity of its source.
 2. For each inline name, the last entry with a present `value` wins. A missing value cannot erase an earlier winner. Resolve duplicates before applying overwrite.
 3. Use only the winning inline candidate's `overwrite` flag. If no shared baseline exists, apply the inline value. If a baseline exists, a winner with `overwrite: false` leaves the shared value and source class in place; `overwrite: true` replaces it. An earlier duplicate's flag has no effect. If an ordinary override replaces a shared Secret, only the new ordinary value reaches the ConfigMap. Never copy the superseded Secret value.
 4. Never modify a shared ConfigMap or Secret. Never copy a selected Secret value into a ConfigMap. Preserve source sensitivity in the immutable application snapshot and Pod references.
 
-`overwrite` only decides whether the winning inline value can replace a shared baseline. It does not block a subsequent update of the Application's own setting. Under the proposed policy, a missing required source prevents resolution. An existing empty source contributes no keys. Shared inputs remain external and read-only.
+`overwrite` only decides whether the winning inline value can replace a shared baseline. It does not block a subsequent update of the Application's own setting. A missing required source prevents resolution. An existing empty source contributes no keys. Shared inputs remain external and read-only.
 
-Direct final text must be valid UTF-8 without NUL. The exact key and text validation policy remains proposed. Accept valid final Unicode text, including literal U+FFFD. Report the wire normalization limitation. Require a pre-decoding gateway only if strict rejection of malformed transport bytes becomes a separate requirement. Structured JSON may contain control characters when their serialized text safely escapes them. The proposed environment-name and ConfigMap-key rule uses their intersection. The experiment covers the relaxed Kubernetes environment-name rule and ConfigMap keys. Reject invalid effective keys; never skip them silently. The [tested cases](appendices/adr/0003-schema-and-admission.md#admission) include leading digits and the 253-byte limit.
+Direct final text must be valid UTF-8 without NUL. Accept valid final Unicode text, including literal U+FFFD. Report the wire normalization limitation. Require a pre-decoding gateway only if strict rejection of malformed transport bytes becomes a separate requirement. Structured JSON may contain control characters when their serialized text safely escapes them. A key must satisfy both the environment-name and ConfigMap-key rules. The experiment covers the relaxed Kubernetes environment-name rule and ConfigMap keys. Reject invalid effective keys; never skip them silently. The [tested cases](appendices/adr/0003-schema-and-admission.md#admission) include leading digits and the 253-byte limit.
 
 For example, if an ordered Secret source provides `PASSWORD=synthetic-shared-secret` and the inline ordinary candidate is `PASSWORD=fallback` with `overwrite: false`, the effective value remains the shared Secret, keeps Secret sensitivity, and does not modify the source. If a ConfigMap source and a later Secret source both provide `MODE`, the later Secret wins and remains Secret-classified. The [precedence fixture](../../modules/operator/tests/testdata/contracts/environment-precedence.json) records these cases, ordered duplicates and a case where an earlier duplicate's `overwrite: true` must not override the final winner's `false`.
 
-## Configuration revision proposal
+## Configuration revisions
 
 An effective snapshot includes the winning inline and shared values. Ordinary values go to immutable ConfigMaps; sensitive values go to immutable Secrets. The snapshot objects belong to the Application UID and carry the revision identity. Never derive revision identifiers, object names, labels or annotations from Secret contents or their checksums. The Application status records only an opaque pending intent at `status.pendingConfigurationRevision`, written through the single status writer. Do not put secret values, hashes of Secret values, or derived checksums in Application status, metadata, logs, metrics, or events.
 
@@ -341,21 +341,21 @@ An effective snapshot includes the winning inline and shared values. Ordinary va
 
 Before allocation, collect only revisions proven unreferenced by the Deployment template, retained owned ReplicaSets (including those scaled to zero), live Pods and pending intent. Preserve a revision whenever ownership or references are uncertain. Repeated failures can retain more ReplicaSets than the Deployment history setting suggests.
 
-The proposed default cap is 20 retained configuration revisions per Application, controlled by the Operator. Safe garbage collection happens before allocation. If every retained revision is in use, the controller reports `RevisionLimitExceeded`, preserves the current workload and history, and defers the desired snapshot. This bounds configuration revisions, not all ReplicaSets, and is not an end-user quota. Respect Kubernetes object-size limits; report `ConfigurationTooLarge` rather than truncate values or invent a smaller business limit.
+The default cap is 20 retained configuration revisions per Application, controlled by the Operator. Safe garbage collection happens before allocation. If every retained revision is in use, the controller reports `RevisionLimitExceeded`, preserves the current workload and history, and defers the desired snapshot. This bounds configuration revisions, not all ReplicaSets, and is not an end-user quota. Respect Kubernetes object-size limits; report `ConfigurationTooLarge` rather than truncate values or invent a smaller business limit.
 
 If an old snapshot was deleted externally, reconstruct it only when its original data can be proven; otherwise report `SnapshotMissing` and do not write current data under the old identity. For cap-full recovery, an administrator may temporarily raise `--max-config-revisions` within the measured storage budget, finish a valid rollout, verify safe garbage collection, and restore the cap. The controller never raises it automatically and never deletes referenced history to make room.
 
 Concrete cap case: if 20 retained revisions are all still referenced or otherwise required for safe recovery when configuration changes, keep the 20 snapshots and current workload, set the desired revision pending, and report `RevisionLimitExceeded`. Do not delete the live snapshot or claim the requested change is active.
 
-## Routing, TLS, and trust proposal
+## Routing, TLS, and trust
 
-The accepted routing shape is one optional domain, disabled by absence/null/empty, requiring `port`, and producing one host with path `/` and `Prefix`. The ingress class is installation configuration. HTTP-only startup without cert-manager is also an accepted requirement. The following trust, collision, and TLS lifecycle details are proposals.
+The accepted routing shape is one optional domain, disabled by absence/null/empty, requiring `port`, and producing one host with path `/` and `Prefix`. The ingress class is installation configuration. HTTP-only startup without cert-manager is also an accepted requirement.
 
-Accepted security constraints: workloads must disable automatic ServiceAccount token mounting, and the public API exposes no arbitrary privileged or host access. This excludes host networking, host paths, privileged mode, arbitrary security context, and other powerful Kubernetes fields. The trust profile remains proposed. Namespace administrators are trusted. A restricted configuration author must have narrower rights than a namespace administrator. Selecting an image and same-namespace Secret data can expose credentials, so namespace equality is not authorization and this alpha makes no hostile-tenant isolation claim.
+Accepted security constraints: workloads must disable automatic ServiceAccount token mounting, and the public API exposes no arbitrary privileged or host access. This excludes host networking, host paths, privileged mode, arbitrary security context, and other powerful Kubernetes fields. Namespace administrators are trusted. A restricted configuration author must have narrower rights than a namespace administrator. Selecting an image and same-namespace Secret data can expose credentials, so namespace equality is not authorization and this alpha makes no hostile-tenant isolation claim.
 
 Domains are allocated by an administrator; there is no DNS ownership service. Detect a conflicting host, including one in an unmanaged Ingress, and leave the foreign object untouched. HTTP routing is independent of TLS.
 
-The proposal enables TLS only through installation configuration and an explicitly configured ClusterIssuer. For a routed Application, the Operator would manage a Certificate and reference the issued Secret from the Ingress. It does not automatically enable HTTPS or silently fall back. Redirect remains proposed off. On Application deletion, the proposal removes owned Certificate/Ingress objects but retains an issued TLS Secret by default; cleanup of that Secret is an explicit safe operation. Deleting a Certificate is not evidence that cert-manager deleted its issued Secret.
+TLS requires an explicit installation setting and a configured ClusterIssuer. For a routed Application with TLS enabled, the Operator manages a Certificate and references the issued Secret from the Ingress. It does not automatically enable HTTPS or silently fall back. Redirects are off. On Application deletion, remove the owned Certificate and Ingress and retain the issued TLS Secret by default; cleanup of that Secret is an explicit safe operation. Deleting a Certificate is not evidence that cert-manager deleted its issued Secret.
 
 ## Reconciliation and resource ownership
 
@@ -365,7 +365,7 @@ Use stable, bounded, DNS-safe resource names derived from the Application name a
 
 Before writing a same-name object, verify its controller owner against the Application namespace, UID, name, kind and API group. Labels alone confer no authority. Never adopt an unowned, foreign or old-UID object. Use optimistic concurrency for updates. After `AlreadyExists` or a conflict, reread and repeat the ownership check. Use UID preconditions for deletion. Preserve Service allocations, unrelated metadata and fields owned by other actors.
 
-The following ordering expresses the intended reconciliation behavior. The configuration and TLS steps depend on the proposals above.
+The following ordering expresses the intended reconciliation behavior.
 
 ```text
 read current Application and relevant resources
@@ -395,9 +395,9 @@ Prefer Kubernetes garbage collection for owned resources. Add a finalizer only f
 
 ## Status, ownership, and failure behavior
 
-Generation-correct readiness, UID-safe ownership, protecting healthy previous capacity where the strategy allows it, and no automatic rollback are required. The exact status fields and reason names remain proposals. No failed target may be certified by an old healthy revision. Preserve prior configuration while it is needed by existing or replacement Pods. A new generation or a change to effective inputs requires a new assessment. Withhold running readiness while the target is incomplete or a required certificate is pending.
+Generation-correct readiness, UID-safe ownership, protecting healthy previous capacity where the strategy allows it, and no automatic rollback are required. The lifecycle observations and their revision binding are required. Exact diagnostic reason names remain proposals. No failed target may be certified by an old healthy revision. Preserve prior configuration while it is needed by existing or replacement Pods. A new generation or a change to effective inputs requires a new assessment. Withhold running readiness while the target is incomplete or a required certificate is pending.
 
-The proposed status includes `observedGeneration` and conditions. Application and Deployment generations are independent. Compare the observed Deployment generation with its current generation, verify the desired template and owned resources, and evaluate current counters. A shared input can change the target without changing the Application generation. A Deployment `Progressing=True` condition alone is insufficient because it can persist after availability drops.
+The status includes `observedGeneration` and conditions. Application and Deployment generations are independent. Compare the observed Deployment generation with its current generation, verify the desired template and owned resources, and evaluate current counters. A shared input can change the target without changing the Application generation. A Deployment `Progressing=True` condition alone is insufficient because it can persist after availability drops.
 
 For a running control intent with desired count `N`, report `Ready=True` only when all of the following hold.
 
@@ -409,7 +409,7 @@ Readiness does not certify external DNS, uninterrupted traffic or identical imag
 
 ### Observed lifecycle and conditions
 
-The four observed states are required. The following condition mapping is proposed within the existing generation-aware status model. Derive the state from current observations and the control intent. No separate phase field is needed.
+The four observed states are required. Use the following condition mapping within the generation-aware status model. Derive the state from current observations and the control intent. No separate phase field is needed.
 
 | Observation | Evidence | Readiness |
 | --- | --- | --- |
@@ -418,7 +418,7 @@ The four observed states are required. The following condition mapping is propos
 | `Stopping` | Stop requested, drain pending, drift detected or termination unconfirmed. | False. Report uncertainty or failure separately from an ordinary drain. |
 | `Stopped` | Stop requested and verified termination evidence holds for the current instance. | False by intent. No application failure is implied. |
 
-The proposed `status.observedControl` contains only `uid` and `generation` from the control metadata. Record the pair actually assessed alongside the Application's `observedGeneration` and conditions. A control spec change increments its generation without changing the Application generation. Recreating a control changes its UID even if the generation repeats. Treat resource versions as opaque write preconditions. Never compare generations across objects.
+The `status.observedControl` contains only `uid` and `generation` from the control metadata. Record the pair actually assessed alongside the Application's `observedGeneration` and conditions. A control spec change increments its generation without changing the Application generation. Recreating a control changes its UID even if the generation repeats. Treat resource versions as opaque write preconditions. Never compare generations across objects.
 
 Require matching Application UID and generation, control UID and generation, current intent, owned workload and target evidence before accepting completion. Recheck both objects before publishing. If control is missing or uncertain, clear the current correlation, report the obstacle and withhold success. Consumers must compare observations with the current control. A stale status write cannot certify a newer command.
 
@@ -468,7 +468,7 @@ Conditions must include the Application generation that produced the result and 
 ## Security and operational invariants
 
 - Run the Operator as a non-root identity with narrow filesystem access, capabilities and RBAC. Grant only the required verbs and resources. Runtime ownership checks remain necessary even with RBAC.
-- Disable automatic ServiceAccount token mounting in workloads. Exclude privileged and host access from the public API. Restrict references to the Application namespace. The proposed administrator trust model must account for the ability to run code and read Secret data.
+- Disable automatic ServiceAccount token mounting in workloads. Exclude privileged and host access from the public API. Restrict references to the Application namespace. The administrator trust model must account for the ability to run code and read Secret data.
 - Keep environment values, Secret contents, credentials, sensitive annotations and complete objects out of diagnostics. Use bounded reasons and safe correlation fields in structured logs. Deduplicate and rate-limit events. Read-only diagnostic bundles use an explicit field allowlist and exclude application logs and last-applied annotations by default.
 - Expose metrics only with authenticated HTTPS access and a reader policy. Use a bounded set of labels. Exclude application names, UIDs, domains, image references, generations and error text. Disable profiling endpoints by default. Monitoring is optional.
 - Ordinary uninstall preserves CRDs, Applications, protected controls, workloads, shared data and the installation namespace. Preserve admission protection across removal and reinstall. Purge requires a separate explicit action.
@@ -477,7 +477,7 @@ Conditions must include the Application generation that produced the result and 
 
 The intended Alpha targets trusted, administratively managed clusters with one Namespace per Project. It supports existing images, one container, private registry references, positive scaling, protected Start and Stop, rolling and replacement updates, separate requests and limits, ordinary configuration and external Secrets. Workers can omit a port. A Service and single-domain Ingress are optional. TLS requires explicit installation configuration. The Operator must support ownership checks, bounded retries, interruption recovery and current-target readiness. Only tested distributions, versions, architectures, installation modes and measured limits may be advertised.
 
-**Proposed trust profile.** Use trusted project administrators and restricted configuration writers. A writer who can select an image and mount a Secret can expose project data. Do not rely on hiding Secret reads from a writer who can run arbitrary code with that Secret. Treat that ability as privileged. Limit references to authorized project inputs through platform authorization and admission. Restrict direct configuration writes to trusted project identities. Keep privileged credentials outside project namespaces and require platform controls for access, quotas, Pod Security and network isolation. Namespace separation alone is insufficient. Verify the cluster's RBAC, admission, network enforcement, ingress class and optional certificate dependencies. This design offers no hostile-tenant isolation guarantee.
+**Trust profile.** Use trusted project administrators and restricted configuration writers. A writer who can select an image and mount a Secret can expose project data. Do not rely on hiding Secret reads from a writer who can run arbitrary code with that Secret. Treat that ability as privileged. Limit references to authorized project inputs through platform authorization and admission. Restrict direct configuration writes to trusted project identities. Keep privileged credentials outside project namespaces and require platform controls for access, quotas, Pod Security and network isolation. Namespace separation alone is insufficient. Verify the cluster's RBAC, admission, network enforcement, ingress class and optional certificate dependencies. This design offers no hostile-tenant isolation guarantee.
 
 **Operational signals.** Provide separate Operator liveness and readiness endpoints for process health and required dependencies. Application probes assess the workload. Publish structured redacted logs, generation-aware conditions, bounded deduplicated Events, and basic reconciliation count, errors, duration and work-queue metrics. Use finite labels, excluding names, UIDs, images, domains, generations, raw errors and values. The platform may collect container logs and scrape authenticated HTTPS metrics with an authorized reader. Collection and storage belong to platform infrastructure. Keep the minimal installation independent of collectors, dashboards and advanced alerts. Preserve the planned optional integrations and the read-only, allowlisted diagnostic bundle.
 
@@ -485,7 +485,7 @@ Diagnose scheduling, image pulls, crashes, probe failures, missing dependencies,
 
 **Release path.** The planned `install.sh` selects an explicit GitHub Release version, fetches its published manifests and digest-pinned image references, and verifies integrity and provenance before applying. Check required tools, target context, permissions and prerequisites. Repeat installation of the same version must converge without unnecessary replacement. Use an explicit verified upgrade for version changes. No local Operator build is required. No installer or release exists yet.
 
-**Proposed enforcement ordering.** Install CRDs, narrowly scoped permissions and admission dependencies first. Establish trusted serving certificates and a ready admission endpoint before registering fail-closed checks. Enable provisioning and workload reconciliation only after verifying protections. Keep admission available through upgrades. On a failure, suspend writes and restore the protected path before resuming. Never work around an outage with a fail-open policy.
+**Enforcement ordering.** Install CRDs, narrowly scoped permissions and admission dependencies first. Establish trusted serving certificates and a ready admission endpoint before registering fail-closed checks. Enable provisioning and workload reconciliation only after verifying protections. Keep admission available through upgrades. On a failure, suspend writes and restore the protected path before resuming. Never work around an outage with a fail-open policy.
 
 Ordinary uninstall preserves the CRDs, Applications, controls, workloads, shared data and installation namespace. Quiesce writers and revoke configuration and management writes before removing admission. Confirm enforcement is no longer needed for active writers, unregister webhook bindings before removing their backend, and verify removal. If writers cannot be isolated, retain working admission or defer removal. An absent enforcement mechanism cannot provide equivalent protection. Reinstall and verify safeguards before restoring access. Explicit purge is separate and must verify identity and retention rules.
 
@@ -561,15 +561,15 @@ The [no-port fixture](../../modules/operator/tests/testdata/contracts/worker.yam
 
 The [dependency appendix](appendices/dependencies.md) distinguishes Kubernetes client modules v0.37.4 from the tested 1.37.0 API server. Kubernetes 1.37.4 remains untested. The disposable server has no kubelet or controller manager. It cannot establish workload execution, garbage collection, network traffic, certificate issuance or production availability.
 
-| Question | Required evidence or decision |
+| Question | Evidence and remaining validation |
 | --- | --- |
 | Which JSON values survived API-server storage? | On Kubernetes 1.37.0, ordinary JSON requests preserved omitted values, explicit null, empty strings, booleans, nested arrays and objects, ordered duplicates, and the integer `9007199254740993`. Arbitrary-precision decimals, other encodings and typed controller decoding remain unverified. |
 | Which environment values and ConfigMap keys passed validation? | The test webhook rejected direct NUL and invalid keys. Escaped controls inside structured JSON survived storage. Kubernetes normalized malformed UTF-8 to U+FFFD before admission. The handler cannot distinguish replacement from literal U+FFFD. Strict raw-byte rejection requires a boundary before Kubernetes decoding. See the [tested key cases](appendices/adr/0003-schema-and-admission.md#admission). |
 | Which mechanism rejects unknown or otherwise invalid opaque fields before storage? | The experiment used a structural schema, CEL and a temporary validating webhook. Production deployment requires TLS, bootstrap and availability checks. |
-| How are registry Secret existence/type and domain collisions surfaced? | Define the admission and runtime boundary, preserving pre-storage rejection of malformed fields and no mutation of foreign objects. |
+| How are registry Secret existence/type and domain collisions surfaced? | Verify that admission rejects malformed fields and reconciliation reports missing or wrong-type Secrets and host conflicts without modifying foreign objects. |
 | Does the accepted image pull policy work on creation and update? | Verify the template policy and actual image IDs on a real cluster for each reference form. |
 | Do scaling and rollout behavior match the accepted contract? | Exercise scaling, surge constraints, readiness, interrupted rollouts and replacement in a disposable cluster. Verify stable identity, protected configuration, failure reporting and recovery after restart. |
-| Are the TLS redirect and issued-Secret proposals acceptable? | Validate routing and certificate cleanup behavior in a disposable cluster. |
+| Does the installation honor the redirect and issued-Secret policies? | Validate routing and certificate cleanup behavior in a disposable cluster. |
 
 ### Required lifecycle validation
 
@@ -611,7 +611,7 @@ modules/operator/
   cmd/manager/           process startup, manager wiring and health endpoints
   internal/config/       installation settings and validation
   internal/validation/   strict API checks and quantity comparison
-  internal/webhook/      proposed admission handlers
+  internal/webhook/      admission handlers
   internal/controller/   watches, reconciliation, ownership, builders, revisions and status
   internal/env/          deterministic normalization and source precedence
   internal/observability/ redacted projections, Events and bounded metrics

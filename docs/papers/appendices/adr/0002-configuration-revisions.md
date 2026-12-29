@@ -1,16 +1,16 @@
 # ADR 0002: Immutable effective configuration revisions
 
-- **Status:** Proposed.
+- **Status:** Accepted.
 - **Date:** 2026-12-28
-- **Canonical proposal:** [Application API](../../yellow-paper.md#configuration-revision-proposal).
+- **Canonical contract:** [Configuration revisions](../../yellow-paper.md#configuration-revisions).
 
 ## Context
 
 Environment input can combine inline values with mutable same-namespace ConfigMaps and Secrets. A Deployment rollout may overlap old and new Pods, and a failed target must not make an old image read new configuration. Kubernetes is the durable state store; the controller must recover its pending work from the Application and owned resources after restart.
 
-Content-derived public identifiers are unsafe for Secret data. Mutable shared resources are also unsuitable as the configuration of an already-created ReplicaSet. The proposal therefore gives each effective configuration an opaque revision and creates immutable owned resources before asking a Deployment to use them.
+Content-derived public identifiers are unsafe for Secret data. Mutable shared resources are also unsuitable as the configuration of an already-created ReplicaSet. The design therefore gives each effective configuration an opaque revision and creates immutable owned resources before asking a Deployment to use them.
 
-## Proposal
+## Decision
 
 The [snapshot lifecycle](../../yellow-paper.md#snapshot-lifecycle) separates preparation from activation. Resolving the [effective environment](../../yellow-paper.md#environment-values-and-precedence) first allows a retained revision to be reused. Splitting ordinary and sensitive values keeps the contents within the appropriate Kubernetes resource type.
 
@@ -18,11 +18,11 @@ A single status writer records the pending identity before the Deployment refere
 
 ## Retention and safe recovery
 
-The [retention proposal](../../yellow-paper.md#retention-and-recovery) bounds storage while preserving the configuration needed by replacement Pods. A retained ReplicaSet may still need a snapshot even when it currently has no Pods. Uncertain references favor retention. The administrator can intervene when the cap prevents a safe rollout.
+The [retention policy](../../yellow-paper.md#retention-and-recovery) bounds storage while preserving the configuration needed by replacement Pods. A retained ReplicaSet may still need a snapshot even when it currently has no Pods. Uncertain references favor retention. The administrator can intervene when the cap prevents a safe rollout.
 
 ## Alternatives considered
 
-| Alternative | Reason not proposed |
+| Alternative | Reason for rejection |
 | --- | --- |
 | Point Pods directly at shared mutable ConfigMaps/Secrets | Existing and replacement Pods could observe different values without a controlled rollout. |
 | Put all values in ConfigMaps | Sensitive values would be exposed through a less protected resource. |
@@ -33,13 +33,13 @@ The [retention proposal](../../yellow-paper.md#retention-and-recovery) bounds st
 
 ## Lifecycle interaction
 
-The [stop and start contract](../../yellow-paper.md#starting-and-recovery) takes priority over configuration resolution. Check the current control revision before activating any prepared snapshot. A newer stop invalidates an in-flight start. An unavailable source must never prevent stopping. Preserve all referenced revisions, including zero-count ReplicaSets. Defer activation during a stop. At start, recheck current inputs and verify the target template at zero before restoring the requested count. The snapshot mechanism and retention cap remain proposals.
+The [stop and start contract](../../yellow-paper.md#starting-and-recovery) takes priority over configuration resolution. Check the current control revision before activating any prepared snapshot. A newer stop invalidates an in-flight start. An unavailable source must never prevent stopping. Preserve all referenced revisions, including zero-count ReplicaSets. Defer activation during a stop. At start, recheck current inputs and verify the target template at zero before restoring the requested count.
 
 ## Simplification assessment
 
-Retain the proposed immutable split snapshots. Direct mutable references would let a replacement Pod for an old ReplicaSet consume new values. A single ConfigMap would expose Secret-derived data. A single Secret would broaden the sensitive surface and mix ordinary data with credentials. Empty partitions may be omitted if the same revision identity, verification and recovery rules hold. Keep the opaque pending intent and proposed cap until tests prove that a simpler approach preserves old and new Pods through failed rollouts, replacement and interruption.
+Retain immutable split snapshots. Direct mutable references would let a replacement Pod for an old ReplicaSet consume new values. A single ConfigMap would expose Secret-derived data. A single Secret would broaden the sensitive surface and mix ordinary data with credentials. Empty partitions may be omitted if the same revision identity, verification and recovery rules hold. Keep the opaque pending intent and default cap of 20. Any future simplification must preserve old and new Pods through failed rollouts, replacement and interruption.
 
-## Open evidence and design decision
+## Remaining validation
 
 - Use the tested API representation for input presence and exact numbers. Verify snapshot serialization separately.
 - Rollout tests must verify that healthy previous Pods retained during a failed rolling update use their original immutable snapshot. A failed replacement can leave no old Pods. For both strategies, verify that garbage collection deletes only demonstrably unreferenced revisions.

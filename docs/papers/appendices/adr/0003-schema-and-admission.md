@@ -1,6 +1,6 @@
 # ADR 0003 — Application schema and admission
 
-**Status** Experimental evidence from Kubernetes 1.37.0. The [Yellow Paper](../../yellow-paper.md) distinguishes required behavior from pending decisions. The [dependencies](../dependencies.md) and [integration tests](../../../../modules/operator/tests/integration/schema_spike_test.go) reproduce these observations.
+**Status** Experimental evidence from Kubernetes 1.37.0. The [Yellow Paper](../../yellow-paper.md) distinguishes the accepted contract from these observations. The [dependencies](../dependencies.md) and [integration tests](../../../../modules/operator/tests/integration/schema_spike_test.go) reproduce these observations.
 
 ## Representation
 
@@ -8,7 +8,7 @@ The experiment used a structural schema with atomic lists for `env` and `envFrom
 
 The test uses ordinary JSON requests without strict field validation. Create, get, update and a second get preserved the omitted value, explicit null, empty string, booleans, ordered duplicate names, ordered sources and the integer `9007199254740993` in both direct and nested values. Structured JSON with escaped NUL survived the round trip. This covers the tested inputs, not arbitrary-precision decimals, every client encoding or a typed controller implementation.
 
-The [earlier experiment](https://github.com/mirzawho/paas-engine/blob/7648f22201db47f85076fd03c66360f848ef0b720c9944647f7458f9266105b1/docs/papers/appendices/adr/0003-schema-and-admission.md) covered the former flat resource shape and classifier. The revised experiment exercises separate requests and limits under the proposed requiredness and request floors. It accepts equal and unequal pairs and rejects invalid quantities, inverted pairs and obsolete inputs. These are API results only.
+The [earlier experiment](https://github.com/mirzawho/paas-engine/blob/7648f22201db47f85076fd03c66360f848ef0b720c9944647f7458f9266105b1/docs/papers/appendices/adr/0003-schema-and-admission.md) covered the former flat resource shape and classifier. The revised experiment exercises separate requests and limits with the four required quantities and request floors. It accepts equal and unequal pairs and rejects invalid quantities, inverted pairs and obsolete inputs. These are API results only.
 
 ## Admission
 
@@ -17,13 +17,13 @@ The [earlier experiment](https://github.com/mirzawho/paas-engine/blob/7648f22201
 | Required image and resource fields, string quantities, integer port bounds, positive replicas, path prefix, boolean overwrite | OpenAPI rejected invalid creates and updates. |
 | Domain and probe dependencies on port, exactly one source per reference | CEL rejected invalid combinations. |
 | Explicit nulls and unknown fields | The initial schema silently pruned `port: null`, `overwrite: null` and a nested unknown probe field. Preserving unknown fields at the root and on each relevant object and retaining nullable inputs let the admission handler inspect them. |
-| Malformed image, resource grammar, proposed request minima and inverted pairs, removed inline classifier, direct NUL, invalid environment keys, unknown root fields and unknown or case-mismatched spec fields | The test webhook rejected the requests before persistence. Invalid updates preserved the original spec and generation. |
+| Malformed image, resource grammar, request minima and inverted pairs, removed inline classifier, direct NUL, invalid environment keys, unknown root fields and unknown or case-mismatched spec fields | The test webhook rejected the requests before persistence. Invalid updates preserved the original spec and generation. |
 | ConfigMap keys | A real create and the Application handler agreed on the sample names. Leading digits, dots, underscores and hyphens were valid. A lone dot, a double-dot prefix, spaces, equals signs, non-ASCII and keys longer than 253 bytes were invalid. The relaxed environment-name validator accepts a leading digit. |
 | Optional Certificate types | A manager and client started and read a namespace with Certificate types registered and no cert-manager API installed. |
 
 Use OpenAPI and CEL for structural and cross-field constraints. Opaque JSON is unavailable to CEL for the required inspection. The [test webhook](../../../../modules/operator/tests/integration/admission_test.go) demonstrates strict spec decoding, explicit-null checks and semantic validation. Preserving unknown input is necessary for inspection, but cannot reject it by itself. A webhook cannot recover fields pruned earlier.
 
-A production admission path would require a trusted serving certificate, registration after the endpoint is ready, bounded fail-closed behavior, certificate renewal, availability during upgrades and safe webhook removal before shutting down the service. This test uses a local TLS listener and disposable trust configuration. It does not install a production webhook.
+The accepted production admission path requires a trusted serving certificate, registration after the endpoint is ready, bounded fail-closed behavior, certificate renewal, availability during upgrades and safe webhook removal before shutting down the service. This test uses a local TLS listener and disposable trust configuration. It does not install a production webhook.
 
 ## Limits
 

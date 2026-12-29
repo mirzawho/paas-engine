@@ -2,9 +2,9 @@
 
 ## Abstract
 
-PaaS Engine proposes a small application interface for running existing container images on Kubernetes. An application author describes the workload, its configuration and how it should be reached. An Operator translates that intent into Kubernetes resources and reports whether the requested version is running. Kubernetes remains responsible for executing the workload and storing its state.
+PaaS Engine defines a small application interface for running existing container images on Kubernetes. An application author describes the workload, its configuration and how it should be reached. An Operator translates that intent into Kubernetes resources and reports whether the requested version is running. Kubernetes remains responsible for executing the workload and storing its state.
 
-This paper describes the intended system. The repository contains contract examples and API-server experiments. There is no runnable Operator or release. The [Yellow Paper](yellow-paper.md) identifies the agreed requirements, proposals and limits of the evidence.
+This paper describes the intended system. The repository contains contract examples and API-server experiments. There is no runnable Operator or release. The [Yellow Paper](yellow-paper.md) distinguishes the accepted design from experimental evidence and its limits.
 
 ## The deployment problem
 
@@ -46,21 +46,21 @@ Core authenticates customers, manages membership and decides who may deploy, res
 
 ## Kubernetes execution model
 
-A Deployment runs replicas of one application container. A worker can run without a Service. Declaring a port adds a Service for cluster traffic. An optional domain requests an Ingress through the cluster's chosen ingress class. HTTP operation requires no certificate manager. The proposed TLS integration depends on an explicit installation choice.
+A Deployment runs replicas of one application container. A worker can run without a Service. Declaring a port adds a Service for cluster traffic. An optional domain requests an Ingress through the cluster's chosen ingress class. HTTP operation requires no certificate manager. TLS requires explicit installation configuration.
 
-Each copy has separate CPU and memory requests and limits. Inline environment values are ordinary configuration. Credentials come from existing project Secrets. Scaling changes how many copies run. Updating the image or effective configuration changes what those copies run. The default rolling strategy allows versions to overlap to preserve serving capacity where possible. The replacement strategy stops the old version first during an upgrade and accepts downtime. Neither strategy guarantees uninterrupted service.
+Each copy requires separate CPU and memory requests and limits. Inline environment values are ordinary configuration. Credentials come from existing project Secrets. Scaling changes how many copies run. Updating the image or effective configuration changes what those copies run. The default rolling strategy allows versions to overlap to preserve serving capacity where possible. The replacement strategy stops the old version first during an upgrade and accepts downtime. Neither strategy guarantees uninterrupted service.
 
 The Operator compares the requested state with current resources whenever relevant inputs change. Kubernetes handles scheduling, Pod replacement and rollout progress. The Operator reports the result through the Application so clients can see whether the requested version has converged.
 
 ## Starting and stopping an Application
 
-Application authors describe what should run and how much capacity it needs. Authorized administrators decide when it should run. Keeping these decisions separate lets authors update a stopped application without undoing an administrative stop. A durable, protected record binds that decision to one Application instance. The Operator asks Kubernetes to terminate the Pods, retains the configuration and observes the drain. Starting uses the latest settings. A stopped workload can still have a Service, a route and stored credentials. Temporary Pod data may disappear.
+Application authors describe what should run and how much capacity it needs. Authorized administrators decide when it should run. Keeping these decisions separate lets authors update a stopped application without undoing an administrative stop. A trusted provisioner creates the Application, then binds explicit intent to its UID in a protected ApplicationControl. Missing control prevents activation or growth. The Operator asks Kubernetes to terminate the Pods, retains the configuration and observes the drain. Starting uses the latest settings. A stopped workload can still have a Service, a route and stored credentials. Temporary Pod data may disappear.
 
 The Operator is the execution layer. A future commercial service could request the same authorized stop when credit runs out. The Operator reports observed state and resource allocations. It has no role in pricing, credit decisions or payments. Under the future customer policy, ongoing CPU, RAM and network charges end after completed stopping. Charges for retained persistent disk continue. Provider infrastructure may still cost money. The [technical contract](yellow-paper.md#execution-and-billing-boundary) explains the distinction.
 
 ## Security and trust
 
-The proposed trust model assumes trusted namespace administrators. The administrative boundary requires restricted configuration writers and separate Kubernetes permissions for lifecycle control. Users with direct workload or cluster administration rights can bypass that boundary. Permission to create an Application can allow a user to run code and consume Secrets in that namespace. The design makes no hostile-tenant isolation guarantee.
+The trust model assumes trusted namespace administrators. The administrative boundary requires restricted configuration writers and separate Kubernetes permissions for lifecycle control. Users with direct workload or cluster administration rights can bypass that boundary. Permission to create an Application can allow a user to run code and consume Secrets in that namespace. The design makes no hostile-tenant isolation guarantee.
 
 The Operator needs narrowly scoped permissions and must check ownership before modifying resources. The workload interface excludes arbitrary privileged and host access. Workloads receive no automatic Kubernetes API token. Diagnostic output should explain failures without exposing configuration or credentials.
 
