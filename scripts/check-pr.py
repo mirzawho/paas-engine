@@ -23,8 +23,17 @@ def require(condition, reason):
         raise ValueError(reason)
 
 
-def api(path):
-    return json.loads(subprocess.check_output(["gh", "api", f"{REPO}/{path}"], timeout=45))
+def api(path, *flags):
+    return json.loads(subprocess.check_output(["gh", "api", f"{REPO}/{path}", *flags], timeout=45))
+
+
+def history(path, field):
+    pages = api(path, "--paginate", "--slurp")
+    records = [item for page in pages for item in page[field]]
+    require(pages and all(page["total_count"] == len(records) for page in pages)
+            and len({item["id"] for item in records}) == len(records),
+            f"incomplete or ambiguous {field}")
+    return records
 
 
 def only(page, field):
@@ -34,9 +43,8 @@ def only(page, field):
 
 def current_run(pr):
     head = pr["head"]["sha"]
-    page = api(f"actions/workflows/{WORKFLOW}/runs?head_sha={head}&event=pull_request&per_page=100")
-    runs = page["workflow_runs"]
-    require(page["total_count"] == len(runs), "incomplete workflow run list")
+    runs = history(f"actions/workflows/{WORKFLOW}/runs?head_sha={head}&event=pull_request&per_page=100",
+                   "workflow_runs")
     candidates = [r for r in runs if any(item["number"] == pr["number"] for item in r["pull_requests"])]
     require(candidates, "missing PR workflow run")
     # A rerun keeps its run number and advances the attempt. Never fall back to an older success.
@@ -105,10 +113,9 @@ def check_pr(number, base, head):
     verify_pr(pr, number, base, head)
     verify_workflow(api(f"contents/{WORKFLOW_PATH}?ref={head}"))
     run = current_run(pr)
-    checks = api(f"commits/{head}/check-runs?filter=all&per_page=100")
-    require(checks["total_count"] == len(checks["check_runs"]), "incomplete check list")
+    checks = history(f"commits/{head}/check-runs?filter=all&per_page=100", "check_runs")
     jobs = api(f"actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs?per_page=100")
-    verify_ci(pr, run, checks["check_runs"], jobs)
+    verify_ci(pr, run, checks, jobs)
     verify_protection(api("branches/main/protection"))
     query = ('{repository(owner:"mirzawho",name:"paas-engine"){pullRequest(number:%d)'
              '{reviewDecision reviewThreads(first:100){totalCount nodes{isResolved}}}}}' % number)
