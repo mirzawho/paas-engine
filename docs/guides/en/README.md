@@ -38,6 +38,7 @@ Omitting `replicas` would request one copy. To run three copies, use this `spec`
 ```yaml
 spec:
   image: nginx:stable
+  state: running
   replicas: 3
   resources:
     cpu: "500m"
@@ -51,6 +52,28 @@ Three copies need 1.5 CPUs and 768 MiB of memory. Changing only `replicas` to `4
 A rolling image update can need room for a fourth copy while the first three serve traffic. If your application cannot run two versions together, the `replace` strategy would stop the old version first. Expect downtime. Changing the strategy alone would leave a settled workload running. Publishing a new image under the same tag would leave running Pods unchanged. To select a specific image, update the reference to a digest.
 
 See [scaling and resource requirements](../../papers/yellow-paper.md#replicas-and-scaling) and [deployment strategies](../../papers/yellow-paper.md#deployment-and-rollout) for the accepted design.
+
+## How would I stop and start the application?
+
+In the web example, change only `state` to `stopped`. Keep the image, resources, port and any other settings. This excerpt shows the two lifecycle fields.
+
+```yaml
+spec:
+  state: stopped
+  replicas: 3
+```
+
+The Operator would ask Kubernetes to stop the Pods. Wait for observed `Stopped` before assuming the workload has drained. The Service would keep its address and have no ready backends after the Pods stop. Temporary files inside Pods may disappear.
+
+To start again, change `state` to `running`. With no other edits, the application would start three copies. You can also change the requested count while stopped. For example, with this excerpt the next start would request four copies using the latest configuration.
+
+```yaml
+spec:
+  state: running
+  replicas: 4
+```
+
+Omitting `state` means running. A missing dependency can delay startup. Check the current generation and readiness before sending traffic. See the [lifecycle contract](../../papers/yellow-paper.md#application-lifecycle).
 
 ## How would I make it reachable by name?
 
