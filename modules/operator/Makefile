@@ -7,7 +7,7 @@ SCHEMA := ./tests/integration/v1alpha1
 API := ./api/v1alpha1
 CRDS := ./config/crd/bases
 
-.PHONY: generate manifests tools check test-integration build run docker-build build-metadata
+.PHONY: generate manifests tools check test-integration build run docker-build docker-oci build-metadata
 VERSION ?= dev
 ifeq ($(VERSION),dev)
 GIT_COMMIT ?= $(shell git rev-parse HEAD)
@@ -16,7 +16,8 @@ GIT_COMMIT ?=
 COMMIT_DATE := $(shell TZ=UTC git show -s --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ HEAD)
 BUILD_DATE ?= $(COMMIT_DATE)
 IMAGE ?= paas-engine/operator:dev
-export VERSION GIT_COMMIT BUILD_DATE IMAGE
+OCI_ARCHIVE ?= /tmp/paas-operator.oci.tar
+export VERSION GIT_COMMIT BUILD_DATE IMAGE OCI_ARCHIVE
 export SOURCE_DATE_EPOCH := $(shell git show -s --format=%ct HEAD)
 export COMMIT_DATE
 BUILDINFO := github.com/mirzawho/paas-engine/modules/operator/internal/buildinfo
@@ -24,18 +25,27 @@ BUILDINFO := github.com/mirzawho/paas-engine/modules/operator/internal/buildinfo
 .PHONY: help
 help:
 	@echo 'make build or make docker-build (IMAGE=paas-engine/operator:dev)'
+	@echo 'make docker-oci exports both platforms (OCI_ARCHIVE=/tmp/paas-operator.oci.tar)'
 	@echo 'VERSION=dev defaults to the current commit. For a release, supply VERSION and full GIT_COMMIT.'
 	@echo 'BUILD_DATE defaults to the UTC commit timestamp. Both identity inputs must match HEAD.'
 
 build-metadata:
+	@inputs=$$(git status --porcelain --untracked-files=all --ignored=matching -- go.mod go.sum api internal cmd/manager Makefile Dockerfile .dockerignore) && \
+		test -z "$$inputs" || { echo "Build inputs must match the committed source" >&2; exit 1; }
 	@test -n "$$GIT_COMMIT" && test "$$GIT_COMMIT" = "$$(git rev-parse HEAD)" && \
 		test -n "$$BUILD_DATE" && test "$$BUILD_DATE" = "$$COMMIT_DATE" || \
 		{ echo "GIT_COMMIT and BUILD_DATE must match HEAD" >&2; exit 1; }
 	@case "$$VERSION" in ""|[!A-Za-z0-9]*|*[!A-Za-z0-9._+-]*) echo "Invalid VERSION" >&2; exit 1 ;; esac
 	@test "$${#VERSION}" -le 64 || { echo "VERSION exceeds 64 characters" >&2; exit 1; }
 
+BUILD_ARGS := --build-arg SOURCE_DATE_EPOCH --build-arg VERSION --build-arg GIT_COMMIT --build-arg BUILD_DATE
+
+docker-oci: build-metadata
+	@docker buildx build --platform linux/amd64,linux/arm64 --provenance=false $(BUILD_ARGS) \
+		--output "type=oci,dest=$$OCI_ARCHIVE" .
+
 docker-build: build-metadata
-	@docker buildx build --load --build-arg SOURCE_DATE_EPOCH --build-arg VERSION --build-arg GIT_COMMIT --build-arg BUILD_DATE --tag "$$IMAGE" .
+	@docker buildx build --load $(BUILD_ARGS) --tag "$$IMAGE" .
 
 build: build-metadata
 	$(GO) build -trimpath -buildvcs=false -ldflags="-X $(BUILDINFO).version=$$VERSION -X $(BUILDINFO).gitCommit=$$GIT_COMMIT -X $(BUILDINFO).buildDate=$$BUILD_DATE" -o bin/manager ./cmd/manager

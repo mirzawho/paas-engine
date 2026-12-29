@@ -78,10 +78,7 @@ jobs:
       - name: Verify the two OCI platform descriptors
         if: matrix.arch == 'amd64'
         run: |
-          export SOURCE_DATE_EPOCH=$(git show -s --format=%ct HEAD)
-          docker buildx build --platform linux/amd64,linux/arm64 --provenance=false --build-arg SOURCE_DATE_EPOCH \
-            --build-arg VERSION --build-arg GIT_COMMIT --build-arg BUILD_DATE \
-            --output "type=oci,dest=$RUNNER_TEMP/operator.oci.tar" .
+          make docker-oci OCI_ARCHIVE="$RUNNER_TEMP/operator.oci.tar"
           tar -xOf "$RUNNER_TEMP/operator.oci.tar" index.json | jq -e '
             .manifests | map(select(.platform.os == "linux")) |
             (map(.platform.architecture) | sort) == ["amd64","arm64"] and
