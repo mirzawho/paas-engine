@@ -44,8 +44,9 @@ dev-versions:
 
 dev-tools:
 	@mkdir -p "$(DEV_BIN)"
-	@set -eu; for spec in $(DEV_TOOLS); do \
-		pkg=$${spec%@*}; version=$${spec##*@}; bin="$(DEV_BIN)/$${pkg##*/}"; \
+	@set -eu; suffix=$$($(GO) env GOEXE); \
+	for spec in $(DEV_TOOLS); do \
+		pkg=$${spec%@*}; version=$${spec##*@}; bin="$(DEV_BIN)/$${pkg##*/}$$suffix"; \
 		if test -x "$$bin" && $(GO) version -m "$$bin" | \
 			awk -v pkg="$$pkg" -v version="$$version" '$$1 == "path" && $$2 == pkg { found = 1 } $$1 == "mod" && $$3 == version { matched = 1 } END { exit !(found && matched) }'; then \
 			printf 'Reusing %s\n' "$$spec"; \
