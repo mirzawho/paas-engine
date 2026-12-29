@@ -148,7 +148,7 @@ Retained routes and shared infrastructure can still incur provider costs and net
 
 The optional `spec.replicas` is a JSON integer in the signed 32-bit range 1 through 2,147,483,647. Omission selects one replica. Reject zero, explicit `null`, strings such as `"3"`, booleans, fractional values, negatives and overflow before storage. Rejection preserves the stored spec and generation. The upper bound is independent of cluster capacity.
 
-The [admission experiment](appendices/adr/0003-schema-and-admission.md#admission) rejected zero. [ADR 0001](appendices/adr/0001-application-contract.md#replicas-and-suspension) records the rationale and deferred suspension design.
+The [admission experiment](appendices/adr/0003-schema-and-admission.md#admission) rejected zero. [ADR 0001](appendices/adr/0001-application-contract.md#replicas-and-suspension) records the rationale for positive replicas and the rejected zero-as-suspension alternative. The first installable Operator requires [protected Stop and Start](#application-lifecycle).
 
 While running, set only the desired Deployment replica count when scaling alone. Keep the Pod template, selector, Service and configuration references stable. No new rollout or configuration revision is needed. Kubernetes adds Pods on scale-up and selects excess Pods for termination on scale-down. During an active rolling update, Kubernetes can distribute a scaling change across active ReplicaSets. Reevaluate readiness against the new count and target template. Never scale to zero as a response to failure. Autoscaling is outside scope.
 
