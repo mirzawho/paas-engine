@@ -12,6 +12,7 @@ import (
 
 	api "github.com/mirzawho/paas-engine/modules/operator/api/v1alpha1"
 	owner "github.com/mirzawho/paas-engine/modules/operator/internal/controller"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -70,6 +71,7 @@ func TestOwnershipAPI(t *testing.T) {
 	s := runtime.NewScheme()
 	_ = api.AddToScheme(s)
 	_ = corev1.AddToScheme(s)
+	_ = appsv1.AddToScheme(s)
 	c, err := client.New(cfg, client.Options{Scheme: s})
 	if err != nil {
 		t.Fatal(err)
@@ -226,6 +228,26 @@ func TestOwnershipAPI(t *testing.T) {
 		if err := c.Get(ctx, client.ObjectKeyFromObject(ctl), &observed); err != nil {
 			t.Fatal("live control deleted", err)
 		}
+		name, err := owner.ResourceName(live.Name, "deployment")
+		if err != nil {
+			t.Fatal(err)
+		}
+		child := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: live.Namespace}}
+		prepare := func(o client.Object) error {
+			d := o.(*appsv1.Deployment)
+			labels := owner.SelectorLabels(&live)
+			d.Spec.Selector = &metav1.LabelSelector{MatchLabels: labels}
+			d.Spec.Template.Labels = labels
+			d.Spec.Template.Spec.Containers = []corev1.Container{{Name: "app", Image: "nginx"}}
+			return nil
+		}
+		if err := owner.EnsureOwnedChild(ctx, c, c, s, &live, child, prepare); err != nil {
+			t.Fatal(err)
+		}
+		var original appsv1.Deployment
+		if err := c.Get(ctx, client.ObjectKeyFromObject(child), &original); err != nil {
+			t.Fatal(err)
+		}
 		if err := c.Delete(ctx, &live); err != nil {
 			t.Fatal(err)
 		}
@@ -238,6 +260,20 @@ func TestOwnershipAPI(t *testing.T) {
 		}
 		if replacement.UID == ref.UID {
 			t.Fatal("reused uid")
+		}
+		var conflict *owner.OwnershipConflict
+		if err := owner.EnsureOwnedChild(ctx, c, c, s, replacement, child, func(o client.Object) error {
+			o.(*appsv1.Deployment).Spec.Template.Spec.Containers[0].Image = "nginx:changed"
+			return nil
+		}); !errors.As(err, &conflict) {
+			t.Fatalf("old incarnation update: %v", err)
+		}
+		if err := owner.DeleteOwnedChild(ctx, c, c, replacement, child); !errors.As(err, &conflict) {
+			t.Fatalf("old incarnation delete: %v", err)
+		}
+		var retained appsv1.Deployment
+		if err := c.Get(ctx, client.ObjectKeyFromObject(child), &retained); err != nil || !bytes.Equal(snapshot(t, &retained), snapshot(t, &original)) {
+			t.Fatalf("old incarnation child changed: %v", err)
 		}
 		if err := owner.CleanupOrphanControl(ctx, c, c, ctl.Name); err != nil {
 			t.Fatal(err)
