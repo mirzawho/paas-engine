@@ -48,6 +48,12 @@ Scaling changes how many copies run. Updating the image or effective configurati
 
 The Operator compares the requested state with current resources whenever relevant inputs change. Kubernetes handles scheduling, Pod replacement and rollout progress. The Operator reports the result through the Application so clients can see whether the requested version has converged.
 
+## Starting and stopping an Application
+
+An author can stop an Application without deleting it or losing the requested replica count. The Operator asks Kubernetes to terminate the Pods, retains the configuration and observes the drain. Starting uses the latest settings. A stopped workload can still have a Service, a route and stored credentials. Temporary Pod data may disappear.
+
+The Operator is the execution layer. A future commercial service could request the same stop when credit runs out. The Operator reports observed state and resource allocations. It has no role in pricing, credit decisions or payments. Under the future customer policy, ongoing CPU, RAM and network charges end after completed stopping. Charges for retained persistent disk continue. Provider infrastructure may still cost money. The [technical contract](yellow-paper.md#execution-and-billing-boundary) explains the distinction.
+
 ## Security and trust
 
 The proposed trust model assumes trusted namespace administrators. Permission to create an Application can allow a user to run code and consume Secrets in that namespace. The design makes no hostile-tenant isolation guarantee.

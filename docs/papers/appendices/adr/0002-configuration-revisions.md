@@ -31,6 +31,10 @@ The [retention proposal](../../yellow-paper.md#retention-and-recovery) bounds st
 | Delete history at the cap or auto-raise the cap | This can disrupt live ReplicaSets and hide storage pressure from the administrator. |
 | Add a database, broker, or custom transaction service | Kubernetes resources and one pending status intent are sufficient for this design. |
 
+## Lifecycle interaction
+
+The [stop and start contract](../../yellow-paper.md#starting-and-recovery) takes priority over configuration resolution. An unavailable source must never prevent stopping. Preserve all referenced revisions, including zero-count ReplicaSets. Defer activation during a stop. At start, recheck current inputs and verify the target template at zero before restoring the requested count. The snapshot mechanism and retention cap remain proposals.
+
 ## Open evidence and design decision
 
 - Use the tested API representation for input presence and exact numbers. Verify snapshot serialization separately.
