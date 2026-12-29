@@ -41,11 +41,11 @@ The status column separates accepted constraints from proposed defaults. A propo
 | `spec.image` | Required string | Nonempty, syntactically valid image reference. Admission does not contact a registry. A syntactically valid but unavailable image is an execution failure. Use a pinned digest when reproducible bytes are required. | Required behavior. The experiment tested image parsing. |
 | `spec.resources.cpu` | Required string | Parse as Kubernetes `resource.Quantity`; at least `100m`. | Accepted |
 | `spec.resources.memory` | Required string | Parse as Kubernetes `resource.Quantity`; at least `64Mi`. | Accepted |
-| `spec.replicas` | Optional integer; proposed default `1` | Proposed positive `int32`. Reject invalid types, fractions, negatives and overflow. No autoscaling. | Proposed. [Zero remains open](#replicas-and-scaling). |
+| `spec.replicas` | Optional integer; default `1` | Positive `int32`, minimum `1`. Reject zero, invalid types, fractions, negatives and overflow. No autoscaling. | Accepted |
 | `spec.port` | Optional integer | Range 1 through 65535. Explicit `null` is invalid. Absence means no Service and no Ingress; it is not network isolation. | Accepted |
 | `spec.domain` | Optional string; absent, `null`, or empty disables routing | A nonempty domain requires `port` and identifies one host. Route `/` with `Prefix`; ingress class comes from installation configuration. No multi-domain or user path field. Host syntax validation is an implementation detail. See the collision proposal below. | Accepted shape; host-validation mechanism pending |
 | `spec.registrySecret` | Optional Secret name | Proposed same-namespace `kubernetes.io/dockerconfigjson` Secret reference; raw `imagePullSecrets` are not exposed. The precise pre-storage versus reconcile check depends on API-server validation and reference availability. | Proposed |
-| `spec.strategy` | Optional enum; proposed default `rolling` | `rolling` maps to `RollingUpdate` and `replace` maps to `Recreate`. | Proposed |
+| `spec.strategy` | Optional enum; default `rolling` | `rolling` maps to `RollingUpdate` and `replace` maps to `Recreate`. | Accepted |
 | `spec.probe.startup.path` | Optional absolute HTTP path | Uses `spec.port`. The proposal rejects a probe when `port` is absent. | Accepted shape; requires-port rule and timing defaults proposed |
 | `spec.probe.readiness.path` | Optional absolute HTTP path | Uses `spec.port`. The proposal rejects a probe when `port` is absent. | Accepted shape; requires-port rule and timing defaults proposed |
 | `spec.envFrom` | Ordered list; optional | Supported shared-source input. Each item has exactly one `configMapRef.name` or `secretRef.name`, in the same namespace. Referenced sources and effective keys are required; an existing empty source is valid. No `optional`, prefix, or key-selection field. Read ConfigMap `Data`, never `BinaryData`. | Ordered input accepted. Source shape, required references, data selection and shared precedence proposed. Only reference persistence and shape were tested. |
@@ -63,14 +63,9 @@ The [schema and admission experiment](appendices/adr/0003-schema-and-admission.m
 
 ## Replicas and scaling
 
-The proposed `spec.replicas` is an optional JSON integer. Omission selects one replica. Reject explicit `null`, strings such as `"3"`, booleans, fractional values, negatives and values above 2,147,483,647 before storage. The upper bound is the signed 32-bit API limit, independent of cluster capacity. The choice of minimum remains open.
+The optional `spec.replicas` is a JSON integer in the signed 32-bit range 1 through 2,147,483,647. Omission selects one replica. Reject zero, explicit `null`, strings such as `"3"`, booleans, fractional values, negatives and overflow before storage. Rejection preserves the stored spec and generation. The upper bound is independent of cluster capacity.
 
-| Alternative | Valid range | Effect of zero |
-| --- | --- | --- |
-| A — positive replicas only (recommended) | 1 through 2,147,483,647 | Reject the request and preserve the stored spec and generation. |
-| B — explicit suspension (under consideration) | 0 through 2,147,483,647 | Stop the workload while retaining the Application and its configuration. |
-
-The [admission experiment](appendices/adr/0003-schema-and-admission.md#admission) used a minimum of one and rejected zero. That result describes the test schema. It does not settle the product decision. The [decision record](appendices/adr/0001-application-contract.md#replicas-and-suspension) compares the alternatives.
+The [admission experiment](appendices/adr/0003-schema-and-admission.md#admission) rejected zero. [ADR 0001](appendices/adr/0001-application-contract.md#replicas-and-suspension) records the rationale and deferred suspension design.
 
 For a positive count, set only the desired Deployment replica count when scaling alone. Keep the Pod template, selector, Service and configuration references stable. No new rollout or configuration revision is needed. Kubernetes adds Pods on scale-up and selects excess Pods for termination on scale-down. During an active rolling update, Kubernetes can distribute a scaling change across active ReplicaSets. Reevaluate readiness against the new count and target template. Never scale to zero as a response to failure. Autoscaling is outside scope.
 
@@ -88,37 +83,15 @@ For a rolling update of three replicas with unchanged resources, one surge Pod r
 
 If the surge Pod cannot be scheduled, it stays pending. With three available old Pods and zero planned unavailability, the controller cannot deliberately remove one to make room. Report the scheduling constraint and keep the requested count and resources. A terminating Pod may still consume resources during its grace period. Four non-terminating Pods plus one terminating Pod can temporarily account for 2500m and 1280Mi in container requests and limits. Actual usage varies. `maxSurge` is not a hard resource ceiling. If requests change, sum the old, new and terminating Pods using their respective templates.
 
-### Alternative B suspension semantics
-
-This section applies only if zero is accepted. Suspension would use Deployment scaling, not `spec.paused`, which pauses rollouts while existing Pods can continue running.
-
-| Event | Proposed behavior under alternative B |
-| --- | --- |
-| Request zero, including during an interrupted rollout | Set the existing owned Deployment to zero before resolving new dependencies. Let Kubernetes scale down all active ReplicaSets. Keep the Deployment and its last template. Never delete Pods directly. An Application created at zero starts no Pods. Defer creating its Deployment until there is a positive target. |
-| Pods are terminating | Report the current generation as unready and stopping. Keep all referenced snapshots. A zero desired count alone does not establish that processes have exited. |
-| No owned Pods remain | Report suspended with `Ready=False`. Never treat zero available out of zero desired as a successful rollout. Do not report a rollout deadline failure for an intentionally stopped workload. |
-| Service and Ingress | Retain resources required by the routing spec and preserve Service allocations. Once endpoints drain, there are no ready backends. Routes and certificates can remain visible and may still incur costs. Suspension is not network isolation or an access revocation mechanism. |
-| Image, inline configuration or shared inputs change | Validate and store spec updates normally. Keep the workload at zero. Defer activation and new snapshot allocation. Shared changes are resolved from current sources on resume. Preserve existing immutable snapshots and any pending intent until safe cleanup is proven. |
-| Resume at a positive count | Keep the workload at zero until the drain and template checks below pass. Report the new generation as unready while waiting. A missing dependency keeps the workload stopped. |
-
-**Resume after scaling to zero.** A positive request can arrive while a suspended rollout is still draining. Once the Deployment has been set to zero, use the following sequence even if the Operator restarts. A zero request superseded before any scale-down was applied need not interrupt the running workload.
-
-1. Wait until the Deployment controller has observed the zero-count generation, all owned ReplicaSets have zero desired and observed replicas and no owned Pods remain, including terminating Pods. Check the ownership chain and current state. An old ReplicaSet that is still active could receive replicas during proportional scaling.
-2. Resolve the latest image policy and effective environment. Verify dependencies, snapshot ownership and contents. Recheck pending intent against the current inputs. Never activate an obsolete or incomplete snapshot. Apply the desired strategy and template with the count still at zero. An Application created at zero with no Deployment can use ordinary initial creation after successful dependency resolution because it has no old ReplicaSets to scale.
-3. Wait for Kubernetes to observe the current Deployment generation and identify the owned ReplicaSet matching the desired template at zero. Confirm the drain still holds. Recheck the Application, inputs and template. If the target changed, repeat resolution at zero. If any check fails, keep zero and report the obstacle.
-4. Update only the Deployment count using the verified resource version. On conflict, reread and reassess. Observe the resulting workload before reporting readiness. Once scaling succeeds, ordinary reconciliation handles later changes.
-
-A suspended workload consumes no application-container CPU or memory after its Pods terminate. The Application, Deployment, retained ReplicaSets, configuration objects and any configured networking or certificate resources still consume storage or infrastructure. Secrets remain subject to the same access controls. A restart during suspension must recover the zero target from Kubernetes and must not activate a stale pending revision.
-
 ## Deployment and rollout
 
-The proposed strategies use one owned Deployment for a running workload. Kubernetes manages ReplicaSets, scheduling and Pod replacement. The Operator reconciles the desired template and reports the observed result. The public API exposes only `rolling` and `replace`. Omission selects `rolling`.
+Both accepted strategies use one owned Deployment for the workload. Kubernetes manages ReplicaSets, scheduling and Pod replacement. The Operator reconciles the desired template and reports the observed result. The public API exposes only `rolling` and `replace`. Omission selects `rolling`.
 
-### Proposed probe and rollout defaults
+### Probe and rollout defaults
 
-The proposed probe defaults are timeout 2 seconds and period 5 seconds. Startup failure threshold is 60. Readiness failure threshold is 3 and success threshold is 1. `minReadySeconds` is 10. The accepted public shape contains only simple startup/readiness HTTP paths; users cannot pass a Kubernetes `Probe`, port override, command, headers, or a liveness field. The proposal does not add an automatic liveness probe. Under this proposal a worker without `port` remains valid but cannot request these HTTP probes.
+The probe timing and stability interval remain proposed. The defaults are timeout 2 seconds and period 5 seconds. Startup failure threshold is 60. Readiness failure threshold is 3 and success threshold is 1. `minReadySeconds` is 10. The accepted public shape contains only simple startup/readiness HTTP paths; users cannot pass a Kubernetes `Probe`, port override, command, headers, or a liveness field. The proposal does not add an automatic liveness probe. Under this proposal a worker without `port` remains valid but cannot request these HTTP probes.
 
-Both strategies use a progress deadline of 600 seconds, revision history of 3 and termination grace of 30 seconds. A new Pod must remain ready for the stability interval before it counts as available. Without an application readiness probe, Pod readiness cannot establish HTTP health. A progress deadline measures lack of progress, not the total duration of every rollout. Kubernetes reports `ProgressDeadlineExceeded` and continues reconciling. The Operator reports the stalled target without reverting it.
+Both strategies use the accepted settings `progressDeadlineSeconds: 600` and `revisionHistoryLimit: 3` on the Deployment and `terminationGracePeriodSeconds: 30` on its Pod template. A new Pod must remain ready for the configured stability interval before it counts as available. Without an application readiness probe, Pod readiness cannot establish HTTP health. A progress deadline measures lack of progress, not the total duration of every rollout. Kubernetes reports `ProgressDeadlineExceeded` and continues reconciling. The Operator reports the stalled target without reverting it.
 
 The controller uses container and named port `app`. The container port number is `spec.port`; the Service port name and number are `app` and `spec.port`; `targetPort` is the string name `app`; an Ingress backend selects the Service port by name. This permits old and new Pods to use different numeric ports during a rollout. Changing `spec.port` does not reconfigure the image. The named port does not guarantee atomic migration of the Service port.
 
@@ -138,7 +111,7 @@ Kubernetes starts a new Deployment rollout when `.spec.template` changes. Compar
 
 ### Rolling updates
 
-Map `rolling` to Kubernetes `RollingUpdate` with Operator-controlled `maxSurge: 1` and `maxUnavailable: 0`. These settings are internal defaults. They aim to maintain the desired available count during a planned update when the starting workload is healthy.
+Map `rolling` to Kubernetes `RollingUpdate` with Operator-controlled `maxSurge: 1` and `maxUnavailable: 0`. These accepted settings are internal defaults. They aim to maintain the desired available count during a planned update when the starting workload is healthy.
 
 For three healthy replicas, Kubernetes can start a fourth Pod with the new image, resources or snapshot. When it becomes available, the controller can reduce the old ReplicaSet and continue until the new template supplies all three replicas. The old and new versions may run together. Use this strategy for applications that tolerate overlap and have sufficient capacity.
 
@@ -154,9 +127,9 @@ Replacement suits applications that cannot tolerate mixed versions during an upg
 
 ### Image pull policy
 
-Derive the policy from the parsed image reference whenever building the desired Pod template. Set the Kubernetes container field explicitly. Kubernetes defaults it at object creation and does not recompute it on later image changes. The proposed Application API exposes no `imagePullPolicy` field.
+Derive the policy from the parsed image reference whenever building the desired Pod template. Set the Kubernetes container field explicitly. Kubernetes defaults it at object creation and does not recompute it on later image changes. The Application API exposes no `imagePullPolicy` field.
 
-| Image reference | Example | Proposed policy |
+| Image reference | Example | Accepted policy |
 | --- | --- | --- |
 | No tag or digest | `nginx` | `Always` |
 | Explicit `latest` without digest | `nginx:latest` | `Always` |
@@ -218,7 +191,7 @@ An effective snapshot includes the winning inline and shared values. Ordinary va
 
 1. Resolve the effective environment. Compare each key, its value and sensitivity with retained valid snapshots using bounded in-memory reads. Reuse an exact match. Otherwise, check capacity and allocate a new opaque identity.
 2. Persist the pending identity before activation using only the Application status subresource. Do not patch the Application spec or metadata to coordinate a rollout. Create or verify the immutable objects under that identity. Check ownership and contents before use. Do not activate a partial snapshot.
-3. Point the Deployment template at the verified snapshot. Each ReplicaSet retains those references, so a replacement Pod sees the same configuration as its predecessors. A change to a shared source triggers resolution again for a running Application. Under the suspension alternative, defer activation until resume.
+3. Point the Deployment template at the verified snapshot. Each ReplicaSet retains those references, so a replacement Pod sees the same configuration as its predecessors. A change to a shared source triggers resolution again.
 4. Clear the pending intent through the same status writer after the target template is coherent and the rollout succeeds. After a restart, read the intent and owned objects again. Resume only work that can be verified. Never overwrite an existing revision with different contents.
 
 ### Retention and recovery
@@ -255,12 +228,6 @@ The following ordering expresses the intended reconciliation behavior. The confi
 read current Application and relevant resources
 if absent: stop and let Kubernetes garbage collection handle dependents
 else if deleting: follow ownership-based cleanup
-else if suspension is supported and requested:
-    verify ownership and scale any existing Deployment to zero
-    reconcile routing and observe Pod termination
-    report stopping or suspended, or the current obstacle
-else if suspension is supported and the Deployment is at zero:
-    verify drain and prepare the current target at zero before scaling up
 else:
     resolve dependencies and calculate the desired resources
     if blocked: report the current failure and preserve protected resources
@@ -287,7 +254,7 @@ For a positive desired count `N`, report `Ready=True` only when all of the follo
 - The Deployment controller has observed the current Deployment generation. Its non-terminating total, updated, ready and available replica counts each equal `N`. No old or surplus active replicas remain in the rollout. Availability includes the stability interval.
 - The target belongs to the current ownership chain. A delayed event or an old ReplicaSet cannot establish success. Required routing and certificate operations have converged when applicable.
 
-An intentionally suspended target under alternative B would always be unready. Readiness does not certify external DNS, uninterrupted traffic or identical image bytes behind a mutable tag. Preserve condition transition timestamps on a semantic no-op.
+Readiness does not certify external DNS, uninterrupted traffic or identical image bytes behind a mutable tag. Preserve condition transition timestamps on a semantic no-op.
 
 ### Failure and recovery scenarios
 
@@ -398,8 +365,8 @@ The [dependency appendix](appendices/dependencies.md) distinguishes Kubernetes c
 | Which environment values and ConfigMap keys passed validation? | The test webhook rejected direct NUL and invalid keys. Escaped controls inside structured JSON survived storage. Kubernetes normalized malformed UTF-8 to U+FFFD before admission. The handler cannot distinguish replacement from literal U+FFFD. Strict raw-byte rejection requires a boundary before Kubernetes decoding. See the [tested key cases](appendices/adr/0003-schema-and-admission.md#admission). |
 | Which mechanism rejects unknown or otherwise invalid opaque fields before storage? | The experiment used a structural schema, CEL and a temporary validating webhook. Production deployment requires TLS, bootstrap and availability checks. |
 | How are registry Secret existence/type and domain collisions surfaced? | Define the admission and runtime boundary, preserving pre-storage rejection of malformed fields and no mutation of foreign objects. |
-| Does the proposed image pull policy work on creation and update? | Verify the template policy and actual image IDs on a real cluster for each reference form. |
-| Which replica minimum and rollout defaults should be adopted? | Decide whether zero is supported. Exercise scaling, surge constraints, readiness, interrupted rollouts and replacement in a disposable cluster. If zero is selected, resume during drain after a shared input change and verify the snapshot of every Pod started after resume, including across an Operator restart. |
+| Does the accepted image pull policy work on creation and update? | Verify the template policy and actual image IDs on a real cluster for each reference form. |
+| Do scaling and rollout behavior match the accepted contract? | Exercise scaling, surge constraints, readiness, interrupted rollouts and replacement in a disposable cluster. Verify stable identity, protected configuration, failure reporting and recovery after restart. |
 | Are the TLS redirect and issued-Secret proposals acceptable? | Validate routing and certificate cleanup behavior in a disposable cluster. |
 
 ## Module layout and verification
@@ -422,4 +389,4 @@ Unit tests belong with deterministic logic. The existing `tests/integration` sui
 - [ADR 0003 — Application schema and admission](appendices/adr/0003-schema-and-admission.md)
 - [Pinned dependencies and reproducible verification](appendices/dependencies.md)
 
-The [White Paper](white-paper.md) explains the product's motivation and high-level design. These appendices preserve the design rationale and experimental evidence; they do not imply that the proposed runtime capabilities have been implemented.
+The [White Paper](white-paper.md) explains the product's motivation and high-level design. These appendices preserve design rationale and experimental evidence. The runtime capabilities described here remain unimplemented.

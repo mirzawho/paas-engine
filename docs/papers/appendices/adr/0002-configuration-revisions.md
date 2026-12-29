@@ -34,5 +34,5 @@ The [retention proposal](../../yellow-paper.md#retention-and-recovery) bounds st
 ## Open evidence and design decision
 
 - Use the tested API representation for input presence and exact numbers. Verify snapshot serialization separately.
-- Rollout tests must prove a failed target leaves the prior healthy workload on its original immutable snapshot, and that GC only deletes demonstrably unreferenced revisions.
+- Rollout tests must verify that healthy previous Pods retained during a failed rolling update use their original immutable snapshot. A failed replacement can leave no old Pods. For both strategies, verify that garbage collection deletes only demonstrably unreferenced revisions.
 - The cap and recovery procedure need validation under repeated rollout failures. Any change must retain safe recovery, source sensitivity, and current/old workload consistency.

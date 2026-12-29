@@ -1,8 +1,8 @@
 # ADR 0001: Application contract and operating profile
 
-- **Status:** Proposed.
+- **Status:** Lifecycle decisions accepted. Other proposals retain the decision states below.
 - **Date:** 2026-12-28
-- **Canonical proposal:** [Application API](../../yellow-paper.md).
+- **Canonical specification:** [Application API](../../yellow-paper.md).
 
 ## Context
 
@@ -10,12 +10,12 @@ The Application Operator needs one small, persisted contract that future Core/AP
 
 The [Yellow Paper](../../yellow-paper.md#field-table-and-decision-state) defines the fields, values and decision states. This record explains the trade-offs. The [schema and admission experiment](0003-schema-and-admission.md) records the tested representation and limitations.
 
-## Proposal table
+## Decision table
 
 | Area | Rationale and alternatives | Decision state |
 | --- | --- | --- |
 | [Application shape](../../yellow-paper.md#field-table-and-decision-state) | A single container and explicit per-replica resources keep the contract small for users and clients. A generic Pod template would expose an additional workload API. | Baseline accepted |
-| [Deployment and probes](../../yellow-paper.md#deployment-and-rollout) | A small set of rollout choices covers ordinary web and worker workloads. Simple HTTP paths avoid a second port surface. Image tags can change, so a real pull must establish which bytes ran. | Port and probe shapes accepted. Replica, registry, strategy, timing, requires-port and pull choices pending. |
+| [Deployment and probes](../../yellow-paper.md#deployment-and-rollout) | A small set of rollout choices covers ordinary web and worker workloads. Simple HTTP paths avoid a second port surface. Image tags can change, so a real pull must establish which bytes ran. | Replica bounds and default, strategies, rollout settings, pull policy, port and probe shapes accepted. Registry Secret, probe timing, stability interval and requires-port rule pending. |
 | [Environment](../../yellow-paper.md#environment-values-and-precedence) | Preserving presence, number precision and ordering avoids data loss in generic maps and floating-point decoding. Keeping the winner's sensitivity protects shared Secret data. | Inline semantics and ordered input required. Shared resolution policy pending. |
 | [Configuration revisions](0002-configuration-revisions.md) | A replacement Pod must receive the configuration selected by its ReplicaSet even after a failed rollout. | Snapshot mechanism and retention pending |
 | [Routing and trust](../../yellow-paper.md#routing-tls-and-trust-proposal) | Separating HTTP routing from certificate management avoids a mandatory external dependency. Same-namespace references still confer significant authority. | Routing shape, HTTP-only operation and workload restrictions accepted. Trust, collision and TLS lifecycle pending. |
@@ -24,9 +24,9 @@ The [Yellow Paper](../../yellow-paper.md#field-table-and-decision-state) defines
 
 ## Replicas and suspension
 
-**Recommendation.** Start with positive replicas, defaulting to one. The choice of minimum remains open. The [replica contract](../../yellow-paper.md#replicas-and-scaling) describes both alternatives. The [admission experiment](0003-schema-and-admission.md#admission) rejected zero. Only the API behavior was tested.
+**Decision.** The [replica contract](../../yellow-paper.md#replicas-and-scaling) requires a positive count and defaults to one. The [admission experiment](0003-schema-and-admission.md#admission) rejected zero. Only the API behavior was tested. Scale-to-zero is deferred.
 
-| Consideration | A — positive replicas | B — explicit suspension |
+| Consideration | A — positive replicas (accepted) | B — explicit suspension (deferred) |
 | --- | --- | --- |
 | User experience | A valid workload always requests at least one copy. There is no reversible stop operation. | Users can stop a worker or pause spending on application compute without deleting the Application. |
 | Kubernetes behavior | Positive scaling uses the ordinary Deployment path. | A zero count scales down the workload. The Operator must distinguish intentional suspension from a failed rollout and wait for Pods to drain. |
@@ -36,11 +36,37 @@ The [Yellow Paper](../../yellow-paper.md#field-table-and-decision-state) defines
 
 Positive replicas avoid a second recovery path and the risk of treating an intentionally empty workload as healthy. Suspension is useful for intermittent workloads. It deserves explicit approval and tests for interrupted updates, retained snapshots, endpoint drain and safe resumption before expanding the admitted range.
 
+### Deferred alternative: explicit suspension
+
+This future design would require a separate decision to admit zero. It would use Deployment scaling. The Kubernetes `spec.paused` flag pauses rollouts while existing Pods can continue running.
+
+| Event | Proposed behavior under alternative B |
+| --- | --- |
+| Request zero, including during an interrupted rollout | Set the existing owned Deployment to zero before resolving new dependencies. Let Kubernetes scale down all active ReplicaSets. Keep the Deployment and its last template. Never delete Pods directly. An Application created at zero starts no Pods. Defer creating its Deployment until there is a positive target. |
+| Pods are terminating | Report the current generation as unready and stopping. Keep all referenced snapshots. A zero desired count alone does not establish that processes have exited. |
+| No owned Pods remain | Report suspended with `Ready=False`. Never treat zero available out of zero desired as a successful rollout. Do not report a rollout deadline failure for an intentionally stopped workload. |
+| Service and Ingress | Retain resources required by the routing spec and preserve Service allocations. Once endpoints drain, there are no ready backends. Routes and certificates can remain visible and may still incur costs. Suspension is not network isolation or an access revocation mechanism. |
+| Image, inline configuration or shared inputs change | Validate and store spec updates normally. Keep the workload at zero. Defer activation and new snapshot allocation. Shared changes are resolved from current sources on resume. Preserve existing immutable snapshots and any pending intent until safe cleanup is proven. |
+| Resume at a positive count | For an existing Deployment, keep the workload at zero until the drain and template checks below pass. Report the new generation as unready while waiting. A missing dependency keeps the workload stopped. |
+
+An Application created at zero with no Deployment could use ordinary initial creation after successful dependency resolution because it has no old ReplicaSets to scale.
+
+**Resume after scaling to zero.** A positive request can arrive while a suspended rollout is still draining. Once the Deployment has been set to zero, use the following sequence even if the Operator restarts. A zero request superseded before any scale-down was applied need not interrupt the running workload.
+
+1. Wait until the Deployment controller has observed the zero-count generation, all owned ReplicaSets have zero desired and observed replicas and no owned Pods remain, including terminating Pods. Check the ownership chain and current state. An old ReplicaSet that is still active could receive replicas during proportional scaling.
+2. Resolve the latest image policy and effective environment. Verify dependencies, snapshot ownership and contents. Recheck pending intent against the current inputs. Never activate an obsolete or incomplete snapshot. Apply the desired strategy and template with the count still at zero.
+3. Wait for Kubernetes to observe the current Deployment generation and identify the owned ReplicaSet matching the desired template at zero. Confirm the drain still holds. Recheck the Application, inputs and template. If the target changed, repeat resolution at zero. If any check fails, keep zero and report the obstacle.
+4. Update only the Deployment count using the verified resource version. On conflict, reread and reassess. Observe the resulting workload before reporting readiness. Once scaling succeeds, ordinary reconciliation handles later changes.
+
+A suspended workload consumes no application-container CPU or memory after its Pods terminate. The Application, Deployment, retained ReplicaSets, configuration objects and any configured networking or certificate resources still consume storage or infrastructure. Secrets remain subject to the same access controls. A restart during suspension must recover the zero target from Kubernetes and must not activate a stale pending revision.
+
+Before reconsidering this alternative, test a resume request during drain after a shared input change. Verify the snapshot of every Pod started after resume, including across an Operator restart.
+
 ## Deployment and image choices
 
-Native [Deployment strategies](https://kubernetes.io/docs/concepts/workloads/controllers/deployment/#strategy) preserve resource identity. Rolling updates trade extra capacity for overlap. Recreate trades availability for separation of versions during an upgrade. Neither strategy controls every Pod replacement. Test a strategy change alone separately from a template change.
+The [rollout contract](../../yellow-paper.md#deployment-and-rollout) defaults to rolling. A single surge slot allows progress without planned loss of available capacity. Native [Deployment strategies](https://kubernetes.io/docs/concepts/workloads/controllers/deployment/#strategy) preserve resource identity. Rolling updates trade extra capacity for overlap. Recreate trades availability for separation of versions during an upgrade. Neither strategy controls every Pod replacement. Test a strategy change alone separately from a template change.
 
-The proposed [image policy](../../yellow-paper.md#image-pull-policy) follows Kubernetes [image reference semantics](https://kubernetes.io/docs/concepts/containers/images/#image-pull-policy). Recompute it on each template build because creation-time defaulting can leave the old policy in place. A digest takes precedence over a tag. Verify the actual runtime image in workload tests.
+The accepted [image policy](../../yellow-paper.md#image-pull-policy) follows Kubernetes [image reference semantics](https://kubernetes.io/docs/concepts/containers/images/#image-pull-policy). Recompute it on each template build because creation-time defaulting can leave the old policy in place. A digest takes precedence over a tag. Verify the actual runtime image in workload tests.
 
 ## Alternatives considered
 
@@ -57,7 +83,7 @@ The proposed [image policy](../../yellow-paper.md#image-pull-policy) follows Kub
 1. The disposable API server preserved absent versus null, ordered duplicates, nested JSON and the tested large integer across create, get and update.
 2. The test webhook rejected invalid opaque inputs and unknown fields in ordinary JSON requests. A production webhook needs TLS, availability, bootstrap and uninstall coverage.
 3. The experiment covers environment and ConfigMap-key edge cases, NUL handling and escaped controls. Malformed UTF-8 wire bytes can be replaced before admission.
-4. Mutable/latest image-pull behavior, registry Secret checks, host collisions, and exact API versus runtime errors must remain explicit in the final contract.
+4. Verify actual image IDs and pull policy on creation and update. Registry Secret checks, host collisions and the boundary between API and runtime errors remain open.
 
 ## Consequences if accepted
 
