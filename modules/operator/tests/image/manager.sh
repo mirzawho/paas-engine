@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# Run only on a fresh native CI runner. This fixture has no Application writers.
+set -euo pipefail
+umask 077
+dir=$(mktemp -d)
+cluster="image-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+ns=paas-engine-system
+manager=paas-engine-operator
+export KUBECONFIG="$dir/config"
+k() { kubectl --kubeconfig "$KUBECONFIG" --context "kind-$cluster" -n "$ns" "$@"; }
+cleanup() {
+  kind delete cluster --name "$cluster" --kubeconfig "$KUBECONFIG"
+  rm -rf -- "$dir"
+}
+test -z "$(kind get clusters)"
+trap cleanup EXIT
+kind create cluster --name "$cluster" --image "$NODE_IMAGE" --kubeconfig "$KUBECONFIG" --wait 120s
+test "$(kubectl --kubeconfig "$KUBECONFIG" config current-context)" = "kind-$cluster"
+k wait --for=condition=Ready node --all --timeout=90s
+k get nodes -o json | jq -e --arg arch "$ARCH" 'all(.items[]; .status.nodeInfo.architecture == $arch and .status.nodeInfo.kubeletVersion == "v1.37.0")'
+kind load docker-image "$IMAGE" --name "$cluster"
+k create namespace "$ns"
+k create -k config/crd
+k create serviceaccount "$manager"
+k create clusterrole fixture --verb=get,list,watch --resource=applications.paas.mhmirzaei.ir,deployments.apps
+k create clusterrolebinding fixture --clusterrole=fixture --serviceaccount="$ns:$manager"
+k create clusterrole registration --verb=get --resource=validatingwebhookconfigurations.admissionregistration.k8s.io --resource-name=paas-engine-webhook
+k create clusterrolebinding registration --clusterrole=registration --serviceaccount="$ns:$manager"
+k create role controls --verb=get,list,watch --resource=applicationcontrols.paas.mhmirzaei.ir
+k create role leases --verb=get,create,update --resource=leases.coordination.k8s.io
+for role in controls leases; do
+  k create rolebinding "$role" --role="$role" --serviceaccount="$ns:$manager"
+done
+dns="paas-engine-webhook.$ns.svc"
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=$dns" -addext "subjectAltName=DNS:$dns" \
+  -keyout "$dir/tls.key" -out "$dir/tls.crt" 2>"$dir/openssl.log"
+k create secret generic paas-engine-webhook-tls --from-file="$dir/tls.crt" --from-file="$dir/tls.key" --from-file="ca.crt=$dir/tls.crt"
+k create -f config/webhook/service.yaml
+k create --dry-run=client -f config/manager/manager.yaml -o json | jq --arg image "$IMAGE" '
+  .spec.template.spec.containers[0] |= (.image = $image | .imagePullPolicy = "Never" |
+    .securityContext = {runAsNonRoot:true,runAsUser:65532,allowPrivilegeEscalation:false,readOnlyRootFilesystem:true,capabilities:{drop:["ALL"]},seccompProfile:{type:"RuntimeDefault"}})' | k create -f -
+k wait --for=create pod -l app.kubernetes.io/name="$manager" --timeout=60s
+k wait --for=jsonpath='{.status.phase}'=Running pod -l app.kubernetes.io/name="$manager" --timeout=90s
+pod=$(k get pod -l app.kubernetes.io/name="$manager" -o jsonpath='{.items[0].metadata.name}')
+k port-forward pod/"$pod" 19443:9443 >"$dir/forward.log" 2>&1 &
+forward=$!
+curl --silent --show-error --retry 20 --retry-connrefused --retry-delay 1 --max-time 4 --cacert "$dir/tls.crt" --noproxy '*' \
+  --resolve "$dns:19443:127.0.0.1" "https://$dns:19443/validate" -o /dev/null
+kill "$forward"
+go run ./tests/image "$dir/tls.crt" | k create -f -
+k rollout status deployment/"$manager" --timeout=120s
+k logs "$pod" | jq -se --arg sha "$GIT_COMMIT" --arg arch "$ARCH" --arg date "$BUILD_DATE" \
+  'any(.[]; .msg == "starting manager" and .build.gitCommit == $sha and .build.arch == $arch and .build.buildDate == $date and .build.version == "dev")'
+k create namespace project-demo
+if k create --dry-run=server -f config/samples/application_minimal.yaml 2>"$dir/denial"; then
+  echo 'Expected admission to reject a user without the provisioner role' >&2
+  exit 1
+fi
+grep -q 'writer role required' "$dir/denial"
+k delete validatingwebhookconfiguration paas-engine-webhook
+k logs -f "$pod" >"$dir/manager.log" &
+logs=$!
+k scale deployment/"$manager" --replicas=0
+k wait --for=delete pod/"$pod" --timeout=60s
+wait "$logs"
+grep -q 'manager stopped after cancellation' "$dir/manager.log"

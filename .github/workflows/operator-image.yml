@@ -1,0 +1,103 @@
+name: Operator image
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/operator-image.yml
+      - modules/operator/Dockerfile
+      - modules/operator/.dockerignore
+      - modules/operator/Makefile
+      - modules/operator/cmd/manager/**
+      - modules/operator/internal/buildinfo/**
+      - modules/operator/tests/image/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: operator-image-${{ github.event.pull_request.number }
+  cancel-in-progress: true
+
+jobs:
+  native:
+    name: Native ${{ matrix.arch }} image
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: amd64, runner: ubuntu-24.04}
+          - {arch: arm64, runner: ubuntu-24.04-arm}
+    defaults:
+      run:
+        shell: bash
+        working-directory: modules/operator
+    env:
+      GIT_COMMIT: ${{ github.event.pull_request.head.sha }}
+      ARCH: ${{ matrix.arch }}
+      IMAGE: paas-engine/operator:dev
+      VERSION: dev
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.5'
+          cache-dependency-path: modules/operator/go.sum
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build and verify the native image
+        run: |
+          test "$(git rev-parse HEAD)" = "$GIT_COMMIT"
+          test "$(docker version -f '{{.Server.Arch}}')" = "$ARCH"
+          test "$(go env GOARCH)" = "$ARCH"
+          export BUILD_DATE=$(date -u -d "@$(git show -s --format=%ct HEAD)" +%Y-%m-%dT%H:%M:%SZ)
+          echo "BUILD_DATE=$BUILD_DATE" >> "$GITHUB_ENV"
+          grep '^FROM ' Dockerfile
+          make docker-build
+          docker image history --no-trunc "$IMAGE"
+          docker image inspect "$IMAGE" | jq -e --arg sha "$GIT_COMMIT" --arg arch "$ARCH" '
+            .[0] | .Architecture == $arch and .Os == "linux" and .Config.User == "65532:65532"
+            and .Config.Entrypoint == ["/manager"]
+            and (.Config.Labels | .["org.opencontainers.image.revision"] == $sha
+              and .["org.opencontainers.image.version"] == "dev"
+              and .["org.opencontainers.image.source"] == "https://github.com/mirzawho/paas-engine"
+              and .["org.opencontainers.image.licenses"] == "Apache-2.0")'
+          docker image inspect -f '{{.Id}}' "$IMAGE"
+          docker run --rm --read-only --cap-drop=ALL --security-opt=no-new-privileges "$IMAGE" --version |
+            jq -e --arg sha "$GIT_COMMIT" --arg arch "$ARCH" --arg date "$BUILD_DATE" '
+              .version == "dev" and .gitCommit == $sha and .buildDate == $date
+              and .arch == $arch and .os == "linux" and .goVersion == "go1.27.5"'
+          id=$(docker create "$IMAGE")
+          docker export "$id" | tar -tf - > "$RUNNER_TEMP/files"
+          docker rm "$id"
+          grep -Fxq manager "$RUNNER_TEMP/files"
+          grep -Fxq etc/ssl/certs/ca-certificates.crt "$RUNNER_TEMP/files"
+          if grep -E '(^|/)(\.git|\.ssh|\.kube|\.agents|go|sh|bash|gcc|kubeconfig|go\.mod|go\.sum|.*\.go)(/|$)' "$RUNNER_TEMP/files"; then exit 1; fi
+          docker save "$IMAGE" -o "$RUNNER_TEMP/operator.tar"
+      - name: Verify the two OCI platform descriptors
+        if: matrix.arch == 'amd64'
+        run: |
+          export SOURCE_DATE_EPOCH=$(git show -s --format=%ct HEAD)
+          docker buildx build --platform linux/amd64,linux/arm64 --provenance=false --build-arg SOURCE_DATE_EPOCH \
+            --build-arg VERSION --build-arg GIT_COMMIT --build-arg BUILD_DATE \
+            --output "type=oci,dest=$RUNNER_TEMP/operator.oci.tar" .
+          tar -xOf "$RUNNER_TEMP/operator.oci.tar" index.json | jq -e '
+            .manifests | map(select(.platform.os == "linux")) |
+            (map(.platform.architecture) | sort) == ["amd64","arm64"] and
+            (map(.digest) | unique | length) == 2'
+          tar -xOf "$RUNNER_TEMP/operator.oci.tar" index.json | jq '.manifests[] | {platform,digest}'
+      - name: Exercise the manager in a disposable cluster
+        run: |
+          versions=$(make -s dev-versions)
+          go install "$(grep '^sigs.k8s.io/kind@' <<<"$versions")"
+          export NODE_IMAGE=$(grep '^kindest/node:' <<<"$versions")
+          bash tests/image/manager.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: operator-${{ matrix.arch }}-${{ github.event.pull_request.head.sha }}
+          path: ${{ runner.temp }}/operator.tar
+          if-no-files-found: error
+          retention-days: 7

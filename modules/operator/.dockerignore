@@ -1,0 +1,16 @@
+**
+!go.mod
+!go.sum
+!api/
+!api/**/*.go
+!internal/
+!internal/**/*.go
+!cmd/
+!cmd/manager/
+!cmd/manager/*.go
+**/*_test.go
+**/.*
+**/testdata
+**/vendor
+**/bin
+**/tmp

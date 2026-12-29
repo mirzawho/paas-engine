@@ -7,9 +7,38 @@ SCHEMA := ./tests/integration/v1alpha1
 API := ./api/v1alpha1
 CRDS := ./config/crd/bases
 
-.PHONY: generate manifests tools check test-integration build run
-build:
-	$(GO) build -o bin/manager ./cmd/manager
+.PHONY: generate manifests tools check test-integration build run docker-build build-metadata
+VERSION ?= dev
+ifeq ($(VERSION),dev)
+GIT_COMMIT ?= $(shell git rev-parse HEAD)
+endif
+GIT_COMMIT ?=
+COMMIT_DATE := $(shell TZ=UTC git show -s --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ HEAD)
+BUILD_DATE ?= $(COMMIT_DATE)
+IMAGE ?= paas-engine/operator:dev
+export VERSION GIT_COMMIT BUILD_DATE IMAGE
+export SOURCE_DATE_EPOCH := $(shell git show -s --format=%ct HEAD)
+export COMMIT_DATE
+BUILDINFO := github.com/mirzawho/paas-engine/modules/operator/internal/buildinfo
+
+.PHONY: help
+help:
+	@echo 'make build or make docker-build (IMAGE=paas-engine/operator:dev)'
+	@echo 'VERSION=dev defaults to the current commit. For a release, supply VERSION and full GIT_COMMIT.'
+	@echo 'BUILD_DATE defaults to the UTC commit timestamp. Both identity inputs must match HEAD.'
+
+build-metadata:
+	@test -n "$$GIT_COMMIT" && test "$$GIT_COMMIT" = "$$(git rev-parse HEAD)" && \
+		test -n "$$BUILD_DATE" && test "$$BUILD_DATE" = "$$COMMIT_DATE" || \
+		{ echo "GIT_COMMIT and BUILD_DATE must match HEAD" >&2; exit 1; }
+	@case "$$VERSION" in ""|[!A-Za-z0-9]*|*[!A-Za-z0-9._+-]*) echo "Invalid VERSION" >&2; exit 1 ;; esac
+	@test "$${#VERSION}" -le 64 || { echo "VERSION exceeds 64 characters" >&2; exit 1; }
+
+docker-build: build-metadata
+	@docker buildx build --load --build-arg SOURCE_DATE_EPOCH --build-arg VERSION --build-arg GIT_COMMIT --build-arg BUILD_DATE --tag "$$IMAGE" .
+
+build: build-metadata
+	$(GO) build -trimpath -buildvcs=false -ldflags="-X $(BUILDINFO).version=$$VERSION -X $(BUILDINFO).gitCommit=$$GIT_COMMIT -X $(BUILDINFO).buildDate=$$BUILD_DATE" -o bin/manager ./cmd/manager
 
 run:
 	$(GO) run ./cmd/manager $(ARGS)
@@ -31,7 +60,7 @@ check:
 	$(GO) mod verify
 	$(GO) vet ./...
 	$(GO) test ./tests/integration -run '^TestInputParsing$$' -count=1
-	$(GO) test ./api/v1alpha1 -count=1
+	$(GO) test ./api/v1alpha1 ./internal/buildinfo ./cmd/manager -count=1
 	$(GO) test ./internal/validation ./internal/webhook ./internal/config ./internal/controller ./internal/manager -count=1
 	$(MAKE) generate manifests
 	git diff --exit-code -- $(SCHEMA) $(API)/zz_generated.deepcopy.go $(CRDS)
