@@ -21,6 +21,25 @@ The [module](../../../modules/operator/go.mod) and [checksums](../../../modules/
 
 The test server uses Kubernetes **1.37.0**. The [pinned release index](https://raw.githubusercontent.com/kubernetes-sigs/controller-tools/9fc0e5d79909a49a48698ca4fd58cc144afb195b/envtest-releases.yaml) provides that version for Darwin arm64 and Linux amd64. It has no 1.37.4 archive. Client module versions do not establish server compatibility. The local run used Darwin arm64, kube-apiserver v1.37.0 and etcd 3.7.0. No distribution or 1.37.4 compatibility claim follows from this test.
 
+## Optional developer tools
+
+The [Operator Makefile](../../../modules/operator/Makefile) is the version inventory. From the root, use `make -s -C modules/operator dev-versions` to see the pinned Go packages, Python distribution and kind node image. Run `make -C modules/operator dev-tools` to install or reuse the six Go binaries in .tools/bin. These tools are separate from the module dependencies and the required checks. Keep Go checksum verification enabled.
+
+Use [setup-tooling](../../../.agents/skills/setup-tooling/SKILL.md) for installation and native client registration. The [Gopls launcher](../../../scripts/gopls-mcp.py) starts the official stdio server inside modules/operator. Run from the root. Keep project-specific MCP settings local. The [testing skill](../../../.agents/skills/testing/SKILL.md) describes disposable workload tests.
+
+For [Graphify](https://github.com/Graphify-Labs/graphify), reuse a matching isolated [graphifyy distribution](https://pypi.org/project/graphifyy/). If missing, run `uv tool install "$(make -s -C modules/operator dev-versions | grep '^graphifyy==')"` or install the exact distribution in a separate virtual environment. Do not enable automatic extraction, hooks or additional MCP servers. Review the [local-only procedure](../../../.agents/skills/go-development/SKILL.md#local-code-map) before use.
+
+| Tool | Upstream documentation | Purpose |
+| --- | --- | --- |
+| Gopls | [MCP](https://go.dev/gopls/features/mcp) | Package APIs, symbols and diagnostics |
+| Staticcheck | [Installation](https://staticcheck.dev/docs/getting-started/) | Focused source analysis alongside go vet |
+| govulncheck | [Source scans](https://go.dev/doc/tutorial/govulncheck) | Reachability analysis against the Go vulnerability database |
+| kind | [Quick start](https://kind.sigs.k8s.io/docs/user/quick-start/) | Disposable workloads, separate from envtest |
+| gotestsum | [CLI](https://github.com/gotestyourself/gotestsum) | Concise test output |
+| Delve | [Debugger](https://github.com/go-delve/delve/tree/master/Documentation) | Local stack and variable inspection |
+
+The kind image targets the same Kubernetes server version as the API experiment. A pin is not workload compatibility evidence. Inspect the actual runtime, verify the node and record its version before running workload tests. Never use a default cluster context.
+
 ## Verification
 
 Run the following commands from `modules/operator` in a Git checkout. Go verifies the module checksums and the pinned helper verifies downloaded archives against the index. The test target sets `KUBEBUILDER_ASSETS` for the process and refuses to use an existing cluster.

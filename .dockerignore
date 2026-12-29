@@ -20,3 +20,14 @@ kubeconfig
 /AGENTS.override.md
 /.agents-private
 /.opencode.local
+
+/.tools
+/.mcp.json
+/opencode.json
+/opencode.jsonc
+/graphify-out
+/graphify-cache
+**/__debug_bin*
+**/*.test.json
+**/*.test
+**/*.prof
