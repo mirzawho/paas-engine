@@ -383,6 +383,8 @@ func TestOwnershipProtectedControl(t *testing.T) {
 	if err := actors.provisioner.Create(ctx, control); err != nil {
 		t.Fatal(err)
 	}
+	// Simulate an interrupted provisioner losing the successful create response.
+	// Only the stored binding may be used for subsequent cleanup.
 	var recovered api.ApplicationControl
 	if err := actors.operator.Get(ctx, controlKey, &recovered); err != nil || owner.VerifyControl(&recovered, &live) != nil || recovered.Spec.Intent != api.IntentStopped {
 		t.Fatalf("recovered control is not bound to the stopped instance: %v", err)
@@ -390,7 +392,7 @@ func TestOwnershipProtectedControl(t *testing.T) {
 	if err := actors.provisioner.Delete(ctx, &app); err != nil {
 		t.Fatal(err)
 	}
-	if err := owner.CleanupOrphanControl(ctx, actors.manager, actors.admin, control.Name); !apierrors.IsForbidden(err) {
+	if err := owner.CleanupOrphanControl(ctx, actors.manager, actors.admin, controlKey.Name); !apierrors.IsForbidden(err) {
 		t.Fatalf("management delete should be forbidden: %v", err)
 	}
 	// Interrupt cleanup of the orphan left by recovered provisioning. A
@@ -403,14 +405,14 @@ func TestOwnershipProtectedControl(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := owner.CleanupOrphanControl(ctx, race, actors.operator, control.Name); err != nil {
+	if err := owner.CleanupOrphanControl(ctx, race, actors.operator, controlKey.Name); err != nil {
 		t.Fatal(err)
 	}
-	if err := owner.CleanupOrphanControl(ctx, actors.operator, actors.operator, control.Name); err != nil {
+	if err := owner.CleanupOrphanControl(ctx, actors.operator, actors.operator, controlKey.Name); err != nil {
 		t.Fatalf("operator cleanup: %v", err)
 	}
 	var after api.ApplicationControl
-	if err := actors.admin.Get(ctx, client.ObjectKeyFromObject(control), &after); !apierrors.IsNotFound(err) {
+	if err := actors.admin.Get(ctx, controlKey, &after); !apierrors.IsNotFound(err) {
 		t.Fatalf("orphan remains: %v", err)
 	}
 	t.Log("management deletion denied; operator identity read the binding and deleted the proven orphan")

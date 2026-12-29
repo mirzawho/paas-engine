@@ -48,23 +48,36 @@ func TestResourceName(t *testing.T) {
 func TestSelector(t *testing.T) {
 	app := &api.Application{ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns", UID: "123"}}
 	before := SelectorLabels(app)
-	name, err := ResourceName(app.Name, "deployment")
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The baseline API exposes only image, resources and port. The naming and
-	// selector helpers take no workload settings, including future replica/env fields.
+	// The baseline API exposes only image, port and four resource quantities.
+	// Neither helper inspects workload settings, including future replica/env fields.
 	port := int32(8080)
-	app.Spec.Port = &port
-	app.Spec.Resources.Requests.CPU = "200m"
-	app.Spec.Resources.Limits.Memory = "256Mi"
-	app.Spec.Image = "changed"
-	app.Generation = 42
-	if updated, err := ResourceName(app.Name, "deployment"); err != nil || updated != name {
-		t.Fatal("spec update changed child name")
+	changes := map[string]func(*api.ApplicationSpec){
+		"image":           func(s *api.ApplicationSpec) { s.Image = "nginx:changed" },
+		"port":            func(s *api.ApplicationSpec) { s.Port = &port },
+		"requests.cpu":    func(s *api.ApplicationSpec) { s.Resources.Requests.CPU = "200m" },
+		"requests.memory": func(s *api.ApplicationSpec) { s.Resources.Requests.Memory = "128Mi" },
+		"limits.cpu":      func(s *api.ApplicationSpec) { s.Resources.Limits.CPU = "500m" },
+		"limits.memory":   func(s *api.ApplicationSpec) { s.Resources.Limits.Memory = "256Mi" },
 	}
-	if !reflect.DeepEqual(before, SelectorLabels(app)) {
-		t.Fatal("selector changed")
+	for field, change := range changes {
+		t.Run(field, func(t *testing.T) {
+			changed := app.DeepCopy()
+			change(&changed.Spec)
+			changed.Generation++
+			if !reflect.DeepEqual(before, SelectorLabels(changed)) {
+				t.Fatal("selector changed")
+			}
+			for _, role := range []string{"deployment", "service", "ingress"} {
+				original, err := ResourceName(app.Name, role)
+				if err != nil {
+					t.Fatal(err)
+				}
+				updated, err := ResourceName(changed.Name, role)
+				if err != nil || updated != original {
+					t.Fatalf("%s name changed: %v", role, err)
+				}
+			}
+		})
 	}
 	app.UID = "456"
 	if reflect.DeepEqual(before, SelectorLabels(app)) {
