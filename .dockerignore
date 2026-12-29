@@ -13,3 +13,10 @@ kubeconfig
 **/.env.*
 **/*.kubeconfig
 **/kubeconfig
+/.claude
+/.opencode
+/CLAUDE.md
+/CLAUDE.local.md
+/AGENTS.override.md
+/.agents-private
+/.opencode.local
