@@ -22,7 +22,7 @@ The product vision is a common Application resource that a person or a client ca
 
 **Keep the interface small.** Express the choices that distinguish applications. Leave cluster policy with administrators and use Kubernetes primitives for execution.
 
-**Make the desired state durable.** The controller should be able to reconstruct its work after a restart from the Application and the resources it owns.
+**Make the desired state durable.** The controller should be able to reconstruct its work after a restart from the Application, the protected control and managed resources.
 
 **Protect working deployments.** Keep the configuration of a running version stable. Treat a failed update as a visible result and allow a corrected request to converge.
 
@@ -35,6 +35,7 @@ The product vision is a common Application resource that a person or a client ca
 | Application author or client | Provide an existing image, resources and configuration. Choose whether the application needs a network endpoint. |
 | Kubernetes API server | Store the namespaced Application, its status and the resources used to run it. |
 | Application Operator | Observe changes, reconcile owned resources and report the outcome for the requested version. |
+| Authorized management identity | Request Start or Stop for a specific Application instance. |
 | Kubernetes workload and network controllers | Run Pods, manage rollouts and direct traffic through configured services and routes. |
 | Cluster administrator | Set access policy, supply the routing infrastructure and decide whether to enable certificate management. |
 
@@ -50,13 +51,13 @@ The Operator compares the requested state with current resources whenever releva
 
 ## Starting and stopping an Application
 
-An author can stop an Application without deleting it or losing the requested replica count. The Operator asks Kubernetes to terminate the Pods, retains the configuration and observes the drain. Starting uses the latest settings. A stopped workload can still have a Service, a route and stored credentials. Temporary Pod data may disappear.
+Application authors describe what should run and how much capacity it needs. Authorized administrators decide when it should run. Keeping these decisions separate lets authors update a stopped application without undoing an administrative stop. A durable, protected record binds that decision to one Application instance. The Operator asks Kubernetes to terminate the Pods, retains the configuration and observes the drain. Starting uses the latest settings. A stopped workload can still have a Service, a route and stored credentials. Temporary Pod data may disappear.
 
-The Operator is the execution layer. A future commercial service could request the same stop when credit runs out. The Operator reports observed state and resource allocations. It has no role in pricing, credit decisions or payments. Under the future customer policy, ongoing CPU, RAM and network charges end after completed stopping. Charges for retained persistent disk continue. Provider infrastructure may still cost money. The [technical contract](yellow-paper.md#execution-and-billing-boundary) explains the distinction.
+The Operator is the execution layer. A future commercial service could request the same authorized stop when credit runs out. The Operator reports observed state and resource allocations. It has no role in pricing, credit decisions or payments. Under the future customer policy, ongoing CPU, RAM and network charges end after completed stopping. Charges for retained persistent disk continue. Provider infrastructure may still cost money. The [technical contract](yellow-paper.md#execution-and-billing-boundary) explains the distinction.
 
 ## Security and trust
 
-The proposed trust model assumes trusted namespace administrators. Permission to create an Application can allow a user to run code and consume Secrets in that namespace. The design makes no hostile-tenant isolation guarantee.
+The proposed trust model assumes trusted namespace administrators. The administrative boundary requires restricted configuration writers and separate Kubernetes permissions for lifecycle control. Users with direct workload or cluster administration rights can bypass that boundary. Permission to create an Application can allow a user to run code and consume Secrets in that namespace. The design makes no hostile-tenant isolation guarantee.
 
 The Operator needs narrowly scoped permissions and must check ownership before modifying resources. The workload interface excludes arbitrary privileged and host access. Workloads receive no automatic Kubernetes API token. Diagnostic output should explain failures without exposing configuration or credentials.
 
@@ -64,7 +65,7 @@ The Operator needs narrowly scoped permissions and must check ownership before m
 
 The design uses immutable configuration revisions to keep old and new workloads consistent during a rollout. A healthy earlier version cannot establish readiness for a failed update. When a dependency is missing or a resource belongs to another owner, the Operator should identify the problem and preserve what it cannot safely change.
 
-Monitoring integrations are optional. Routine removal of the Operator must preserve applications, workloads, shared data and the installation namespace. Destructive cleanup requires a separate explicit action.
+Monitoring integrations are optional. Routine removal of the Operator must preserve applications, lifecycle controls, workloads, shared data and the installation namespace. Destructive cleanup requires a separate explicit action.
 
 ## Scope and limitations
 

@@ -6,6 +6,10 @@
 
 Each language has its own guide. The technical papers are shared across languages.
 
+## Administration
+
+- [Stop and Start](administration/lifecycle.md) describes the proposed authorized Kubernetes procedure.
+
 ## Technical papers
 
 - [White Paper](papers/white-paper.md) explains the deployment problem, product goals, architecture and trust model.

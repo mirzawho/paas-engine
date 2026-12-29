@@ -54,3 +54,13 @@ The versioned tools resolved through Go with the following module sums.
 - `sigs.k8s.io/kustomize/kustomize/v5@v5.8.3` `h1:SJXKgCEb4Ru+8PrhwQ+ORAASc2rPWBneHjh4fKTXPWY=`
 
 When upgrading, check upstream release tags and required Go versions. Resolve the module graph with `go mod tidy` and inspect the selected Kubernetes minor versions. Verify the tool sums with `go mod download -json module@version`. Update the pinned asset index, archive version and expected server identity together when changing test targets. Regenerate and review the schema, repeat the verification commands and record actual results. Test real clusters separately for runtime behavior.
+
+## Lifecycle control references
+
+The proposed control uses Kubernetes [custom resource generation](https://kubernetes.io/docs/tasks/extend-kubernetes/custom-resources/custom-resource-definitions/#status-subresource), [RBAC resource names](https://kubernetes.io/docs/reference/access-authn-authz/rbac/#referring-to-resources), [conditional API updates](https://kubernetes.io/docs/reference/using-api/api-concepts/#updates-to-existing-resources), [owner scope](https://kubernetes.io/docs/concepts/overview/working-with-objects/owners-dependents/) and [finalizers](https://kubernetes.io/docs/concepts/overview/working-with-objects/finalizers/). The [administrative procedure](../../administration/lifecycle.md) uses kubectl and jq. These references describe platform behavior. Production control admission, recovery and workload convergence require separate tests.
+
+### Isolated control probe
+
+A disposable Kubernetes 1.37.0 API server with RBAC enabled, a synthetic control schema and separate client identities exercised the proposed JSON Patch procedure. A configuration writer could not patch the control, Application status or Deployment. A management role scoped to one resource name could patch intent and could not read another record or delete the control. The schema rejected a changed binding and an invalid intent. The stop and start patches changed generation from 1 to 2 to 3. Replaying a stale patch failed.
+
+The management role could also patch metadata. This demonstrates why admission must enforce the field boundary. The experiment did not install production policies or test registration, controller reconciliation, status or workload termination. Repeat with the actual roles and admission path before claiming support.

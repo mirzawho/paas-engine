@@ -33,12 +33,11 @@ spec:
 
 ## How many copies would run?
 
-Omitting `replicas` would request one copy. To run three copies, use this `spec` in the web example above.
+Omitting `replicas` would request one copy. To request three copies when running, use this `spec` in the web example above.
 
 ```yaml
 spec:
   image: nginx:stable
-  state: running
   replicas: 3
   resources:
     cpu: "500m"
@@ -53,27 +52,11 @@ A rolling image update can need room for a fourth copy while the first three ser
 
 See [scaling and resource requirements](../../papers/yellow-paper.md#replicas-and-scaling) and [deployment strategies](../../papers/yellow-paper.md#deployment-and-rollout) for the accepted design.
 
-## How would I stop and start the application?
+## What happens if an administrator stops my application?
 
-In the web example, change only `state` to `stopped`. Keep the image, resources, port and any other settings. This excerpt shows the two lifecycle fields.
+The manifest still describes the capacity needed when running. You could change the image or request four copies while stopped. Saving or reapplying those settings would leave the workload stopped. An authorized start would use the latest configuration. Temporary Pod files may disappear.
 
-```yaml
-spec:
-  state: stopped
-  replicas: 3
-```
-
-The Operator would ask Kubernetes to stop the Pods. Wait for observed `Stopped` before assuming the workload has drained. The Service would keep its address and have no ready backends after the Pods stop. Temporary files inside Pods may disappear.
-
-To start again, change `state` to `running`. With no other edits, the application would start three copies. You can also change the requested count while stopped. For example, with this excerpt the next start would request four copies using the latest configuration.
-
-```yaml
-spec:
-  state: running
-  replicas: 4
-```
-
-Omitting `state` means running. A missing dependency can delay startup. Check the current generation and readiness before sending traffic. See the [lifecycle contract](../../papers/yellow-paper.md#application-lifecycle).
+See the separate [administrative procedure](../../administration/lifecycle.md) for access requirements and status checks.
 
 ## How would I make it reachable by name?
 
