@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,6 +18,7 @@ import (
 
 	api "github.com/mirzawho/paas-engine/modules/operator/api/v1alpha1"
 	"github.com/mirzawho/paas-engine/modules/operator/internal/config"
+	"github.com/mirzawho/paas-engine/modules/operator/internal/controller"
 	operatormanager "github.com/mirzawho/paas-engine/modules/operator/internal/manager"
 	"github.com/mirzawho/paas-engine/modules/operator/internal/webhook"
 	corev1 "k8s.io/api/core/v1"
@@ -24,8 +26,19 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/rest"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
+
+type recordingReader struct {
+	client.Reader
+	keys []client.ObjectKey
+}
+
+func (r *recordingReader) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	r.keys = append(r.keys, key)
+	return r.Reader.Get(ctx, key, obj, opts...)
+}
 
 func TestNamespaces(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
@@ -43,7 +56,11 @@ func TestNamespaces(t *testing.T) {
 	}
 	var mu sync.Mutex
 	reads := map[string]int{}
-	var appWatch io.ReadCloser
+	var appWatch, controlWatch io.ReadCloser
+	var interruptControl atomic.Bool
+	var reconnectAttempt atomic.Bool
+	resumeControl := make(chan struct{})
+	controlReads := map[string]int{}
 	watchCount := 0
 	var failNext atomic.Bool
 	var failedReads atomic.Int32
@@ -53,6 +70,19 @@ func TestNamespaces(t *testing.T) {
 		return managerTransport(func(req *http.Request) (*http.Response, error) {
 			if (req.URL.Path == "/api/v1/namespaces" || strings.HasPrefix(req.URL.Path, "/api/v1/namespaces/") && strings.Count(req.URL.Path, "/") == 4) && req.Method != http.MethodGet {
 				namespaceWrites.Add(1)
+			}
+			if req.Method == http.MethodGet && strings.Contains(req.URL.Path, "/applicationcontrols/") {
+				mu.Lock()
+				controlReads[req.URL.Path]++
+				mu.Unlock()
+			}
+			if req.URL.Query().Get("watch") == "true" && strings.HasSuffix(req.URL.Path, "/applicationcontrols") && interruptControl.Load() {
+				reconnectAttempt.Store(true)
+				select {
+				case <-resumeControl:
+				case <-req.Context().Done():
+					return nil, req.Context().Err()
+				}
 			}
 			if req.Method == http.MethodGet && strings.Contains(req.URL.Path, "/applications/") {
 				mu.Lock()
@@ -70,6 +100,11 @@ func TestNamespaces(t *testing.T) {
 				watchCount++
 				mu.Unlock()
 			}
+			if err == nil && req.URL.Query().Get("watch") == "true" && strings.HasSuffix(req.URL.Path, "/applicationcontrols") {
+				mu.Lock()
+				controlWatch = resp.Body
+				mu.Unlock()
+			}
 			return resp, err
 		})
 	})
@@ -78,33 +113,42 @@ func TestNamespaces(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	fixture, err := client.New(cfg, client.Options{Scheme: mgr.GetScheme()})
+	if err != nil {
+		t.Fatal(err)
+	}
 	makeApp := func(ns, name string) *api.Application {
 		return &api.Application{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns}, Spec: api.ApplicationSpec{Image: "nginx", Resources: api.Resources{Requests: api.Quantities{CPU: "100m", Memory: "64Mi"}, Limits: api.Quantities{CPU: "100m", Memory: "64Mi"}}}}
 	}
 	a := makeApp("team-a", "web")
 	for _, app := range []*api.Application{a, makeApp("team-a", "worker"), makeApp(api.SystemNamespace, "web")} {
-		if err := mgr.GetClient().Create(ctx, app); err != nil {
+		if err := fixture.Create(ctx, app); err != nil {
 			t.Fatal(err)
 		}
 	}
 	stopped := &api.ApplicationControl{ObjectMeta: metav1.ObjectMeta{Name: api.ControlName(a.UID), Namespace: api.SystemNamespace}, Spec: api.ApplicationControlSpec{ApplicationRef: api.ApplicationReference{Namespace: a.Namespace, Name: a.Name, UID: a.UID}, Intent: api.IntentStopped}}
-	if err := mgr.GetClient().Create(ctx, stopped); err != nil {
+	if err := fixture.Create(ctx, stopped); err != nil {
 		t.Fatal(err)
 	}
-	mctx, stop := context.WithCancel(ctx)
-	done := make(chan error, 1)
-	go func() { done <- mgr.Start(mctx) }()
-	t.Cleanup(func() {
-		stop()
-		select {
-		case err := <-done:
-			if err != nil {
-				t.Error(err)
+	start := func() func() {
+		mctx, stop := context.WithCancel(ctx)
+		done := make(chan error, 1)
+		go func() { done <- mgr.Start(mctx) }()
+		finish := sync.OnceFunc(func() {
+			stop()
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Error(err)
+				}
+			case <-time.After(10 * time.Second):
+				t.Error("manager did not stop")
 			}
-		case <-time.After(10 * time.Second):
-			t.Error("manager did not stop")
-		}
-	})
+		})
+		t.Cleanup(finish)
+		return finish
+	}
+	finish := start()
 	poll := func(f func() bool) {
 		t.Helper()
 		if err := wait.PollUntilContextTimeout(ctx, 100*time.Millisecond, 25*time.Second, true, func(context.Context) (bool, error) { return f(), nil }); err != nil {
@@ -120,6 +164,24 @@ func TestNamespaces(t *testing.T) {
 	}
 	if _, err = hooks.Create(ctx, reg, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
+	}
+	controlCount := func(app *api.Application) int {
+		mu.Lock()
+		defer mu.Unlock()
+		return controlReads["/apis/"+api.GroupVersion.String()+"/namespaces/"+api.SystemNamespace+"/applicationcontrols/"+api.ControlName(app.UID)]
+	}
+	assertReads := func(app *api.Application) {
+		t.Helper()
+		recorder := &recordingReader{Reader: fixture}
+		reconciler := controller.ApplicationReconciler{Reader: recorder, Protected: func(context.Context) error { return nil }}
+		key := client.ObjectKeyFromObject(app)
+		if _, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: key}); err != nil {
+			t.Fatal(err)
+		}
+		expected := []client.ObjectKey{key, {Namespace: api.SystemNamespace, Name: api.ControlName(app.UID)}}
+		if !slices.Equal(recorder.keys, expected) {
+			t.Fatalf("reconciliation of %v read %v, want %v", key, recorder.keys, expected)
+		}
 	}
 	count := func(ns, name string) int {
 		mu.Lock()
@@ -144,58 +206,105 @@ func TestNamespaces(t *testing.T) {
 	beforeEdit := count("team-a", "web")
 	failNext.Store(true)
 	a.Spec.Image = "nginx:edited"
-	if err := mgr.GetClient().Update(ctx, a); err != nil {
+	if err := fixture.Update(ctx, a); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = kube.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "team-b"}}, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	b := makeApp("team-b", "web")
-	if err = mgr.GetClient().Create(ctx, b); err != nil {
+	if err = fixture.Create(ctx, b); err != nil {
 		t.Fatal(err)
 	}
 	if b.UID == a.UID || b.UID == "" {
 		t.Fatal("same-name Applications did not have distinct UIDs")
 	}
 	missing := makeApp("not-provisioned", "web")
-	if err = mgr.GetClient().Create(ctx, missing); err == nil {
+	if err = fixture.Create(ctx, missing); err == nil {
 		t.Fatal("created application in missing namespace")
 	}
 	if _, err = hooks.Create(ctx, reg, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	poll(func() bool {
-		return count("team-b", "web") > 0 && failedReads.Load() == 1 && count("team-a", "web") > beforeEdit+1
+		return controlCount(b) > 0 && failedReads.Load() == 1 && count("team-a", "web") > beforeEdit+1 && controlCount(a) > 0
 	})
+	assertReads(a)
+	assertReads(b)
 	var control api.ApplicationControl
-	if err := mgr.GetAPIReader().Get(ctx, client.ObjectKeyFromObject(stopped), &control); err != nil || control.Spec.Intent != api.IntentStopped {
+	if err := fixture.Get(ctx, client.ObjectKeyFromObject(stopped), &control); err != nil || control.Spec.Intent != api.IntentStopped {
 		t.Fatalf("stop changed after edit: %v", err)
 	}
 	var got api.Application
-	if err = mgr.GetAPIReader().Get(ctx, client.ObjectKeyFromObject(b), &got); err != nil || got.UID != b.UID {
+	if err = fixture.Get(ctx, client.ObjectKeyFromObject(b), &got); err != nil || got.UID != b.UID {
 		t.Fatalf("wrong application: %v", err)
 	}
 	for _, ns := range []string{"team-a", "team-b", api.SystemNamespace} {
 		var pods corev1.PodList
-		if err := mgr.GetAPIReader().List(ctx, &pods, client.InNamespace(ns)); err != nil || len(pods.Items) != 0 {
+		if err := fixture.List(ctx, &pods, client.InNamespace(ns)); err != nil || len(pods.Items) != 0 {
 			t.Fatalf("unexpected pods in %s: %v", ns, err)
 		}
 	}
-	// A control deletion must schedule the same live instance. Administrative
-	// fixture writes stay separate from the manager's read-only behavior.
-	beforeDelete := count("team-a", "web")
-	if err := mgr.GetClient().Delete(ctx, stopped); err != nil {
+	// Interrupt only the control stream. A control GET can only come from
+	// Reconcile, not the event mapper or the separate fixture client.
+	poll(func() bool { mu.Lock(); defer mu.Unlock(); return controlWatch != nil })
+	interruptControl.Store(true)
+	mu.Lock()
+	oldControlWatch := controlWatch
+	mu.Unlock()
+	if err := oldControlWatch.Close(); err != nil {
 		t.Fatal(err)
 	}
-	poll(func() bool { return count("team-a", "web") > beforeDelete })
+	poll(reconnectAttempt.Load)
 	if err := hooks.Delete(ctx, reg.Name, metav1.DeleteOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := mgr.GetClient().Delete(ctx, a); err != nil {
+	stopped.Spec.Intent = api.IntentRunning
+	if err := fixture.Update(ctx, stopped); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := hooks.Create(ctx, reg, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	beforeResume := controlCount(a)
+	close(resumeControl)
+	poll(func() bool { return controlCount(a) > beforeResume })
+	if err := hooks.Delete(ctx, reg.Name, metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	stopped.Spec.Intent = api.IntentStopped
+	if err := fixture.Update(ctx, stopped); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := hooks.Create(ctx, reg, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	finish()
+	beforeRestart := controlCount(a)
+	mgr, err = operatormanager.New(observed, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start()
+	poll(func() bool { return controlCount(a) > beforeRestart && controlCount(b) > 0 })
+	if err := fixture.Get(ctx, client.ObjectKeyFromObject(stopped), &control); err != nil || control.Spec.Intent != api.IntentStopped {
+		t.Fatalf("stopped intent after restart: %v", err)
+	}
+	// A control deletion must schedule the same live instance. Administrative
+	// fixture writes stay separate from the manager's read-only behavior.
+	beforeDelete := controlCount(a)
+	if err := fixture.Delete(ctx, stopped); err != nil {
+		t.Fatal(err)
+	}
+	poll(func() bool { return controlCount(a) > beforeDelete })
+	if err := hooks.Delete(ctx, reg.Name, metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := fixture.Delete(ctx, a); err != nil {
 		t.Fatal(err)
 	}
 	replacement := makeApp(a.Namespace, a.Name)
-	if err := mgr.GetClient().Create(ctx, replacement); err != nil {
+	if err := fixture.Create(ctx, replacement); err != nil {
 		t.Fatal(err)
 	}
 	if replacement.UID == a.UID {
@@ -203,17 +312,18 @@ func TestNamespaces(t *testing.T) {
 	}
 	// Deliberately seed an orphan for the old UID before restoring protection.
 	stale := &api.ApplicationControl{ObjectMeta: metav1.ObjectMeta{Name: stopped.Name, Namespace: api.SystemNamespace}, Spec: stopped.Spec}
-	if err := mgr.GetClient().Create(ctx, stale); err != nil {
+	if err := fixture.Create(ctx, stale); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := hooks.Create(ctx, reg, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	poll(func() bool { return count("team-a", "web") > beforeDelete+1 })
-	if err := mgr.GetAPIReader().Get(ctx, client.ObjectKeyFromObject(replacement), &got); err != nil || got.UID != replacement.UID {
+	poll(func() bool { return controlCount(replacement) > 0 })
+	assertReads(replacement)
+	if err := fixture.Get(ctx, client.ObjectKeyFromObject(replacement), &got); err != nil || got.UID != replacement.UID {
 		t.Fatalf("replacement lookup: %v", err)
 	}
-	if err := mgr.GetAPIReader().Get(ctx, client.ObjectKey{Namespace: api.SystemNamespace, Name: api.ControlName(replacement.UID)}, &control); !apierrors.IsNotFound(err) {
+	if err := fixture.Get(ctx, client.ObjectKey{Namespace: api.SystemNamespace, Name: api.ControlName(replacement.UID)}, &control); !apierrors.IsNotFound(err) {
 		t.Fatalf("unexpected control for the replacement: %v", err)
 	}
 	if namespaceWrites.Load() != 0 {
