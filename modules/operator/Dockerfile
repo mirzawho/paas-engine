@@ -28,9 +28,11 @@ RUN set -eu; \
 FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
 ARG VERSION
 ARG GIT_COMMIT
+ARG BUILD_DATE
 LABEL org.opencontainers.image.source="https://github.com/mirzawho/paas-engine" \
       org.opencontainers.image.version="$VERSION" \
       org.opencontainers.image.revision="$GIT_COMMIT" \
+      org.opencontainers.image.created="$BUILD_DATE" \
       org.opencontainers.image.licenses="Apache-2.0"
 COPY --from=build /manager /manager
 USER 65532:65532

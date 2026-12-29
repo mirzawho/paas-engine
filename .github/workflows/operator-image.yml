@@ -56,11 +56,12 @@ jobs:
           grep '^FROM ' Dockerfile
           make docker-build
           docker image history --no-trunc "$IMAGE"
-          docker image inspect "$IMAGE" | jq -e --arg sha "$GIT_COMMIT" --arg arch "$ARCH" '
+          docker image inspect "$IMAGE" | jq -e --arg sha "$GIT_COMMIT" --arg arch "$ARCH" --arg date "$BUILD_DATE" '
             .[0] | .Architecture == $arch and .Os == "linux" and .Config.User == "65532:65532"
             and .Config.Entrypoint == ["/manager"]
             and (.Config.Labels | .["org.opencontainers.image.revision"] == $sha
               and .["org.opencontainers.image.version"] == "dev"
+              and .["org.opencontainers.image.created"] == $date
               and .["org.opencontainers.image.source"] == "https://github.com/mirzawho/paas-engine"
               and .["org.opencontainers.image.licenses"] == "Apache-2.0")'
           docker image inspect -f '{{.Id}}' "$IMAGE"
