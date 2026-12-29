@@ -55,7 +55,7 @@ kill "$forward"
 go run ./tests/image "$dir/tls.crt" | k create -f -
 k rollout status deployment/"$manager" --timeout=120s
 k logs "$pod" | jq -Rse --arg sha "$GIT_COMMIT" --arg arch "$ARCH" --arg date "$BUILD_DATE" \
-  'split("\n") | map(fromjson?) | any(.[]; .msg == "starting manager" and .build.gitCommit == $sha and .build.arch == $arch and .build.buildDate == $date and .build.version == "dev")'
+  'split("\n") | map(fromjson? | select(type == "object")) | any(.[]; .msg == "starting manager" and .build.gitCommit == $sha and .build.arch == $arch and .build.buildDate == $date and .build.version == "dev")'
 k create namespace project-demo
 if kubectl --kubeconfig "$KUBECONFIG" --context "kind-$cluster" -n project-demo create --dry-run=server -f config/samples/application_minimal.yaml 2>"$dir/denial"; then
   echo 'Expected admission to reject a user without the provisioner role' >&2
