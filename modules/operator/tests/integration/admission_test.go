@@ -116,7 +116,7 @@ func checkSpec(raw []byte) string {
 
 // installAdmission uses a temporary TLS endpoint and a fail-closed webhook.
 // The control plane, certificate and listener live only for this test.
-func installAdmission(t *testing.T, cfg *rest.Config) {
+func installAdmission(t *testing.T, cfg *rest.Config, resources []string, check func(admission.Request) string) {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -137,7 +137,7 @@ func installAdmission(t *testing.T, cfg *rest.Config) {
 				ClientConfig: admissionv1.WebhookClientConfig{URL: &address},
 				Rules: []admissionv1.RuleWithOperations{{
 					Operations: []admissionv1.OperationType{admissionv1.Create, admissionv1.Update},
-					Rule:       admissionv1.Rule{APIGroups: []string{"paas.mhmirzaei.ir"}, APIVersions: []string{"v1alpha1"}, Resources: []string{"applications"}},
+					Rule:       admissionv1.Rule{APIGroups: []string{"paas.mhmirzaei.ir"}, APIVersions: []string{"v1alpha1"}, Resources: resources},
 				}},
 			}},
 		}},
@@ -151,7 +151,7 @@ func installAdmission(t *testing.T, cfg *rest.Config) {
 		}
 	})
 	handler, err := admission.StandaloneWebhook(&admission.Webhook{Handler: admission.HandlerFunc(func(_ context.Context, req admission.Request) admission.Response {
-		if reason := checkSpec(req.Object.Raw); reason != "" {
+		if reason := check(req); reason != "" {
 			return admission.Denied(reason)
 		}
 		return admission.Allowed("")

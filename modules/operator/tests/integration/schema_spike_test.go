@@ -24,6 +24,7 @@ import (
 	clientpkg "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	metrics "sigs.k8s.io/controller-runtime/pkg/metrics/server"
+	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 	"sigs.k8s.io/yaml"
 )
 
@@ -92,12 +93,13 @@ func fixture(t *testing.T, name string) object {
 	return obj
 }
 
-func TestSchemaSpike(t *testing.T) {
+func startAPI(t *testing.T, path string) (*envtest.Environment, *rest.Config, *kubernetes.Clientset) {
+	t.Helper()
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
 		t.Fatal("set KUBEBUILDER_ASSETS or run make test-integration")
 	}
 	useExisting := false
-	env := &envtest.Environment{UseExistingCluster: &useExisting, CRDDirectoryPaths: []string{"v1alpha1"}, ErrorIfCRDPathMissing: true, ControlPlaneStartTimeout: 60 * time.Second}
+	env := &envtest.Environment{UseExistingCluster: &useExisting, CRDDirectoryPaths: []string{path}, ErrorIfCRDPathMissing: true, ControlPlaneStartTimeout: 60 * time.Second}
 	cfg, err := env.Start()
 	if err != nil {
 		t.Fatal(err)
@@ -119,6 +121,11 @@ func TestSchemaSpike(t *testing.T) {
 		t.Fatalf("unexpected server %s", version.GitVersion)
 	}
 	t.Log("API server", version.GitVersion)
+	return env, cfg, client
+}
+
+func TestSchemaSpike(t *testing.T) {
+	_, cfg, client := startAPI(t, "v1alpha1")
 	if _, err := client.Discovery().ServerResourcesForGroupVersion("cert-manager.io/v1"); !apierrors.IsNotFound(err) {
 		t.Fatalf("expected no cert-manager API, got %v", err)
 	}
@@ -172,7 +179,7 @@ func TestSchemaSpike(t *testing.T) {
 			}
 		}
 	})
-	installAdmission(t, cfg)
+	installAdmission(t, cfg, []string{"applications"}, func(req admission.Request) string { return checkSpec(req.Object.Raw) })
 	t.Run("fixtures", func(t *testing.T) {
 		for _, name := range []string{"worker.yaml", "application.yaml"} {
 			input := fixture(t, name)
