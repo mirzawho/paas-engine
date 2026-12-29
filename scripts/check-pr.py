@@ -47,6 +47,9 @@ def verify_ci(pr, run, checks, jobs):
             and [p["number"] for p in run["pull_requests"]] == [pr["number"]], "unexpected run")
     matches = [c for c in checks if c["name"] == JOB]
     require(len(matches) == 1, "missing or ambiguous required check")
+    recorded = run["pull_requests"][0]
+    require(recorded["base"]["ref"] == "main" and recorded["base"]["sha"] == pr["base"]["sha"]
+            and recorded["head"]["sha"] == head, "stale run base or head")
     check = matches[0]
     job = only(jobs, "jobs")
     require(check["head_sha"] == job["head_sha"] == head
