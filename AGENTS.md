@@ -20,6 +20,8 @@ Load only relevant skills from `.agents/skills/<name>/SKILL.md`. Use native skil
 
 ## Local first
 
+Use [setup-tooling](.agents/skills/setup-tooling/SKILL.md) for installation, harness registration and repair. Select only the tools needed for the task.
+
 From the repository root run `make help`, `python3 scripts/check-docs.py`, `make check` and `git diff --check`. From `modules/operator` use `make test-integration` for the API experiment. Follow the [pinned dependencies](docs/papers/appendices/dependencies.md). Keep tests, generated files, examples and documentation aligned. Never weaken coverage to pass. CI verifies the same candidate. Publication belongs to authorized CI.
 
 Keep credentials, private records, logs and customer data out of Git, prompts, diagnostics and artifacts. Avoid production mutations, new credentials, direct writes to main, force pushes and protection bypasses. Do not run untrusted code with privileged credentials.

@@ -12,3 +12,5 @@ Map watches to affected keys. Treat cached events as hints. Reread authoritative
 Use native Deployment rollout and scaling. Check stop intent before resolving dependencies. Observe owned descendants and terminating Pods before reporting a completed drain. Recheck the current target before starting. Correlate independent generations and actual rollout evidence. Keep previous configuration protected and Secret inputs confidential. Avoid automatic rollback or spec rewrites.
 
 From modules/operator run `make test-integration` for API changes. For workloads require the issue's disposable-cluster matrix, including drift, stale events, partial failure and restart. Return actual observations, remaining uncertainty and recovery evidence.
+
+Use the [disposable kind procedure](../testing/SKILL.md#disposable-workload-checks) for authorized workload verification. Use envtest for API behavior. Compare Deployment revisions, Pod scheduling, ownership and termination on a real cluster. A node or bootstrap failure leaves workload behavior unverified.
