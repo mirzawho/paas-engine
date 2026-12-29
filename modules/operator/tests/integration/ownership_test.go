@@ -1,11 +1,12 @@
 package integration
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
-	"reflect"
-	"sigs.k8s.io/yaml"
+
 	"testing"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/yaml"
 )
 
 type ownershipRaceClient struct {
@@ -49,6 +51,17 @@ func (c *ownershipRaceClient) Delete(ctx context.Context, o client.Object, opts 
 		f()
 	}
 	return c.Client.Delete(ctx, o, opts...)
+}
+
+// Compare canonical JSON of the returned API objects, rather than raw HTTP
+// formatting. For a foreign object this includes metadata and resourceVersion.
+func snapshot(t *testing.T, obj any) []byte {
+	t.Helper()
+	data, err := json.Marshal(obj)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
 }
 
 func TestOwnershipAPI(t *testing.T) {
@@ -91,7 +104,7 @@ func TestOwnershipAPI(t *testing.T) {
 			t.Fatalf("want conflict: %v", err)
 		}
 		var after corev1.ConfigMap
-		if err := c.Get(ctx, client.ObjectKeyFromObject(p), &after); err != nil || !reflect.DeepEqual(foreign, &after) {
+		if err := c.Get(ctx, client.ObjectKeyFromObject(p), &after); err != nil || !bytes.Equal(snapshot(t, foreign), snapshot(t, &after)) {
 			t.Fatalf("foreign changed: %v", err)
 		}
 		var list corev1.ConfigMapList
@@ -105,15 +118,18 @@ func TestOwnershipAPI(t *testing.T) {
 			t.Fatal(err)
 		}
 		race := &ownershipRaceClient{Client: c}
+		var before []byte
 		race.beforePatch = func() {
 			var x corev1.ConfigMap
 			if err := c.Get(ctx, client.ObjectKeyFromObject(p), &x); err != nil {
 				t.Fatal(err)
 			}
-			x.Annotations = map[string]string{"other": "preserved"}
+			x.Annotations = map[string]string{"other": "preserved", "unrelated": "keep"}
+			x.Labels = map[string]string{"external": "preserved"}
 			if err := c.Update(ctx, &x); err != nil {
 				t.Fatal(err)
 			}
+			before = snapshot(t, []any{x.Labels, x.Annotations, x.OwnerReferences})
 		}
 		calls := 0
 		err := owner.EnsureOwnedChild(ctx, race, c, s, app, p, func(o client.Object) error {
@@ -125,7 +141,7 @@ func TestOwnershipAPI(t *testing.T) {
 			t.Fatalf("retry %d: %v", calls, err)
 		}
 		var x corev1.ConfigMap
-		if err := c.Get(ctx, client.ObjectKeyFromObject(p), &x); err != nil || x.Annotations["other"] != "preserved" || x.Data["managed"] != "updated" {
+		if err := c.Get(ctx, client.ObjectKeyFromObject(p), &x); err != nil || !bytes.Equal(before, snapshot(t, []any{x.Labels, x.Annotations, x.OwnerReferences})) || x.Data["managed"] != "updated" {
 			t.Fatalf("lost update: %v", err)
 		}
 	})
@@ -135,6 +151,7 @@ func TestOwnershipAPI(t *testing.T) {
 			t.Fatal(err)
 		}
 		race := &ownershipRaceClient{Client: c}
+		var before []byte
 		race.beforeDelete = func() {
 			var x corev1.ConfigMap
 			if err := c.Get(ctx, client.ObjectKeyFromObject(p), &x); err != nil {
@@ -148,12 +165,13 @@ func TestOwnershipAPI(t *testing.T) {
 			if err := c.Create(ctx, replacement); err != nil {
 				t.Fatal(err)
 			}
+			before = snapshot(t, replacement)
 		}
 		if err := owner.DeleteOwnedChild(ctx, race, c, app, p); !apierrors.IsConflict(err) {
 			t.Fatalf("want UID conflict: %v", err)
 		}
 		var x corev1.ConfigMap
-		if err := c.Get(ctx, client.ObjectKeyFromObject(p), &x); err != nil || x.Data["foreign"] != "keep" {
+		if err := c.Get(ctx, client.ObjectKeyFromObject(p), &x); err != nil || !bytes.Equal(before, snapshot(t, &x)) {
 			t.Fatalf("replacement lost: %v", err)
 		}
 	})
@@ -308,10 +326,30 @@ func TestOwnershipProtectedControl(t *testing.T) {
 	if err := actors.provisioner.Create(ctx, &app); err != nil {
 		t.Fatal(err)
 	}
-	ref := api.ApplicationReference{Name: app.Name, Namespace: app.Namespace, UID: app.UID}
+	// Simulate interrupted provisioning before the first control write.
+	var missing api.ApplicationControl
+	controlKey := client.ObjectKey{Namespace: api.SystemNamespace, Name: api.ControlName(app.UID)}
+	if err := actors.operator.Get(ctx, controlKey, &missing); !apierrors.IsNotFound(err) {
+		t.Fatalf("expected missing control: %v", err)
+	}
+	if err := owner.CleanupOrphanControl(ctx, actors.operator, actors.operator, controlKey.Name); err != nil {
+		t.Fatal(err)
+	}
+	var live api.Application
+	if err := actors.provisioner.Get(ctx, client.ObjectKeyFromObject(&app), &live); err != nil || live.UID != app.UID {
+		t.Fatalf("cannot recover original identity: %v", err)
+	}
+	if err := actors.operator.Get(ctx, controlKey, &missing); !apierrors.IsNotFound(err) {
+		t.Fatalf("cleanup created a control: %v", err)
+	}
+	ref := api.ApplicationReference{Name: live.Name, Namespace: live.Namespace, UID: live.UID}
 	control := &api.ApplicationControl{ObjectMeta: metav1.ObjectMeta{Name: api.ControlName(ref.UID), Namespace: api.SystemNamespace}, Spec: api.ApplicationControlSpec{ApplicationRef: ref, Intent: api.IntentStopped}}
 	if err := actors.provisioner.Create(ctx, control); err != nil {
 		t.Fatal(err)
+	}
+	var recovered api.ApplicationControl
+	if err := actors.operator.Get(ctx, controlKey, &recovered); err != nil || owner.VerifyControl(&recovered, &live) != nil || recovered.Spec.Intent != api.IntentStopped {
+		t.Fatalf("recovered control is not bound to the stopped instance: %v", err)
 	}
 	if err := actors.provisioner.Delete(ctx, &app); err != nil {
 		t.Fatal(err)
