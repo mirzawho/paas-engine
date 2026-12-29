@@ -43,16 +43,31 @@ dev-versions:
 	@printf "%s\n" $(DEV_TOOLS) $(GRAPHIFY) $(KIND_NODE_IMAGE)
 
 dev-tools:
-	@mkdir -p "$(DEV_BIN)"
 	@set -eu; failed=0; suffix=$$($(GO) env GOEXE); \
+	dir="$(DEV_BIN)"; \
+	if test -L "$$dir" || test -L "$$(dirname "$$dir")"; then \
+		printf 'Refusing symbolic link in tool directory: %s\n' "$$dir" >&2; exit 1; \
+	fi; \
+	mkdir -p "$$dir"; \
 	for spec in $(DEV_TOOLS); do \
-		pkg=$${spec%@*}; version=$${spec##*@}; bin="$(DEV_BIN)/$${pkg##*/}$$suffix"; \
-		if test -x "$$bin" && $(GO) version -m "$$bin" | \
-			awk -v pkg="$$pkg" -v version="$$version" '$$1 == "path" && $$2 == pkg { found = 1 } $$1 == "mod" && $$3 == version { matched = 1 } END { exit !(found && matched) }'; then \
-			printf 'Reusing %s\n' "$$spec"; \
-		else \
-			GOBIN="$(DEV_BIN)" $(GO) install "$$spec" || { \
-				printf 'Failed to install %s\n' "$$spec" >&2; failed=1; \
-			}; \
+		pkg=$${spec%@*}; version=$${spec##*@}; bin="$$dir/$${pkg##*/}$$suffix"; \
+		if test -L "$$bin" || test -e "$$bin"; then \
+			state=conflict; \
+			if ! test -L "$$bin" && test -f "$$bin" && test -x "$$bin" && \
+				info=$$($(GO) version -m "$$bin" 2>/dev/null); then \
+				state=$$(printf '%s\n' "$$info" | awk -v pkg="$$pkg" -v version="$$version" '\
+					$$1 == "path" && $$2 == pkg { found = 1 } \
+					$$1 == "mod" && ($$2 == pkg || index(pkg, $$2 "/") == 1) && $$3 ~ /^v[0-9]/ { installed = $$3 } \
+					END { print !found || !installed ? "conflict" : (installed == version ? "reuse" : "update") }'); \
+			fi; \
+			case "$$state" in \
+				reuse) printf 'Reusing %s\n' "$$spec"; continue ;; \
+				update) ;; \
+				*) printf 'Tool collision at %s for %s; existing entry preserved\n' "$$bin" "$$spec" >&2; \
+					failed=1; continue ;; \
+			esac; \
 		fi; \
+		GOBIN="$$dir" $(GO) install "$$spec" || { \
+			printf 'Failed to install %s\n' "$$spec" >&2; failed=1; \
+		}; \
 	done; exit "$$failed"
