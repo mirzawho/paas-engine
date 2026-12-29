@@ -58,7 +58,7 @@ func TestNamespaces(t *testing.T) {
 	reads := map[string]int{}
 	var appWatch, controlWatch io.ReadCloser
 	var interruptControl atomic.Bool
-	var reconnectAttempt atomic.Bool
+	var reconnectAttempt, relisted atomic.Bool
 	resumeControl := make(chan struct{})
 	controlReads := map[string]int{}
 	watchCount := 0
@@ -76,10 +76,15 @@ func TestNamespaces(t *testing.T) {
 				controlReads[req.URL.Path]++
 				mu.Unlock()
 			}
-			if req.URL.Query().Get("watch") == "true" && strings.HasSuffix(req.URL.Path, "/applicationcontrols") && interruptControl.Load() {
+			if strings.HasSuffix(req.URL.Path, "/applicationcontrols") && reconnectAttempt.Load() && (req.URL.Query().Get("watch") != "true" || req.URL.Query().Get("sendInitialEvents") == "true") {
+				relisted.Store(true)
+			}
+			if req.URL.Query().Get("watch") == "true" && strings.HasSuffix(req.URL.Path, "/applicationcontrols") && interruptControl.CompareAndSwap(true, false) {
 				reconnectAttempt.Store(true)
 				select {
 				case <-resumeControl:
+					// Expire the previous resource version to force a fresh snapshot.
+					return &http.Response{StatusCode: http.StatusGone, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"Expired","code":410}`)), Request: req}, nil
 				case <-req.Context().Done():
 					return nil, req.Context().Err()
 				}
@@ -268,7 +273,7 @@ func TestNamespaces(t *testing.T) {
 	}
 	beforeResume := controlCount(a)
 	close(resumeControl)
-	poll(func() bool { return controlCount(a) > beforeResume })
+	poll(func() bool { return relisted.Load() && controlCount(a) > beforeResume })
 	if err := hooks.Delete(ctx, reg.Name, metav1.DeleteOptions{}); err != nil {
 		t.Fatal(err)
 	}
@@ -302,6 +307,31 @@ func TestNamespaces(t *testing.T) {
 	}
 	if err := fixture.Delete(ctx, a); err != nil {
 		t.Fatal(err)
+	}
+	if err := fixture.Delete(ctx, &api.Application{ObjectMeta: metav1.ObjectMeta{Namespace: a.Namespace, Name: "worker"}}); err != nil {
+		t.Fatal(err)
+	}
+	// envtest runs no namespace controller. The fixture explicitly completes
+	// namespace finalization after removing its contents.
+	namespaces := kube.CoreV1().Namespaces()
+	original, err := namespaces.Get(ctx, a.Namespace, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := namespaces.Delete(ctx, a.Namespace, metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	terminating, err := namespaces.Get(ctx, a.Namespace, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	terminating.Spec.Finalizers = nil
+	if _, err := namespaces.Finalize(ctx, terminating, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	recreated, err := namespaces.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: a.Namespace}}, metav1.CreateOptions{})
+	if err != nil || recreated.UID == original.UID {
+		t.Fatalf("namespace recreation failed: %v", err)
 	}
 	replacement := makeApp(a.Namespace, a.Name)
 	if err := fixture.Create(ctx, replacement); err != nil {
