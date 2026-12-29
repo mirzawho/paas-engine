@@ -48,7 +48,7 @@ docker-build: build-metadata
 	@docker buildx build --load $(BUILD_ARGS) --tag "$$IMAGE" .
 
 build: build-metadata
-	$(GO) build -trimpath -buildvcs=false -ldflags="-X $(BUILDINFO).version=$$VERSION -X $(BUILDINFO).gitCommit=$$GIT_COMMIT -X $(BUILDINFO).buildDate=$$BUILD_DATE" -o bin/manager ./cmd/manager
+	GOWORK=off GOFLAGS= GOENV=off $(GO) build -mod=readonly -trimpath -buildvcs=false -ldflags="-X $(BUILDINFO).version=$$VERSION -X $(BUILDINFO).gitCommit=$$GIT_COMMIT -X $(BUILDINFO).buildDate=$$BUILD_DATE" -o bin/manager ./cmd/manager
 
 run:
 	$(GO) run ./cmd/manager $(ARGS)
