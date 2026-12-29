@@ -99,7 +99,14 @@ This section applies only if zero is accepted. Suspension would use Deployment s
 | No owned Pods remain | Report suspended with `Ready=False`. Never treat zero available out of zero desired as a successful rollout. Do not report a rollout deadline failure for an intentionally stopped workload. |
 | Service and Ingress | Retain resources required by the routing spec and preserve Service allocations. Once endpoints drain, there are no ready backends. Routes and certificates can remain visible and may still incur costs. Suspension is not network isolation or an access revocation mechanism. |
 | Image, inline configuration or shared inputs change | Validate and store spec updates normally. Keep the workload at zero. Defer activation and new snapshot allocation. Shared changes are resolved from current sources on resume. Preserve existing immutable snapshots and any pending intent until safe cleanup is proven. |
-| Resume at a positive count | Resolve the latest image policy and effective environment. Recheck any pending intent against the current inputs. Never activate an obsolete or incomplete snapshot. Verify dependencies and snapshot ownership before allowing any positive replicas. If blocked, keep zero and report the obstacle for the new generation. Otherwise apply the current template and requested count in a single Deployment write. Require fresh rollout evidence before reporting readiness. |
+| Resume at a positive count | Keep the workload at zero until the drain and template checks below pass. Report the new generation as unready while waiting. A missing dependency keeps the workload stopped. |
+
+**Resume after scaling to zero.** A positive request can arrive while a suspended rollout is still draining. Once the Deployment has been set to zero, use the following sequence even if the Operator restarts. A zero request superseded before any scale-down was applied need not interrupt the running workload.
+
+1. Wait until the Deployment controller has observed the zero-count generation, all owned ReplicaSets have zero desired and observed replicas and no owned Pods remain, including terminating Pods. Check the ownership chain and current state. An old ReplicaSet that is still active could receive replicas during proportional scaling.
+2. Resolve the latest image policy and effective environment. Verify dependencies, snapshot ownership and contents. Recheck pending intent against the current inputs. Never activate an obsolete or incomplete snapshot. Apply the desired strategy and template with the count still at zero. An Application created at zero with no Deployment can use ordinary initial creation after successful dependency resolution because it has no old ReplicaSets to scale.
+3. Wait for Kubernetes to observe the current Deployment generation and identify the owned ReplicaSet matching the desired template at zero. Confirm the drain still holds. Recheck the Application, inputs and template. If the target changed, repeat resolution at zero. If any check fails, keep zero and report the obstacle.
+4. Update only the Deployment count using the verified resource version. On conflict, reread and reassess. Observe the resulting workload before reporting readiness. Once scaling succeeds, ordinary reconciliation handles later changes.
 
 A suspended workload consumes no application-container CPU or memory after its Pods terminate. The Application, Deployment, retained ReplicaSets, configuration objects and any configured networking or certificate resources still consume storage or infrastructure. Secrets remain subject to the same access controls. A restart during suspension must recover the zero target from Kubernetes and must not activate a stale pending revision.
 
@@ -252,6 +259,8 @@ else if suspension is supported and requested:
     verify ownership and scale any existing Deployment to zero
     reconcile routing and observe Pod termination
     report stopping or suspended, or the current obstacle
+else if suspension is supported and the Deployment is at zero:
+    verify drain and prepare the current target at zero before scaling up
 else:
     resolve dependencies and calculate the desired resources
     if blocked: report the current failure and preserve protected resources
@@ -390,7 +399,7 @@ The [dependency appendix](appendices/dependencies.md) distinguishes Kubernetes c
 | Which mechanism rejects unknown or otherwise invalid opaque fields before storage? | The experiment used a structural schema, CEL and a temporary validating webhook. Production deployment requires TLS, bootstrap and availability checks. |
 | How are registry Secret existence/type and domain collisions surfaced? | Define the admission and runtime boundary, preserving pre-storage rejection of malformed fields and no mutation of foreign objects. |
 | Does the proposed image pull policy work on creation and update? | Verify the template policy and actual image IDs on a real cluster for each reference form. |
-| Which replica minimum and rollout defaults should be adopted? | Decide whether zero is supported. Exercise scaling, surge constraints, readiness, interrupted rollouts and replacement in a disposable cluster. |
+| Which replica minimum and rollout defaults should be adopted? | Decide whether zero is supported. Exercise scaling, surge constraints, readiness, interrupted rollouts and replacement in a disposable cluster. If zero is selected, resume during drain after a shared input change and verify the snapshot of every Pod started after resume, including across an Operator restart. |
 | Are the TLS redirect and issued-Secret proposals acceptable? | Validate routing and certificate cleanup behavior in a disposable cluster. |
 
 ## Module layout and verification
