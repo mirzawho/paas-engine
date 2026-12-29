@@ -26,8 +26,12 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/rest"
+	toolscache "k8s.io/client-go/tools/cache"
+	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 )
 
 type recordingReader struct {
@@ -38,6 +42,75 @@ type recordingReader struct {
 func (r *recordingReader) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 	r.keys = append(r.keys, key)
 	return r.Reader.Get(ctx, key, obj, opts...)
+}
+
+// Observe a real informer event with an empty queue, independent of startup
+// requests, controller retries and unrelated events. Exercise the same mapping
+// and reconciler as the manager, against the live API.
+func observeControl(t *testing.T, ctx context.Context, mgr ctrl.Manager, app *api.Application, deleted bool) func() {
+	t.Helper()
+	informer, err := mgr.GetCache().GetInformer(ctx, &api.ApplicationControl{}, cache.BlockUntilSynced(false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	observed := make(chan *api.ApplicationControl, 1)
+	collect := func(obj any) {
+		if tombstone, ok := obj.(toolscache.DeletedFinalStateUnknown); ok {
+			obj = tombstone.Obj
+		}
+		if c, ok := obj.(*api.ApplicationControl); ok && c.Name == api.ControlName(app.UID) {
+			select {
+			case observed <- c.DeepCopy():
+			default:
+			}
+		}
+	}
+	callbacks := toolscache.ResourceEventHandlerFuncs{AddFunc: collect}
+	if deleted {
+		callbacks = toolscache.ResourceEventHandlerFuncs{DeleteFunc: collect}
+	}
+	listener, err := informer.AddEventHandler(callbacks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return func() {
+		t.Helper()
+		defer informer.RemoveEventHandler(listener)
+		var c *api.ApplicationControl
+		select {
+		case c = <-observed:
+		case <-time.After(25 * time.Second):
+			t.Fatal("missing control event")
+		}
+		if c.Spec.ApplicationRef.UID != app.UID || c.Spec.Intent != api.IntentStopped {
+			t.Fatal("unexpected control identity or intent")
+		}
+		recorder := &recordingReader{Reader: mgr.GetAPIReader()}
+		reconciler := controller.ApplicationReconciler{Reader: recorder, Protected: func(context.Context) error { return nil }}
+		queue := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[ctrl.Request]())
+		defer queue.ShutDown()
+		if deleted {
+			reconciler.ControlEvents().Delete(ctx, event.DeleteEvent{Object: c}, queue)
+		} else {
+			reconciler.ControlEvents().Create(ctx, event.CreateEvent{Object: c}, queue)
+		}
+		if queue.Len() != 1 {
+			t.Fatalf("expected one request, got %d", queue.Len())
+		}
+		req, _ := queue.Get()
+		defer queue.Done(req)
+		if req.NamespacedName != client.ObjectKeyFromObject(app) {
+			t.Fatalf("unexpected request %v", req)
+		}
+		recorder.keys = nil
+		if _, err := reconciler.Reconcile(ctx, req); err != nil {
+			t.Fatal(err)
+		}
+		expected := []client.ObjectKey{req.NamespacedName, client.ObjectKeyFromObject(c)}
+		if !slices.Equal(recorder.keys, expected) {
+			t.Fatalf("unexpected control reconciliation reads %v", recorder.keys)
+		}
+	}
 }
 
 func TestNamespaces(t *testing.T) {
@@ -59,8 +132,7 @@ func TestNamespaces(t *testing.T) {
 	var appWatch, controlWatch io.ReadCloser
 	var interruptControl atomic.Bool
 	var reconnectAttempt, relisted atomic.Bool
-	var workerMapped, workerReconciled atomic.Bool
-	var workerPath, workerControlPath string
+
 	resumeControl := make(chan struct{})
 	controlReads := map[string]int{}
 	watchCount := 0
@@ -72,16 +144,6 @@ func TestNamespaces(t *testing.T) {
 		return managerTransport(func(req *http.Request) (*http.Response, error) {
 			if (req.URL.Path == "/api/v1/namespaces" || strings.HasPrefix(req.URL.Path, "/api/v1/namespaces/") && strings.Count(req.URL.Path, "/") == 4) && req.Method != http.MethodGet {
 				namespaceWrites.Add(1)
-			}
-			if req.Method == http.MethodGet && relisted.Load() {
-				mu.Lock()
-				if req.URL.Path == workerPath {
-					workerMapped.Store(true)
-				}
-				if req.URL.Path == workerControlPath && workerMapped.Load() {
-					workerReconciled.Store(true)
-				}
-				mu.Unlock()
 			}
 			if req.Method == http.MethodGet && strings.Contains(req.URL.Path, "/applicationcontrols/") {
 				mu.Lock()
@@ -144,10 +206,6 @@ func TestNamespaces(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	mu.Lock()
-	workerPath = "/apis/" + api.GroupVersion.String() + "/namespaces/" + worker.Namespace + "/applications/" + worker.Name
-	workerControlPath = "/apis/" + api.GroupVersion.String() + "/namespaces/" + api.SystemNamespace + "/applicationcontrols/" + api.ControlName(worker.UID)
-	mu.Unlock()
 	stopped := &api.ApplicationControl{ObjectMeta: metav1.ObjectMeta{Name: api.ControlName(a.UID), Namespace: api.SystemNamespace}, Spec: api.ApplicationControlSpec{ApplicationRef: api.ApplicationReference{Namespace: a.Namespace, Name: a.Name, UID: a.UID}, Intent: api.IntentStopped}}
 	if err := fixture.Create(ctx, stopped); err != nil {
 		t.Fatal(err)
@@ -292,9 +350,12 @@ func TestNamespaces(t *testing.T) {
 	if _, err := hooks.Create(ctx, reg, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	beforeResume := controlCount(worker)
+	recovered := observeControl(t, ctx, mgr, worker, false)
 	close(resumeControl)
-	poll(func() bool { return relisted.Load() && workerReconciled.Load() && controlCount(worker) > beforeResume })
+	recovered()
+	if !relisted.Load() {
+		t.Fatal("control event arrived without a fresh snapshot")
+	}
 	if err := hooks.Delete(ctx, reg.Name, metav1.DeleteOptions{}); err != nil {
 		t.Fatal(err)
 	}
@@ -317,11 +378,11 @@ func TestNamespaces(t *testing.T) {
 	}
 	// A control deletion must schedule the same live instance. Administrative
 	// fixture writes stay separate from the manager's read-only behavior.
-	beforeDelete := controlCount(a)
+	deleted := observeControl(t, ctx, mgr, a, true)
 	if err := fixture.Delete(ctx, stopped); err != nil {
 		t.Fatal(err)
 	}
-	poll(func() bool { return controlCount(a) > beforeDelete })
+	deleted()
 	if err := hooks.Delete(ctx, reg.Name, metav1.DeleteOptions{}); err != nil {
 		t.Fatal(err)
 	}

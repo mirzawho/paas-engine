@@ -78,8 +78,13 @@ func (r *ApplicationReconciler) controlRequests(ctx context.Context, obj client.
 	return []reconcile.Request{{NamespacedName: key}}
 }
 
+// ControlEvents maps each control event through the live identity check.
+func (r *ApplicationReconciler) ControlEvents() handler.EventHandler {
+	return handler.EnqueueRequestsFromMapFunc(r.controlRequests)
+}
+
 func (r *ApplicationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	// Multiple manager instances may run in one process in integration tests.
 	skipNameValidation := true
-	return ctrl.NewControllerManagedBy(mgr).WithOptions(runtimecontroller.Options{SkipNameValidation: &skipNameValidation}).For(&api.Application{}).Owns(&appsv1.Deployment{}).Watches(&api.ApplicationControl{}, handler.EnqueueRequestsFromMapFunc(r.controlRequests)).Complete(r)
+	return ctrl.NewControllerManagedBy(mgr).WithOptions(runtimecontroller.Options{SkipNameValidation: &skipNameValidation}).For(&api.Application{}).Owns(&appsv1.Deployment{}).Watches(&api.ApplicationControl{}, r.ControlEvents()).Complete(r)
 }
