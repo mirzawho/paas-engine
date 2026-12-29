@@ -57,7 +57,7 @@ k rollout status deployment/"$manager" --timeout=120s
 k logs "$pod" | jq -se --arg sha "$GIT_COMMIT" --arg arch "$ARCH" --arg date "$BUILD_DATE" \
   'any(.[]; .msg == "starting manager" and .build.gitCommit == $sha and .build.arch == $arch and .build.buildDate == $date and .build.version == "dev")'
 k create namespace project-demo
-if k create --dry-run=server -f config/samples/application_minimal.yaml 2>"$dir/denial"; then
+if kubectl --kubeconfig "$KUBECONFIG" --context "kind-$cluster" -n project-demo create --dry-run=server -f config/samples/application_minimal.yaml 2>"$dir/denial"; then
   echo 'Expected admission to reject a user without the provisioner role' >&2
   exit 1
 fi

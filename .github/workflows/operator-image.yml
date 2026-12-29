@@ -4,18 +4,16 @@ on:
   pull_request:
     paths:
       - .github/workflows/operator-image.yml
-      - modules/operator/Dockerfile
-      - modules/operator/.dockerignore
-      - modules/operator/Makefile
-      - modules/operator/cmd/manager/**
-      - modules/operator/internal/buildinfo/**
-      - modules/operator/tests/image/**
+      - modules/operator/**
+      - '!modules/operator/**/*_test.go'
+      - '!modules/operator/tests/integration/**'
+      - '!modules/operator/tests/testdata/**'
 
 permissions:
   contents: read
 
 concurrency:
-  group: operator-image-${{ github.event.pull_request.number }
+  group: operator-image-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
