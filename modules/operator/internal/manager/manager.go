@@ -6,10 +6,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	appsv1 "k8s.io/api/apps/v1"
+	"k8s.io/apimachinery/pkg/watch"
+	toolscache "k8s.io/client-go/tools/cache"
 	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
+	"sync/atomic"
 	"time"
 
 	api "github.com/mirzawho/paas-engine/modules/operator/api/v1alpha1"
@@ -59,7 +63,44 @@ func Protection(ctx context.Context, reader client.Reader, dir string) error {
 	return nil
 }
 
+// HasSynced only establishes initial synchronization. The informer still
+// owns watches and retries. Track the latest attempt for each required kind
+// so a failed reconnect cannot leave readiness permanently true.
+type watchState struct {
+	apps, controls, deployments atomic.Bool
+}
+
+func (s *watchState) newInformer(lw toolscache.ListerWatcher, obj runtime.Object, period time.Duration, indexers toolscache.Indexers) toolscache.SharedIndexInformer {
+	var active *atomic.Bool
+	switch obj.(type) {
+	case *api.Application:
+		active = &s.apps
+	case *api.ApplicationControl:
+		active = &s.controls
+	case *appsv1.Deployment:
+		active = &s.deployments
+	default:
+		return toolscache.NewSharedIndexInformer(lw, obj, period, indexers)
+	}
+	return toolscache.NewSharedIndexInformer(s.observe(lw, active), obj, period, indexers)
+}
+
+func (s *watchState) observe(lw toolscache.ListerWatcher, active *atomic.Bool) *toolscache.ListWatch {
+	original := toolscache.ToListerWatcherWithContext(lw)
+	return &toolscache.ListWatch{
+		ListWithContextFunc: original.ListWithContext,
+		WatchFuncWithContext: func(ctx context.Context, opts metav1.ListOptions) (watch.Interface, error) {
+			w, err := original.WatchWithContext(ctx, opts)
+			active.Store(err == nil)
+			return w, err
+		},
+	}
+}
+
 func New(cfg *rest.Config, o config.Options) (ctrl.Manager, error) {
+	if cfg == nil {
+		return nil, errors.New("Kubernetes configuration is required")
+	}
 	if err := o.Validate(); err != nil {
 		return nil, err
 	}
@@ -78,9 +119,10 @@ func New(cfg *rest.Config, o config.Options) (ctrl.Manager, error) {
 	if err != nil {
 		return nil, fmt.Errorf("configure admission: %w", err)
 	}
+	watches := &watchState{}
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
 		Scheme: s, WebhookServer: server,
-		Cache:                  cache.Options{ByObject: map[client.Object]cache.ByObject{&api.ApplicationControl{}: {Namespaces: map[string]cache.Config{api.SystemNamespace: {}}}}},
+		Cache:                  cache.Options{NewInformer: watches.newInformer, ByObject: map[client.Object]cache.ByObject{&api.ApplicationControl{}: {Namespaces: map[string]cache.Config{api.SystemNamespace: {}}}}},
 		HealthProbeBindAddress: o.HealthAddress, Metrics: metricsserver.Options{BindAddress: "0"},
 		LeaderElection: o.LeaderElection, LeaderElectionID: o.LeaderElectionID, LeaderElectionNamespace: o.LeaderElectionNamespace,
 		LeaderElectionResourceLock: "leases", GracefulShutdownTimeout: &o.ShutdownTimeout,
@@ -98,16 +140,20 @@ func New(cfg *rest.Config, o config.Options) (ctrl.Manager, error) {
 	if err != nil {
 		return nil, fmt.Errorf("create control informer: %w", err)
 	}
+	deployments, err := mgr.GetCache().GetInformer(context.Background(), &appsv1.Deployment{}, cache.BlockUntilSynced(false))
+	if err != nil {
+		return nil, fmt.Errorf("create deployment informer: %w", err)
+	}
 	protected := func(ctx context.Context) error {
-		if !apps.HasSynced() || !controls.HasSynced() {
-			return errors.New("cache not synchronized")
+		if !apps.HasSynced() || !controls.HasSynced() || !deployments.HasSynced() || !watches.apps.Load() || !watches.controls.Load() || !watches.deployments.Load() {
+			return errors.New("required cache or watch is unavailable")
 		}
 		if err := tlsReady(nil); err != nil {
 			return err
 		}
 		return Protection(ctx, reader, o.CertDir)
 	}
-	if err := (&controller.ApplicationReconciler{Client: mgr.GetClient(), Protected: protected}).SetupWithManager(mgr); err != nil {
+	if err := (&controller.ApplicationReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Protected: protected}).SetupWithManager(mgr); err != nil {
 		return nil, err
 	}
 	if err := mgr.AddHealthzCheck("process", healthz.Ping); err != nil {

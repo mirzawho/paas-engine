@@ -5,6 +5,7 @@ import (
 	"time"
 
 	api "github.com/mirzawho/paas-engine/modules/operator/api/v1alpha1"
+	appsv1 "k8s.io/api/apps/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -16,6 +17,7 @@ import (
 
 type ApplicationReconciler struct {
 	Client    client.Client
+	Reader    client.Reader
 	Protected func(context.Context) error
 }
 
@@ -24,11 +26,11 @@ func (r *ApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
 	}
 	var app api.Application
-	if err := r.Client.Get(ctx, req.NamespacedName, &app); err != nil {
+	if err := r.Reader.Get(ctx, req.NamespacedName, &app); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	var control api.ApplicationControl
-	err := r.Client.Get(ctx, types.NamespacedName{Namespace: api.SystemNamespace, Name: api.ControlName(app.UID)}, &control)
+	err := r.Reader.Get(ctx, types.NamespacedName{Namespace: api.SystemNamespace, Name: api.ControlName(app.UID)}, &control)
 	if apierrors.IsNotFound(err) {
 		return ctrl.Result{}, nil
 	}
@@ -47,7 +49,7 @@ func (r *ApplicationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	// Multiple manager instances may run in one process in integration tests.
 	// Metrics are disabled, so the global metric-name collision check is irrelevant.
 	skipNameValidation := true
-	return ctrl.NewControllerManagedBy(mgr).WithOptions(runtimecontroller.Options{SkipNameValidation: &skipNameValidation}).For(&api.Application{}).Watches(&api.ApplicationControl{}, handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
+	return ctrl.NewControllerManagedBy(mgr).WithOptions(runtimecontroller.Options{SkipNameValidation: &skipNameValidation}).For(&api.Application{}).Owns(&appsv1.Deployment{}).Watches(&api.ApplicationControl{}, handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
 		c, ok := obj.(*api.ApplicationControl)
 		if !ok || c.Namespace != api.SystemNamespace {
 			return nil

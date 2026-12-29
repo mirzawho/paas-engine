@@ -1,13 +1,25 @@
 package integration
 
 import (
+	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"errors"
+	admission "k8s.io/api/admission/v1"
+	appsv1 "k8s.io/api/apps/v1"
+	auth "k8s.io/api/authentication/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/rest"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -116,8 +128,78 @@ func TestManagerSignal(t *testing.T) {
 	}
 }
 
+func checkManagerAdmission(t *testing.T, ctx context.Context, o config.Options, ca []byte, app *api.Application) {
+	t.Helper()
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(ca) {
+		t.Fatal("invalid fixture certificate")
+	}
+	transport := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, ServerName: webhook.ServiceDNS, MinVersion: tls.VersionTLS12}}
+	defer transport.CloseIdleConnections()
+	c := &http.Client{Transport: transport, Timeout: 5 * time.Second}
+	address := "https://" + net.JoinHostPort(o.AdmissionHost, strconv.Itoa(o.AdmissionPort)) + webhook.Path
+	control := api.ApplicationControl{TypeMeta: metav1.TypeMeta{APIVersion: api.GroupVersion.String(), Kind: "ApplicationControl"}, ObjectMeta: metav1.ObjectMeta{Namespace: api.SystemNamespace, Name: api.ControlName(app.UID)}, Spec: api.ApplicationControlSpec{ApplicationRef: api.ApplicationReference{Namespace: app.Namespace, Name: app.Name, UID: app.UID}, Intent: api.IntentRunning}}
+	check := func(group string, allow bool) {
+		t.Helper()
+		raw, err := json.Marshal(control)
+		if err != nil {
+			t.Fatal(err)
+		}
+		review := admission.AdmissionReview{TypeMeta: metav1.TypeMeta{APIVersion: "admission.k8s.io/v1", Kind: "AdmissionReview"}, Request: &admission.AdmissionRequest{
+			UID: "test-request", Kind: metav1.GroupVersionKind{Group: api.GroupVersion.Group, Version: api.GroupVersion.Version, Kind: "ApplicationControl"},
+			Resource:  metav1.GroupVersionResource{Group: api.GroupVersion.Group, Version: api.GroupVersion.Version, Resource: "applicationcontrols"},
+			Namespace: control.Namespace, Name: control.Name, Operation: admission.Create, UserInfo: auth.UserInfo{Username: "fixture", Groups: []string{group}}, Object: runtime.RawExtension{Raw: raw},
+		}}
+		payload, err := json.Marshal(review)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, address, bytes.NewReader(payload))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		response, err := c.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		var result admission.AdmissionReview
+		if err := json.NewDecoder(response.Body).Decode(&result); err != nil {
+			t.Fatal(err)
+		}
+		if result.Response == nil || result.Response.UID != review.Request.UID || result.Response.Allowed != allow {
+			t.Fatal("unexpected manager admission response")
+		}
+	}
+	check(webhook.Provisioners, true)
+	check(webhook.Writers, false)
+	control.Spec.ApplicationRef.UID = "old-uid"
+	control.Name = api.ControlName(control.Spec.ApplicationRef.UID)
+	check(webhook.Provisioners, false)
+}
+
+type managerTransport func(*http.Request) (*http.Response, error)
+
+func (f managerTransport) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+func observeReads(cfg *rest.Config, count *atomic.Int32, blocked *atomic.Bool) *rest.Config {
+	copy := rest.CopyConfig(cfg)
+	copy.Wrap(func(base http.RoundTripper) http.RoundTripper {
+		return managerTransport(func(req *http.Request) (*http.Response, error) {
+			if strings.HasSuffix(req.URL.Path, "/applications/observed") {
+				count.Add(1)
+			}
+			if blocked != nil && req.Method == http.MethodGet && strings.HasSuffix(req.URL.Path, "/applicationcontrols") && blocked.Load() {
+				return nil, errors.New("fixture control cache unavailable")
+			}
+			return base.RoundTrip(req)
+		})
+	})
+	return copy
+}
 func TestManager(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 65*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	defer cancel()
 	_, cfg, kube := startAPI(t, "../../config/crd/bases")
 	for _, ns := range []string{api.SystemNamespace, "other"} {
@@ -137,8 +219,15 @@ func TestManager(t *testing.T) {
 	if _, err := operatormanager.New(cfg, missingCert); err == nil {
 		t.Fatal("missing serving certificate accepted")
 	}
-	mgr, err := operatormanager.New(cfg, o)
+	var primary, standby atomic.Int32
+	var blocked atomic.Bool
+	blocked.Store(true)
+	mgr, err := operatormanager.New(observeReads(cfg, &primary, &blocked), o)
 	if err != nil {
+		t.Fatal(err)
+	}
+	app := &api.Application{ObjectMeta: metav1.ObjectMeta{Name: "observed", Namespace: "other"}, Spec: api.ApplicationSpec{Image: "nginx", Resources: api.Resources{Requests: api.Quantities{CPU: "100m", Memory: "64Mi"}, Limits: api.Quantities{CPU: "100m", Memory: "64Mi"}}}}
+	if err := mgr.GetClient().Create(ctx, app); err != nil {
 		t.Fatal(err)
 	}
 	// Seed controls outside and inside the installation namespace before protection is registered.
@@ -204,7 +293,13 @@ func TestManager(t *testing.T) {
 	if _, err := kube.AdmissionregistrationV1().ValidatingWebhookConfigurations().Create(ctx, registration, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
+	if status("/readyz") == http.StatusOK {
+		t.Fatal("ready despite blocked control cache")
+	}
+	blocked.Store(false)
 	poll(func() bool { return status("/readyz") == http.StatusOK })
+	checkManagerAdmission(t, ctx, o, ca, app)
+	poll(func() bool { return primary.Load() > 0 })
 	hooks := kube.AdmissionregistrationV1().ValidatingWebhookConfigurations()
 	live, err := hooks.Get(ctx, registration.Name, metav1.GetOptions{})
 	if err != nil {
@@ -241,7 +336,7 @@ func TestManager(t *testing.T) {
 	o2 := o
 	o2.AdmissionPort = freePort(t)
 	o2.HealthAddress = net.JoinHostPort("127.0.0.1", strconv.Itoa(freePort(t)))
-	second, err := operatormanager.New(cfg, o2)
+	second, err := operatormanager.New(observeReads(cfg, &standby, nil), o2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -269,6 +364,15 @@ func TestManager(t *testing.T) {
 		t.Fatal("two managers acquired one lease")
 	case <-time.After(time.Second):
 	}
+	before := primary.Load()
+	dep := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "owned", Namespace: app.Namespace, OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(app, api.GroupVersion.WithKind("Application"))}}, Spec: appsv1.DeploymentSpec{Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "owned"}}, Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "owned"}}, Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "app", Image: "nginx"}}}}}}
+	if err := mgr.GetClient().Create(ctx, dep); err != nil {
+		t.Fatal(err)
+	}
+	poll(func() bool { return primary.Load() > before })
+	if standby.Load() != 0 {
+		t.Fatal("standby reconciled before election")
+	}
 	if err := kube.AdmissionregistrationV1().ValidatingWebhookConfigurations().Delete(ctx, registration.Name, metav1.DeleteOptions{}); err != nil {
 		t.Fatal(err)
 	}
@@ -287,5 +391,13 @@ func TestManager(t *testing.T) {
 	case <-second.Elected():
 	case <-time.After(30 * time.Second):
 		t.Fatal("standby did not acquire the expired Lease")
+	}
+
+	if _, err := hooks.Create(ctx, registration, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	poll(func() bool { return standby.Load() > 0 })
+	if err := hooks.Delete(ctx, registration.Name, metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
 	}
 }
