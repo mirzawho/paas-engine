@@ -4,6 +4,8 @@ package webhook
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"net/http"
 	"reflect"
 	"slices"
 	"unicode/utf8"
@@ -128,11 +130,16 @@ func (h Handler) validateControl(ctx context.Context, req admission.Request) adm
 			return admission.Denied("only control intent may change")
 		}
 	}
+	unavailable := errors.New("application identity unavailable")
 	if h.Reader == nil {
-		return admission.Denied("application identity unavailable")
+		return admission.Errored(http.StatusServiceUnavailable, unavailable)
 	}
 	var app api.Application
-	if err := h.Reader.Get(ctx, client.ObjectKey{Namespace: ref.Namespace, Name: ref.Name}, &app); err != nil || app.UID != ref.UID || !app.DeletionTimestamp.IsZero() {
+	err := h.Reader.Get(ctx, client.ObjectKey{Namespace: ref.Namespace, Name: ref.Name}, &app)
+	if err != nil && !apierrors.IsNotFound(err) {
+		return admission.Errored(http.StatusServiceUnavailable, unavailable)
+	}
+	if err != nil || app.UID != ref.UID || !app.DeletionTimestamp.IsZero() {
 		return admission.Denied("current application identity could not be verified")
 	}
 	return admission.Allowed("")
