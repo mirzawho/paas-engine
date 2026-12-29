@@ -4,10 +4,16 @@ ENVTEST := sigs.k8s.io/controller-runtime/tools/setup-envtest@v0.25.3
 INDEX := https://raw.githubusercontent.com/kubernetes-sigs/controller-tools/9fc0e5d79909a49a48698ca4fd58cc144afb195b/envtest-releases.yaml
 KUSTOMIZE := sigs.k8s.io/kustomize/kustomize/v5@v5.8.3
 SCHEMA := ./tests/integration/v1alpha1
+API := ./api/v1alpha1
+CRDS := ./config/crd/bases
 
-.PHONY: generate tools check test-integration
+.PHONY: generate manifests tools check test-integration
 generate:
+	$(GO) run $(CONTROLLER_GEN) object paths=$(API)
 	$(GO) run $(CONTROLLER_GEN) object crd paths=$(SCHEMA) output:crd:dir=$(SCHEMA)
+
+manifests:
+	$(GO) run $(CONTROLLER_GEN) crd paths=$(API) output:crd:dir=$(CRDS)
 
 tools:
 	$(GO) run $(CONTROLLER_GEN) --version
@@ -19,13 +25,15 @@ check:
 	$(GO) mod verify
 	$(GO) vet ./...
 	$(GO) test ./tests/integration -run '^TestInputParsing$$' -count=1
-	$(MAKE) generate
-	git diff --exit-code -- $(SCHEMA)
+	$(GO) test ./api/v1alpha1 -count=1
+	$(MAKE) generate manifests
+	git diff --exit-code -- $(SCHEMA) $(API)/zz_generated.deepcopy.go $(CRDS)
+	$(GO) run $(KUSTOMIZE) build config/crd >/dev/null
 	$(MAKE) test-integration
 
 test-integration:
 	@assets="$$($(GO) run $(ENVTEST) use --index $(INDEX) -p path 1.37.0)" && \
-		KUBEBUILDER_ASSETS="$$assets" $(GO) test ./tests/integration -run '^TestSchemaSpike$$' -count=1 -timeout=3m
+		KUBEBUILDER_ASSETS="$$assets" $(GO) test ./tests/integration -run '^(TestSchemaSpike|TestApplicationAPI)$$' -count=1 -timeout=3m
 
 # Optional developer binaries live outside the module dependency graph.
 DEV_BIN := $(abspath ../../.tools/bin)

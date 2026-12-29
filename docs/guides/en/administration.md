@@ -1,6 +1,6 @@
 # Administrative provisioning, Stop and Start
 
-This procedure describes the accepted design for a future installation. No runnable Operator or control API exists today. The [Application guide](README.md) covers configuration. The [lifecycle contract](../../papers/yellow-paper.md#application-lifecycle) defines the required execution behavior.
+This procedure describes the accepted design for a future installation. The control schema exists, but no runnable Operator or protected installation exists today. The [Application guide](README.md) covers configuration. The [lifecycle contract](../../papers/yellow-paper.md#application-lifecycle) defines the required execution behavior.
 
 ## Provision a new instance
 

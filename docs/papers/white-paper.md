@@ -4,7 +4,7 @@
 
 PaaS Engine defines a small application interface for running existing container images on Kubernetes. An application author describes the workload, its configuration and how it should be reached. An Operator translates that intent into Kubernetes resources and reports whether the requested version is running. Kubernetes remains responsible for executing the workload and storing its state.
 
-This paper describes the intended system. The repository contains contract examples and API-server experiments. There is no runnable Operator or release. The [Yellow Paper](yellow-paper.md) distinguishes the accepted design from experimental evidence and its limits.
+This paper describes the intended system. The repository contains baseline API types, generated CRDs, contract examples and API-server experiments. There is no runnable Operator or release. The [Yellow Paper](yellow-paper.md) distinguishes the accepted design from experimental evidence and its limits.
 
 ## The deployment problem
 

@@ -7,7 +7,7 @@ This paper defines the intended behavior of the Application Operator. The [White
 | Accepted or required | A product constraint. An implementation must satisfy it. |
 | Proposed or pending | A candidate rule, default or mechanism awaiting a decision. Examples that use it do not settle the choice. |
 | Experimental | A result observed for specific inputs on the disposable Kubernetes 1.37.0 API server. |
-| Implemented | The repository contains synthetic fixtures, a test schema, a test admission handler and integration tests. No controller, installable API or production webhook exists. |
+| Implemented | The repository contains baseline Go types, generated CRDs, synthetic fixtures, test admission handlers and integration tests. No controller, supported installation or production webhook exists. |
 
 The API describes a single application container using an existing image. Kubernetes stores configuration and protected lifecycle intent separately. The Operator manages the resources needed to realize it. The public interface excludes raw Deployment, Service, Ingress, image pull secret, probe and rollout objects.
 
@@ -70,6 +70,12 @@ metadata:
 | Effective environment | The selected text and sensitivity of each key after resolving ordered sources and inline entries. |
 | Configuration revision | An immutable snapshot of that environment with an opaque identity. It can be shared by multiple rollouts of the same Application. |
 | Target rollout | The Deployment transition to the desired Pod template, including its configuration references. A change to a shared source can change this target without changing the Application generation. |
+
+## Baseline API coverage
+
+The [generated CRDs](../../modules/operator/config/crd/bases/paas.mhmirzaei.ir_applications.yaml) and [control schema](../../modules/operator/config/crd/bases/paas.mhmirzaei.ir_applicationcontrols.yaml) define the current namespaced API. The [minimal example](../../modules/operator/config/samples/application_minimal.yaml) uses only image and resources. The baseline also represents optional port, the Application status subresource and the control binding and intent. The field table below specifies the complete intended interface. Add future fields with their behavior.
+
+The baseline preserves unknown input and explicit null ports for raw admission checks. The structural schema alone cannot reject these inputs. Use only a protected installation with strict admission and manager wiring. The [integration test](../../modules/operator/tests/integration/application_api_test.go) uses a disposable API server and a test-only admission boundary. It checks status, independent generations, binding immutability and selected authorization denials. It does not install production enforcement or execute workloads.
 
 ## Field table and decision state
 
@@ -603,7 +609,7 @@ Verify that the Operator contains no pricing, credit, payment or accounting logi
 
 ## Module layout and verification
 
-The only Go module is `modules/operator`. The current experiment lives in `tests/integration` and `tests/testdata/contracts`. This is the planned layout. Create directories only when they have real responsibilities.
+The only Go module is `modules/operator`. The current experiment lives in `tests/integration` and `tests/testdata/contracts`. The baseline API and generated CRDs live in `api/v1alpha1` and `config/crd`. The remaining layout is planned. Create directories only when they have real responsibilities.
 
 ```text
 modules/operator/
