@@ -393,6 +393,19 @@ func TestOwnershipProtectedControl(t *testing.T) {
 	if err := owner.CleanupOrphanControl(ctx, actors.manager, actors.admin, control.Name); !apierrors.IsForbidden(err) {
 		t.Fatalf("management delete should be forbidden: %v", err)
 	}
+	// Interrupt cleanup of the orphan left by recovered provisioning. A
+	// concurrent delete must not cause a destructive retry.
+	race := &ownershipRaceClient{Client: actors.operator}
+	race.beforeDelete = func() {
+		// A concurrent cleanup already succeeded. An interrupted worker must
+		// recover by re-reading rather than assuming success from its own call.
+		if err := actors.operator.Delete(ctx, &recovered, client.Preconditions{UID: &recovered.UID, ResourceVersion: &recovered.ResourceVersion}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := owner.CleanupOrphanControl(ctx, race, actors.operator, control.Name); err != nil {
+		t.Fatal(err)
+	}
 	if err := owner.CleanupOrphanControl(ctx, actors.operator, actors.operator, control.Name); err != nil {
 		t.Fatalf("operator cleanup: %v", err)
 	}

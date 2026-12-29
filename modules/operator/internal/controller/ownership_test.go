@@ -32,6 +32,15 @@ func TestResourceName(t *testing.T) {
 	if a == b || a == d {
 		t.Fatal("collision")
 	}
+	long := strings.Repeat("x", 62)
+	x, err := ResourceName(long+"a", "deployment")
+	if err != nil {
+		t.Fatal(err)
+	}
+	y, err := ResourceName(long+"b", "deployment")
+	if err != nil || x == y {
+		t.Fatal("truncated name collision")
+	}
 	if _, err := ResourceName("valid", "invalid.role"); err == nil {
 		t.Fatal("invalid role accepted")
 	}
@@ -39,8 +48,21 @@ func TestResourceName(t *testing.T) {
 func TestSelector(t *testing.T) {
 	app := &api.Application{ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns", UID: "123"}}
 	before := SelectorLabels(app)
+	name, err := ResourceName(app.Name, "deployment")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The baseline API exposes only image, resources and port. The naming and
+	// selector helpers take no workload settings, including future replica/env fields.
+	port := int32(8080)
+	app.Spec.Port = &port
+	app.Spec.Resources.Requests.CPU = "200m"
+	app.Spec.Resources.Limits.Memory = "256Mi"
 	app.Spec.Image = "changed"
 	app.Generation = 42
+	if updated, err := ResourceName(app.Name, "deployment"); err != nil || updated != name {
+		t.Fatal("spec update changed child name")
+	}
 	if !reflect.DeepEqual(before, SelectorLabels(app)) {
 		t.Fatal("selector changed")
 	}
