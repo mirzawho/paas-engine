@@ -1,0 +1,39 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: paas-engine-operator
+  namespace: paas-engine-system
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: paas-engine-operator
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: paas-engine-operator
+    spec:
+      serviceAccountName: paas-engine-operator
+      terminationGracePeriodSeconds: 40
+      containers:
+        - name: manager
+          # The installation bundle supplies an actual published image.
+          command: ["/manager"]
+          args: ["--admission-cert-dir=/var/run/paas-engine/admission"]
+          ports:
+            - name: admission
+              containerPort: 9443
+            - name: health
+              containerPort: 8081
+          livenessProbe:
+            httpGet: {path: /healthz, port: health}
+          readinessProbe:
+            httpGet: {path: /readyz, port: health}
+          volumeMounts:
+            - name: admission
+              mountPath: /var/run/paas-engine/admission
+              readOnly: true
+      volumes:
+        - name: admission
+          secret:
+            secretName: paas-engine-webhook-tls

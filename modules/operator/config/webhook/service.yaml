@@ -4,6 +4,8 @@ metadata:
   name: paas-engine-webhook
   namespace: paas-engine-system
 spec:
+  # Registration is required for Pod readiness; publish the TLS listener first.
+  publishNotReadyAddresses: true
   selector:
     app.kubernetes.io/name: paas-engine-operator
   ports:
