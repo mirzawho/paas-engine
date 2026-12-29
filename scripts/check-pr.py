@@ -32,6 +32,20 @@ def only(page, field):
     return page[field][0]
 
 
+def current_run(pr):
+    head = pr["head"]["sha"]
+    page = api(f"actions/workflows/{WORKFLOW}/runs?head_sha={head}&event=pull_request&per_page=100")
+    runs = page["workflow_runs"]
+    require(page["total_count"] == len(runs), "incomplete workflow run list")
+    candidates = [r for r in runs if any(item["number"] == pr["number"] for item in r["pull_requests"])]
+    require(candidates, "missing PR workflow run")
+    # A rerun keeps its run number and advances the attempt. Never fall back to an older success.
+    latest = max(r["run_number"] for r in candidates)
+    matches = [r for r in candidates if r["run_number"] == latest]
+    require(len(matches) == 1, "ambiguous latest workflow run")
+    return matches[0]
+
+
 def verify_workflow(file):
     require(file["type"] == "file" and file["encoding"] == "base64", "invalid workflow file")
     contents = base64.b64decode(file["content"])
@@ -45,17 +59,18 @@ def verify_ci(pr, run, checks, jobs):
             and run["repository"]["id"] == run["head_repository"]["id"] == REPOSITORY
             and run["head_branch"] == pr["head"]["ref"]
             and [p["number"] for p in run["pull_requests"]] == [pr["number"]], "unexpected run")
-    matches = [c for c in checks if c["name"] == JOB]
-    require(len(matches) == 1, "missing or ambiguous required check")
     recorded = run["pull_requests"][0]
     require(recorded["base"]["ref"] == "main" and recorded["base"]["sha"] == pr["base"]["sha"]
             and recorded["head"]["sha"] == head, "stale run base or head")
-    check = matches[0]
     job = only(jobs, "jobs")
+    matches = [c for c in checks if c["name"] == JOB and c["url"] == job["check_run_url"]]
+    require(len(matches) == 1, "missing or ambiguous required check")
+    check = matches[0]
     require(check["head_sha"] == job["head_sha"] == head
             and check["app"]["id"] == APP and check["app"]["slug"] == "github-actions"
             and job["name"] == JOB and job["run_id"] == run["id"]
-            and job["check_run_url"] == check["url"]
+            and job["run_attempt"] == run["run_attempt"]
+            and check["check_suite"]["id"] == run["check_suite_id"]
             and check["details_url"] == f"{run['html_url']}/job/{job['id']}", "unexpected check")
     for result in (run, job, check):
         require(result["status"] == "completed" and result["conclusion"] == "success",
@@ -89,11 +104,11 @@ def check_pr(number, base, head):
     pr = api(f"pulls/{number}")
     verify_pr(pr, number, base, head)
     verify_workflow(api(f"contents/{WORKFLOW_PATH}?ref={head}"))
-    run = only(api(f"actions/workflows/{WORKFLOW}/runs?head_sha={head}&event=pull_request"),
-               "workflow_runs")
+    run = current_run(pr)
     checks = api(f"commits/{head}/check-runs?filter=all&per_page=100")
     require(checks["total_count"] == len(checks["check_runs"]), "incomplete check list")
-    verify_ci(pr, run, checks["check_runs"], api(f"actions/runs/{run['id']}/jobs?per_page=100"))
+    jobs = api(f"actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs?per_page=100")
+    verify_ci(pr, run, checks["check_runs"], jobs)
     verify_protection(api("branches/main/protection"))
     query = ('{repository(owner:"mirzawho",name:"paas-engine"){pullRequest(number:%d)'
              '{reviewDecision reviewThreads(first:100){totalCount nodes{isResolved}}}}}' % number)
@@ -106,6 +121,10 @@ def check_pr(number, base, head):
             and all(t["isResolved"] for t in threads["nodes"]), "incomplete or unresolved review")
     main = api("branches/main")
     require(main["protected"] and main["commit"]["sha"] == base, "stale or unprotected main")
+    latest = current_run(pr)
+    require((latest["id"], latest["run_attempt"]) == (run["id"], run["run_attempt"])
+            and latest["status"] == "completed" and latest["conclusion"] == "success",
+            "workflow changed during verification")
     verify_pr(api(f"pulls/{number}"), number, base, head)
     print(f"PR {number} base {base} head {head} workflow {WORKFLOW} run {run['id']} "
           f"attempt {run['run_attempt']} passed remote checks only")
