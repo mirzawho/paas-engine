@@ -1,0 +1,98 @@
+package integration
+
+import (
+	"context"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	api "github.com/mirzawho/paas-engine/modules/operator/api/v1alpha1"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+)
+
+// Exercise the real handler and serving trust on a disposable API server.
+func TestApplicationAdmission(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+	defer cancel()
+	actors := startAdmission(t, ctx)
+	c := actors.writer
+	app := &api.Application{ObjectMeta: metav1.ObjectMeta{Name: "app", Namespace: "admission-test"}, Spec: api.ApplicationSpec{
+		Image: "nginx:example-missing-tag", Resources: api.Resources{Requests: api.Quantities{CPU: "0.1", Memory: "64Mi"}, Limits: api.Quantities{CPU: "100m", Memory: "64Mi"}},
+	}}
+	if err := actors.provisioner.Create(ctx, app); err != nil {
+		t.Fatal(err)
+	}
+	original := app.DeepCopy()
+	for name, mutate := range map[string]func(*unstructured.Unstructured){
+		"cpu below minimum": func(o *unstructured.Unstructured) {
+			_ = unstructured.SetNestedField(o.Object, "99m", "spec", "resources", "requests", "cpu")
+		},
+		"memory below minimum": func(o *unstructured.Unstructured) {
+			_ = unstructured.SetNestedField(o.Object, "63Mi", "spec", "resources", "requests", "memory")
+		},
+		"invalid quantity": func(o *unstructured.Unstructured) {
+			_ = unstructured.SetNestedField(o.Object, "secret-invalid", "spec", "resources", "requests", "memory")
+		},
+		"null memory": func(o *unstructured.Unstructured) {
+			_ = unstructured.SetNestedField(o.Object, nil, "spec", "resources", "requests", "memory")
+		},
+		"missing cpu": func(o *unstructured.Unstructured) {
+			unstructured.RemoveNestedField(o.Object, "spec", "resources", "requests", "cpu")
+		},
+		"invalid image": func(o *unstructured.Unstructured) {
+			_ = unstructured.SetNestedField(o.Object, "invalid image", "spec", "image")
+		},
+		"inverted": func(o *unstructured.Unstructured) {
+			_ = unstructured.SetNestedField(o.Object, "99m", "spec", "resources", "limits", "cpu")
+		},
+		"null port": func(o *unstructured.Unstructured) { _ = unstructured.SetNestedField(o.Object, nil, "spec", "port") },
+		"lifecycle": func(o *unstructured.Unstructured) {
+			_ = unstructured.SetNestedField(o.Object, "running", "spec", "state")
+		},
+		"removed classifier": func(o *unstructured.Unstructured) {
+			_ = unstructured.SetNestedField(o.Object, []any{map[string]any{"name": "K", "secret": true, "value": "secret-invalid"}}, "spec", "env")
+		},
+		"future field":    func(o *unstructured.Unstructured) { _ = unstructured.SetNestedField(o.Object, nil, "spec", "future") },
+		"fractional port": func(o *unstructured.Unstructured) { _ = unstructured.SetNestedField(o.Object, 80.5, "spec", "port") },
+		"string port":     func(o *unstructured.Unstructured) { _ = unstructured.SetNestedField(o.Object, "80", "spec", "port") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			obj := &unstructured.Unstructured{}
+			obj.SetGroupVersionKind(api.GroupVersion.WithKind("Application"))
+			if err := c.Get(ctx, client.ObjectKeyFromObject(app), obj); err != nil {
+				t.Fatal(err)
+			}
+			mutate(obj)
+			err := c.Update(ctx, obj)
+			if err == nil {
+				t.Fatal("invalid update accepted")
+			}
+			if strings.Contains(err.Error(), "secret-invalid") {
+				t.Fatal("submitted value leaked")
+			}
+			obj.Object["metadata"] = map[string]any{"name": "invalid-create", "namespace": app.Namespace}
+			delete(obj.Object, "status")
+			if err := actors.provisioner.Create(ctx, obj); err == nil {
+				t.Fatal("invalid create accepted")
+			} else if strings.Contains(err.Error(), "secret-invalid") {
+				t.Fatal("submitted value leaked on create")
+			}
+			var got api.Application
+			if err := c.Get(ctx, client.ObjectKeyFromObject(app), &got); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got.Spec, original.Spec) || got.Generation != original.Generation {
+				t.Fatal("rejected update changed stored object")
+			}
+		})
+	}
+	app.Spec.Image = "nginx:stable"
+	if err := c.Update(ctx, app); err != nil {
+		t.Fatal(err)
+	}
+	checkWriterBoundaries(t, ctx, actors, app)
+}

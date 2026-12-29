@@ -26,14 +26,16 @@ check:
 	$(GO) vet ./...
 	$(GO) test ./tests/integration -run '^TestInputParsing$$' -count=1
 	$(GO) test ./api/v1alpha1 -count=1
+	$(GO) test ./internal/validation ./internal/webhook -count=1
 	$(MAKE) generate manifests
 	git diff --exit-code -- $(SCHEMA) $(API)/zz_generated.deepcopy.go $(CRDS)
 	$(GO) run $(KUSTOMIZE) build config/crd >/dev/null
+	$(GO) run $(KUSTOMIZE) build config/webhook >/dev/null
 	$(MAKE) test-integration
 
 test-integration:
 	@assets="$$($(GO) run $(ENVTEST) use --index $(INDEX) -p path 1.37.0)" && \
-		KUBEBUILDER_ASSETS="$$assets" $(GO) test ./tests/integration -run '^(TestSchemaSpike|TestApplicationAPI)$$' -count=1 -timeout=3m
+		KUBEBUILDER_ASSETS="$$assets" $(GO) test ./tests/integration -run '^(TestSchemaSpike|TestApplicationAPI|TestApplicationAdmission)$$' -count=1 -timeout=3m
 
 # Optional developer binaries live outside the module dependency graph.
 DEV_BIN := $(abspath ../../.tools/bin)
