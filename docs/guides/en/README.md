@@ -31,6 +31,27 @@ spec:
 - **CPU and memory** are per copy. Here, `100m` means one tenth of a CPU and `128Mi` means 128 mebibytes.
 - **Port** requests a Service within the cluster. Choose the port the image already listens on. Changing this number will not change the web server's settings.
 
+## How many copies would run?
+
+Omitting `replicas` would request one copy. To run three copies, use this proposed `spec` in the web example above.
+
+```yaml
+spec:
+  image: nginx:stable
+  replicas: 3
+  resources:
+    cpu: "500m"
+    memory: "256Mi"
+  port: 80
+  strategy: rolling
+```
+
+Three copies need 1.5 CPUs and 768 MiB of memory. Changing only `replicas` to `4` would add one copy, bringing the total to 2 CPUs and 1 GiB. Stopping the application with zero copies is still under consideration.
+
+A rolling image update can need room for a fourth copy while the first three serve traffic. If your application cannot run two versions together, the proposed `replace` strategy would stop the old version first. Expect downtime. Changing the strategy alone would leave a settled workload running. A new image under the same tag would also leave it running. To select a specific image, update the reference to a digest.
+
+See [scaling and resource requirements](../../papers/yellow-paper.md#replicas-and-scaling) and [deployment strategies](../../papers/yellow-paper.md#deployment-and-rollout) for the proposed behavior.
+
 ## How would I make it reachable by name?
 
 A domain would request a route to the Service. For example, with a domain allocated by your administrator, you would add `domain: web.example.test` under `spec` alongside `port`. This example name is reserved for documentation. A domain alone does not set up DNS or enable HTTPS.

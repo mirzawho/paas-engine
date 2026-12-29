@@ -22,6 +22,26 @@ The [Yellow Paper](../../yellow-paper.md#field-table-and-decision-state) defines
 | [Status and failures](../../yellow-paper.md#status-ownership-and-failure-behavior) | A healthy previous target cannot prove the new one is ready. Automatic rollback would change the requested state without the author's consent. | Behavior accepted. Status details pending. |
 | [Uninstall](../../yellow-paper.md#security-and-operational-invariants) | Removing a controller must preserve the user's workloads and data. Purge is a distinct operation. | Accepted baseline |
 
+## Replicas and suspension
+
+**Recommendation.** Start with positive replicas, defaulting to one. The choice of minimum remains open. The [replica contract](../../yellow-paper.md#replicas-and-scaling) describes both alternatives. The [admission experiment](0003-schema-and-admission.md#admission) rejected zero. Only the API behavior was tested.
+
+| Consideration | A — positive replicas | B — explicit suspension |
+| --- | --- | --- |
+| User experience | A valid workload always requests at least one copy. There is no reversible stop operation. | Users can stop a worker or pause spending on application compute without deleting the Application. |
+| Kubernetes behavior | Positive scaling uses the ordinary Deployment path. | A zero count scales down the workload. The Operator must distinguish intentional suspension from a failed rollout and wait for Pods to drain. |
+| Configuration and recovery | Resolve inputs for a running target and protect referenced snapshots. | Stop even if a shared source is missing. Defer activation and resolve current sources on resume. A missing dependency can keep the workload stopped. |
+| Security | Running workloads retain their normal network and Secret access. | Stopping Pods removes running consumers after termination. Stored Secrets, routes and permissions remain. Resuming can activate changed shared data. |
+| Operations | A minimum of one reserves compute when scheduled. | No application compute after termination. Retained objects, network infrastructure and certificates can still cost money. A route may have no ready backend. |
+
+Positive replicas avoid a second recovery path and the risk of treating an intentionally empty workload as healthy. Suspension is useful for intermittent workloads. It deserves explicit approval and tests for interrupted updates, retained snapshots, endpoint drain and safe resumption before expanding the admitted range.
+
+## Deployment and image choices
+
+Native [Deployment strategies](https://kubernetes.io/docs/concepts/workloads/controllers/deployment/#strategy) preserve resource identity. Rolling updates trade extra capacity for overlap. Recreate trades availability for separation of versions during an upgrade. Neither strategy controls every Pod replacement. Test a strategy change alone separately from a template change.
+
+The proposed [image policy](../../yellow-paper.md#image-pull-policy) follows Kubernetes [image reference semantics](https://kubernetes.io/docs/concepts/containers/images/#image-pull-policy). Recompute it on each template build because creation-time defaulting can leave the old policy in place. A digest takes precedence over a tag. Verify the actual runtime image in workload tests.
+
 ## Alternatives considered
 
 | Alternative | Reason not proposed |
