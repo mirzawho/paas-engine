@@ -74,7 +74,14 @@ jobs:
           grep -Fxq manager "$RUNNER_TEMP/files"
           grep -Fxq etc/ssl/certs/ca-certificates.crt "$RUNNER_TEMP/files"
           if grep -E '(^|/)(\.git|\.ssh|\.kube|\.agents|go|sh|bash|gcc|kubeconfig|go\.mod|go\.sum|.*\.go)(/|$)' "$RUNNER_TEMP/files"; then exit 1; fi
-          docker save "$IMAGE" -o "$RUNNER_TEMP/operator.tar"
+          archive="$RUNNER_TEMP/operator.tar"
+          docker save "$IMAGE" -o "$archive"
+          tar -xOf "$archive" manifest.json | jq -er '.[0].Layers[]' > "$RUNNER_TEMP/layers"
+          test -s "$RUNNER_TEMP/layers"
+          while IFS= read -r layer; do
+            tar -xOf "$archive" "$layer" | tar -tf - > "$RUNNER_TEMP/layer-files"
+            if grep -E '(^|/)(\.git|\.ssh|\.kube|\.agents|\.env|go|sh|bash|gcc|kubeconfig|go\.mod|go\.sum|.*\.go|.*\.key|.*\.pem)(/|$)' "$RUNNER_TEMP/layer-files"; then exit 1; fi
+          done < "$RUNNER_TEMP/layers"
       - name: Verify the two OCI platform descriptors
         if: matrix.arch == 'amd64'
         run: |
