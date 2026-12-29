@@ -81,3 +81,69 @@ func TestReconcileCancellation(t *testing.T) {
 		t.Fatal("active reconciliation did not stop")
 	}
 }
+
+type failingReader struct {
+	client.Reader
+	key client.ObjectKey
+}
+
+func (r failingReader) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if key == r.key {
+		return errors.New("fixture read failure")
+	}
+	return r.Reader.Get(ctx, key, obj, opts...)
+}
+
+func TestNamespaceIdentity(t *testing.T) {
+	s := runtime.NewScheme()
+	if err := api.AddToScheme(s); err != nil {
+		t.Fatal(err)
+	}
+	a := &api.Application{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "team-a", UID: "a"}}
+	b := &api.Application{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "team-b", UID: "b"}}
+	c := fake.NewClientBuilder().WithScheme(s).WithObjects(a, b).Build()
+	r := &ApplicationReconciler{Reader: c, Protected: func(context.Context) error { return nil }}
+	control := &api.ApplicationControl{ObjectMeta: metav1.ObjectMeta{Name: api.ControlName(a.UID), Namespace: api.SystemNamespace}, Spec: api.ApplicationControlSpec{ApplicationRef: api.ApplicationReference{Namespace: a.Namespace, Name: a.Name, UID: a.UID}, Intent: api.IntentStopped}}
+	if got := r.controlRequests(t.Context(), control); len(got) != 1 || got[0].NamespacedName != client.ObjectKeyFromObject(a) {
+		t.Fatalf("matching control: %v", got)
+	}
+	control.Spec.ApplicationRef.Namespace = b.Namespace
+	if got := r.controlRequests(t.Context(), control); len(got) != 0 {
+		t.Fatalf("cross-namespace UID accepted: %v", got)
+	}
+	control.Spec.ApplicationRef.Namespace = ""
+	if got := r.controlRequests(t.Context(), control); len(got) != 0 {
+		t.Fatalf("empty namespace accepted: %v", got)
+	}
+	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: types.NamespacedName{Name: "web"}}); err == nil {
+		t.Fatal("empty namespace accepted")
+	}
+	control.Spec.ApplicationRef.Namespace = a.Namespace
+	r.Reader = failingReader{Reader: c, key: client.ObjectKeyFromObject(a)}
+	if got := r.controlRequests(t.Context(), control); len(got) != 1 || got[0].NamespacedName != client.ObjectKeyFromObject(a) {
+		t.Fatalf("failed identity read did not request a retry: %v", got)
+	}
+	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)}); err == nil {
+		t.Fatal("failed read ignored")
+	}
+	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(b)}); err != nil {
+		t.Fatalf("other namespace blocked: %v", err)
+	}
+	r.Reader = c
+	if got := r.controlRequests(t.Context(), control); len(got) != 1 {
+		t.Fatalf("control did not recover after failed read: %v", got)
+	}
+	if err := c.Delete(t.Context(), a); err != nil {
+		t.Fatal(err)
+	}
+	replacement := a.DeepCopy()
+	replacement.UID = "new"
+	replacement.ResourceVersion = ""
+	if err := c.Create(t.Context(), replacement); err != nil {
+		t.Fatal(err)
+	}
+	r.Reader = c
+	if got := r.controlRequests(t.Context(), control); len(got) != 0 {
+		t.Fatalf("stale control accepted: %v", got)
+	}
+}
