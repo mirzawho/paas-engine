@@ -1,6 +1,6 @@
 # Administrative Stop and Start
 
-This is a proposed procedure for an installed Operator. The repository currently has no runnable Operator or control API. The [Application guide](../guides/en/README.md) covers configuration. The [lifecycle contract](../papers/yellow-paper.md#application-lifecycle) defines the required execution behavior.
+This is a proposed procedure for an installed Operator. The repository currently has no runnable Operator or control API. The [Application guide](README.md) covers configuration. The [lifecycle contract](../../papers/yellow-paper.md#application-lifecycle) defines the required execution behavior.
 
 ## Identify the instance
 
@@ -54,6 +54,6 @@ kubectl -n "$APP_NAMESPACE" get applications.paas.mhmirzaei.ir "$APP_NAME" -o js
        observedControl:.status.observedControl, conditions:.status.conditions}'
 ```
 
-Compare the instance UID, current configuration generation and observed control UID and generation against the latest records. For Stop, require current `Stopped=True` and `Ready=False` conditions with the matching generations. For Start, require current `Ready=True` and workload convergence. The [termination checks](../papers/yellow-paper.md#stopping-and-termination-evidence) distinguish a requested stop from a completed drain. If a newer request superseded the operation, follow the latest authorized intent.
+Compare the instance UID, current configuration generation and observed control UID and generation against the latest records. For Stop, require current `Stopped=True` and `Ready=False` conditions with the matching generations. For Start, require current `Ready=True` and workload convergence. The [termination checks](../../papers/yellow-paper.md#stopping-and-termination-evidence) distinguish a requested stop from a completed drain. If a newer request superseded the operation, follow the latest authorized intent.
 
-Keep controls and the installation namespace during normal removal. For a missing record, use the [recovery policy](../papers/yellow-paper.md#registration-loss-and-cleanup). Never infer permission to run from a missing record or from status alone.
+Keep controls and the installation namespace during normal removal. For a missing record, use the [recovery policy](../../papers/yellow-paper.md#registration-loss-and-cleanup). Never infer permission to run from a missing record or from status alone.

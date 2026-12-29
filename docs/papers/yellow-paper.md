@@ -91,7 +91,7 @@ Kubernetes RBAC must separate configuration writers, management identities and t
 
 Grant the Operator only required Application reads, protected registration updates, status writes, owned workload operations and namespaced control reads, watches, creation and cleanup. Restrict its Application updates to the registration markers through admission. Never grant ordinary authors permission to replace a stopped instance by deleting and recreating it. Restrict management to `get` and `patch` on authorized control names in `paas-engine-system`. Enforce immutable references and allow only intent changes through admission. Do not grant management create, delete or general access to the namespace. Restrict privileged recovery separately. Kubernetes RBAC cannot limit top-level creation by resource name or restrict a patch to one field. Validate the actual permissions and admission behavior with separate identities. Future commercial authorization must decide who may request an operation before using these Kubernetes permissions.
 
-See the [administrative procedure](../administration/lifecycle.md) for conditional native Kubernetes requests and the [decision record](appendices/adr/0001-application-contract.md#lifecycle-control) for rationale.
+See the [administrative procedure](../guides/en/administration.md) for conditional native Kubernetes requests and the [decision record](appendices/adr/0001-application-contract.md#lifecycle-control) for rationale.
 
 ### Stopping and termination evidence
 

@@ -56,7 +56,7 @@ See [scaling and resource requirements](../../papers/yellow-paper.md#replicas-an
 
 The manifest still describes the capacity needed when running. You could change the image or request four copies while stopped. Saving or reapplying those settings would leave the workload stopped. An authorized start would use the latest configuration. Temporary Pod files may disappear.
 
-See the separate [administrative procedure](../../administration/lifecycle.md) for access requirements and status checks.
+See the separate [administrative procedure](administration.md) for access requirements and status checks.
 
 ## How would I make it reachable by name?
 

@@ -8,7 +8,7 @@ Each language has its own guide. The technical papers are shared across language
 
 ## Administration
 
-- [Stop and Start](administration/lifecycle.md) describes the proposed authorized Kubernetes procedure.
+- [Stop and Start](guides/en/administration.md) describes the proposed authorized Kubernetes procedure.
 
 ## Technical papers
 
