@@ -47,7 +47,7 @@ func (r *recordingReader) Get(ctx context.Context, key client.ObjectKey, obj cli
 // Observe a real informer event with an empty queue, independent of startup
 // requests, controller retries and unrelated events. Exercise the same mapping
 // and reconciler as the manager, against the live API.
-func observeControl(t *testing.T, ctx context.Context, mgr ctrl.Manager, app *api.Application, deleted bool) func() {
+func observeControl(t *testing.T, ctx context.Context, mgr ctrl.Manager, app *api.Application, change string) func() {
 	t.Helper()
 	informer, err := mgr.GetCache().GetInformer(ctx, &api.ApplicationControl{}, cache.BlockUntilSynced(false))
 	if err != nil {
@@ -66,7 +66,14 @@ func observeControl(t *testing.T, ctx context.Context, mgr ctrl.Manager, app *ap
 		}
 	}
 	callbacks := toolscache.ResourceEventHandlerFuncs{AddFunc: collect}
-	if deleted {
+	switch change {
+	case "update":
+		callbacks = toolscache.ResourceEventHandlerFuncs{UpdateFunc: func(old, current any) {
+			if old.(*api.ApplicationControl).Spec.Intent != current.(*api.ApplicationControl).Spec.Intent {
+				collect(current)
+			}
+		}}
+	case "delete":
 		callbacks = toolscache.ResourceEventHandlerFuncs{DeleteFunc: collect}
 	}
 	listener, err := informer.AddEventHandler(callbacks)
@@ -82,16 +89,21 @@ func observeControl(t *testing.T, ctx context.Context, mgr ctrl.Manager, app *ap
 		case <-time.After(25 * time.Second):
 			t.Fatal("missing control event")
 		}
-		if c.Spec.ApplicationRef.UID != app.UID || c.Spec.Intent != api.IntentStopped {
+		if c.Spec.ApplicationRef.UID != app.UID || (change == "update" && c.Spec.Intent != api.IntentRunning) || (change != "update" && c.Spec.Intent != api.IntentStopped) {
 			t.Fatal("unexpected control identity or intent")
 		}
 		recorder := &recordingReader{Reader: mgr.GetAPIReader()}
 		reconciler := controller.ApplicationReconciler{Reader: recorder, Protected: func(context.Context) error { return nil }}
 		queue := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[ctrl.Request]())
 		defer queue.ShutDown()
-		if deleted {
+		switch change {
+		case "delete":
 			reconciler.ControlEvents().Delete(ctx, event.DeleteEvent{Object: c}, queue)
-		} else {
+		case "update":
+			old := c.DeepCopy()
+			old.Spec.Intent = api.IntentStopped
+			reconciler.ControlEvents().Update(ctx, event.UpdateEvent{ObjectOld: old, ObjectNew: c}, queue)
+		default:
 			reconciler.ControlEvents().Create(ctx, event.CreateEvent{Object: c}, queue)
 		}
 		if queue.Len() != 1 {
@@ -131,7 +143,7 @@ func TestNamespaces(t *testing.T) {
 	reads := map[string]int{}
 	var appWatch, controlWatch io.ReadCloser
 	var interruptControl atomic.Bool
-	var reconnectAttempt, relisted atomic.Bool
+	var reconnectAttempt, relisted, expireApps, resyncedApps atomic.Bool
 
 	resumeControl := make(chan struct{})
 	controlReads := map[string]int{}
@@ -152,6 +164,18 @@ func TestNamespaces(t *testing.T) {
 			}
 			if strings.HasSuffix(req.URL.Path, "/applicationcontrols") && reconnectAttempt.Load() && (req.URL.Query().Get("watch") != "true" || req.URL.Query().Get("sendInitialEvents") == "true") {
 				relisted.Store(true)
+			}
+			if strings.HasSuffix(req.URL.Path, "/applications") && expireApps.Load() && req.URL.Query().Get("watch") == "true" {
+				if expireApps.CompareAndSwap(true, false) {
+					return &http.Response{StatusCode: http.StatusGone, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"Expired","code":410}`)), Request: req}, nil
+				}
+			}
+			if strings.HasSuffix(req.URL.Path, "/applications") && (req.URL.Query().Get("sendInitialEvents") == "true" || req.URL.Query().Get("watch") != "true") {
+				mu.Lock()
+				if watchCount > 0 {
+					resyncedApps.Store(true)
+				}
+				mu.Unlock()
 			}
 			if req.URL.Query().Get("watch") == "true" && strings.HasSuffix(req.URL.Path, "/applicationcontrols") && interruptControl.CompareAndSwap(true, false) {
 				reconnectAttempt.Store(true)
@@ -276,10 +300,13 @@ func TestNamespaces(t *testing.T) {
 	mu.Lock()
 	oldWatch, beforeWatch := appWatch, watchCount
 	mu.Unlock()
+	beforeResync := controlCount(a)
+	expireApps.Store(true)
 	if err := oldWatch.Close(); err != nil {
 		t.Fatal(err)
 	}
-	poll(func() bool { mu.Lock(); defer mu.Unlock(); return watchCount > beforeWatch })
+	poll(func() bool { mu.Lock(); defer mu.Unlock(); return watchCount > beforeWatch && resyncedApps.Load() })
+	poll(func() bool { return controlCount(a) > beforeResync })
 	if err = hooks.Delete(ctx, reg.Name, metav1.DeleteOptions{}); err != nil {
 		t.Fatal(err)
 	}
@@ -350,19 +377,29 @@ func TestNamespaces(t *testing.T) {
 	if _, err := hooks.Create(ctx, reg, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	recovered := observeControl(t, ctx, mgr, worker, false)
+	recovered := observeControl(t, ctx, mgr, worker, "create")
+	beforeRecovery := controlCount(worker)
 	close(resumeControl)
 	recovered()
+	poll(func() bool { return controlCount(worker) > beforeRecovery })
 	if !relisted.Load() {
 		t.Fatal("control event arrived without a fresh snapshot")
 	}
 	if err := hooks.Delete(ctx, reg.Name, metav1.DeleteOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := fixture.Delete(ctx, missed); err != nil {
+	updated := observeControl(t, ctx, mgr, worker, "update")
+	beforeUpdate := controlCount(worker)
+	missed.Spec.Intent = api.IntentRunning
+	if err := fixture.Update(ctx, missed); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := hooks.Create(ctx, reg, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	updated()
+	poll(func() bool { return controlCount(worker) > beforeUpdate })
+	if err := fixture.Delete(ctx, missed); err != nil {
 		t.Fatal(err)
 	}
 	finish()
@@ -378,11 +415,13 @@ func TestNamespaces(t *testing.T) {
 	}
 	// A control deletion must schedule the same live instance. Administrative
 	// fixture writes stay separate from the manager's read-only behavior.
-	deleted := observeControl(t, ctx, mgr, a, true)
+	deleted := observeControl(t, ctx, mgr, a, "delete")
+	beforeDelete := controlCount(a)
 	if err := fixture.Delete(ctx, stopped); err != nil {
 		t.Fatal(err)
 	}
 	deleted()
+	poll(func() bool { return controlCount(a) > beforeDelete })
 	if err := hooks.Delete(ctx, reg.Name, metav1.DeleteOptions{}); err != nil {
 		t.Fatal(err)
 	}
