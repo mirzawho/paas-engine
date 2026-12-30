@@ -96,6 +96,26 @@ func validateApplication(req admission.Request) admission.Response {
 	if string(raw.Spec["port"]) == "null" {
 		return invalid(req, field.ErrorList{field.Invalid(field.NewPath("spec", "port"), nil, "explicit null is not permitted")})
 	}
+	if p, ok := raw.Spec["probe"]; ok {
+		if string(p) == "null" {
+			return invalid(req, field.ErrorList{field.Invalid(field.NewPath("spec", "probe"), nil, "explicit null is not permitted")})
+		}
+		var probes map[string]json.RawMessage
+		if json.Unmarshal(p, &probes) != nil {
+			return invalid(req, field.ErrorList{field.Invalid(field.NewPath("spec", "probe"), nil, "invalid probe")})
+		}
+		for _, name := range []string{"startup", "readiness"} {
+			if value, exists := probes[name]; exists {
+				if string(value) == "null" {
+					return invalid(req, field.ErrorList{field.Invalid(field.NewPath("spec", "probe", name), nil, "explicit null is not permitted")})
+				}
+				var object map[string]json.RawMessage
+				if json.Unmarshal(value, &object) != nil || string(object["path"]) == "null" {
+					return invalid(req, field.ErrorList{field.Invalid(field.NewPath("spec", "probe", name, "path"), nil, "invalid path")})
+				}
+			}
+		}
+	}
 	if req.Operation == admissionv1.Update {
 		var before api.Application
 		if !decodeStrict(req.OldObject.Raw, &before) || !sameMetadata(before.ObjectMeta, app.ObjectMeta) {

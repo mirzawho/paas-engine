@@ -99,7 +99,9 @@ func TestApplicationAdmission(t *testing.T) {
 			_ = unstructured.SetNestedField(o.Object, "secret-invalid", "spec", "resources", "requests", key)
 		}
 	}
-	for _, key := range []string{"enabled", "paused", "suspend", "suspended", "running", "stopped", "replicas", "strategy", "registrySecret", "domain", "probe", "envFrom"} {
+	paths["null probe"] = "spec.probe"
+	cases["null probe"] = func(o *unstructured.Unstructured) { _ = unstructured.SetNestedField(o.Object, nil, "spec", "probe") }
+	for _, key := range []string{"enabled", "paused", "suspend", "suspended", "running", "stopped", "replicas", "strategy", "registrySecret", "domain", "envFrom"} {
 		paths[key] = "spec"
 		cases[key] = func(o *unstructured.Unstructured) { _ = unstructured.SetNestedField(o.Object, nil, "spec", key) }
 	}
@@ -162,4 +164,102 @@ func TestApplicationAdmission(t *testing.T) {
 		t.Fatal("configuration update changed status or failed to advance generation")
 	}
 	checkWriterBoundaries(t, ctx, actors, app)
+}
+
+func TestApplicationProbeAdmission(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
+	defer cancel()
+	actors := startAdmission(t, ctx)
+	port := int32(80)
+	app := &api.Application{ObjectMeta: metav1.ObjectMeta{Name: "probe", Namespace: "admission-test"}, Spec: api.ApplicationSpec{Image: "nginx", Port: &port, Resources: api.Resources{Requests: api.Quantities{CPU: "100m", Memory: "64Mi"}, Limits: api.Quantities{CPU: "100m", Memory: "64Mi"}}, Probe: &api.ProbeSpec{Startup: &api.HTTPPathProbe{Path: "/"}, Readiness: &api.HTTPPathProbe{Path: "/ready"}}}}
+	if err := actors.provisioner.Create(ctx, app); err != nil {
+		t.Fatal(err)
+	}
+	original := app.DeepCopy()
+	for name, change := range map[string]func(*unstructured.Unstructured){
+		"missing port": func(o *unstructured.Unstructured) { unstructured.RemoveNestedField(o.Object, "spec", "port") },
+		"null probe":   func(o *unstructured.Unstructured) { _ = unstructured.SetNestedField(o.Object, nil, "spec", "probe") },
+		"null startup": func(o *unstructured.Unstructured) {
+			_ = unstructured.SetNestedField(o.Object, nil, "spec", "probe", "startup")
+		},
+		"null path": func(o *unstructured.Unstructured) {
+			_ = unstructured.SetNestedField(o.Object, nil, "spec", "probe", "readiness", "path")
+		},
+		"empty path": func(o *unstructured.Unstructured) {
+			_ = unstructured.SetNestedField(o.Object, "", "spec", "probe", "readiness", "path")
+		},
+		"numeric path": func(o *unstructured.Unstructured) {
+			_ = unstructured.SetNestedField(o.Object, int64(12), "spec", "probe", "readiness", "path")
+		},
+		"raw brackets": func(o *unstructured.Unstructured) {
+			_ = unstructured.SetNestedField(o.Object, "/health[ready]", "spec", "probe", "readiness", "path")
+		},
+		"unescaped path": func(o *unstructured.Unstructured) {
+			_ = unstructured.SetNestedField(o.Object, "/health|ready", "spec", "probe", "readiness", "path")
+		},
+		"external URL": func(o *unstructured.Unstructured) {
+			_ = unstructured.SetNestedField(o.Object, "http://example.com/", "spec", "probe", "readiness", "path")
+		},
+		"raw exec": func(o *unstructured.Unstructured) {
+			_ = unstructured.SetNestedField(o.Object, map[string]any{"command": []any{"true"}}, "spec", "probe", "startup", "exec")
+		},
+		"raw timing": func(o *unstructured.Unstructured) {
+			_ = unstructured.SetNestedField(o.Object, int64(1), "spec", "probe", "readiness", "periodSeconds")
+		},
+		"raw tcp": func(o *unstructured.Unstructured) {
+			_ = unstructured.SetNestedField(o.Object, map[string]any{"port": int64(80)}, "spec", "probe", "readiness", "tcpSocket")
+		},
+		"raw headers": func(o *unstructured.Unstructured) {
+			_ = unstructured.SetNestedField(o.Object, []any{map[string]any{"name": "x", "value": "y"}}, "spec", "probe", "readiness", "httpHeaders")
+		},
+		"missing path": func(o *unstructured.Unstructured) {
+			unstructured.RemoveNestedField(o.Object, "spec", "probe", "startup", "path")
+		},
+		"non-object probe": func(o *unstructured.Unstructured) {
+			_ = unstructured.SetNestedField(o.Object, "invalid", "spec", "probe")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			obj := &unstructured.Unstructured{}
+			obj.SetGroupVersionKind(api.GroupVersion.WithKind("Application"))
+			if err := actors.writer.Get(ctx, client.ObjectKeyFromObject(app), obj); err != nil {
+				t.Fatal(err)
+			}
+			change(obj)
+			err := actors.writer.Update(ctx, obj)
+			if !apierrors.IsInvalid(err) {
+				t.Fatalf("expected invalid input, got %v", err)
+			}
+			status, ok := err.(apierrors.APIStatus)
+			if !ok || status.Status().Details == nil {
+				t.Fatal("expected field rejection")
+			}
+			var matched bool
+			for _, cause := range status.Status().Details.Causes {
+				if cause.Field == "spec" || cause.Field == "spec.port" || strings.HasPrefix(cause.Field, "spec.probe") {
+					matched = true
+				}
+			}
+			if !matched {
+				t.Fatalf("unexpected field rejection: %v", err)
+			}
+			var current api.Application
+			if err := actors.writer.Get(ctx, client.ObjectKeyFromObject(app), &current); err != nil || current.Generation != original.Generation || !reflect.DeepEqual(current.Spec, original.Spec) {
+				t.Fatal("invalid update changed stored spec", err)
+			}
+		})
+	}
+	app.Spec.Probe.Readiness.Path = "/health%5Bready%5D"
+	if err := actors.writer.Update(ctx, app); err != nil {
+		t.Fatal("escaped path rejected", err)
+	}
+	app.Spec.Probe = nil
+	app.Spec.Port = nil
+	if err := actors.writer.Update(ctx, app); err != nil {
+		t.Fatal("valid removal rejected", err)
+	}
+	var got api.Application
+	if err := actors.writer.Get(ctx, client.ObjectKeyFromObject(app), &got); err != nil || got.Spec.Probe != nil || got.Spec.Port != nil {
+		t.Fatal("probe removal not stored", err)
+	}
 }

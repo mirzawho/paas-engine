@@ -28,6 +28,7 @@ type ApplicationList struct {
 
 // Preserve unknown fields and explicit nulls for strict admission on the raw request.
 // +kubebuilder:pruning:PreserveUnknownFields
+// +kubebuilder:validation:XValidation:rule="!has(self.probe) || has(self.port)",message="probe requires port"
 type ApplicationSpec struct {
 	// +kubebuilder:validation:MinLength=1
 	Image     string    `json:"image"`
@@ -37,6 +38,25 @@ type ApplicationSpec struct {
 	// +kubebuilder:validation:Minimum=1
 	// +kubebuilder:validation:Maximum=65535
 	Port *int32 `json:"port,omitempty"`
+	// +optional
+	// +nullable
+	Probe *ProbeSpec `json:"probe,omitempty"`
+}
+
+// +kubebuilder:pruning:PreserveUnknownFields
+type ProbeSpec struct {
+	// +optional
+	// +nullable
+	Startup *HTTPPathProbe `json:"startup,omitempty"`
+	// +optional
+	// +nullable
+	Readiness *HTTPPathProbe `json:"readiness,omitempty"`
+}
+
+// +kubebuilder:pruning:PreserveUnknownFields
+type HTTPPathProbe struct {
+	// +kubebuilder:validation:MinLength=1
+	Path string `json:"path"`
 }
 
 // +kubebuilder:pruning:PreserveUnknownFields

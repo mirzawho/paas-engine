@@ -133,3 +133,121 @@ func TestResourcesReconcile(t *testing.T) {
 		t.Fatal("resource change not patched or metadata lost")
 	}
 }
+
+func TestDesiredProbes(t *testing.T) {
+	port := int32(80)
+	app := &api.Application{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "project", UID: "uid"}, Spec: api.ApplicationSpec{Image: "nginx", Port: &port, Resources: api.Resources{Requests: api.Quantities{CPU: "100m", Memory: "64Mi"}, Limits: api.Quantities{CPU: "100m", Memory: "64Mi"}}, Probe: &api.ProbeSpec{Startup: &api.HTTPPathProbe{Path: "/startup"}, Readiness: &api.HTTPPathProbe{Path: "/ready"}}}}
+	d, err := desiredDeployment(app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := d.Spec.Template.Spec.Containers[0]
+	for _, x := range []struct {
+		p        *corev1.Probe
+		path     string
+		failures int32
+	}{{c.StartupProbe, "/startup", 60}, {c.ReadinessProbe, "/ready", 3}} {
+		if x.p == nil || x.p.HTTPGet == nil || x.p.HTTPGet.Path != x.path || x.p.HTTPGet.Port.String() != "app" || x.p.HTTPGet.Scheme != corev1.URISchemeHTTP || x.p.TimeoutSeconds != 2 || x.p.PeriodSeconds != 5 || x.p.FailureThreshold != x.failures || x.p.SuccessThreshold != 1 || x.p.InitialDelaySeconds != 0 {
+			t.Fatalf("incorrect probe: %#v", x.p)
+		}
+	}
+	if c.LivenessProbe != nil || d.Spec.MinReadySeconds != 10 {
+		t.Fatal("unexpected liveness or availability interval")
+	}
+	again, err := desiredDeployment(app.DeepCopy())
+	if err != nil || !equality.Semantic.DeepEqual(d.Spec.Template, again.Spec.Template) {
+		t.Fatal("identical probe changed template")
+	}
+	app.Spec.Probe.Readiness = nil
+	removed, err := desiredDeployment(app)
+	if err != nil || removed.Spec.Template.Spec.Containers[0].ReadinessProbe != nil || removed.Spec.Template.Spec.Containers[0].StartupProbe == nil {
+		t.Fatal("probe removal failed")
+	}
+	app.Spec.Probe = nil
+	app.Spec.Port = nil
+	worker, err := desiredDeployment(app)
+	if err != nil || worker.Spec.Template.Spec.Containers[0].StartupProbe != nil {
+		t.Fatal("worker probe omission failed")
+	}
+	app.Spec.Probe = &api.ProbeSpec{Readiness: &api.HTTPPathProbe{Path: "/"}}
+	if _, err = desiredDeployment(app); err == nil {
+		t.Fatal("probe without port accepted")
+	}
+}
+
+func TestProbeReconcile(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := api.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := appsv1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	port := int32(80)
+	app := &api.Application{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "project", UID: "uid", Generation: 1}, Spec: api.ApplicationSpec{Image: "nginx", Port: &port, Resources: api.Resources{Requests: api.Quantities{CPU: "100m", Memory: "64Mi"}, Limits: api.Quantities{CPU: "100m", Memory: "64Mi"}}}}
+	control := &api.ApplicationControl{ObjectMeta: metav1.ObjectMeta{Name: api.ControlName(app.UID), Namespace: api.SystemNamespace, UID: "control", Generation: 1}, Spec: api.ApplicationControlSpec{ApplicationRef: api.ApplicationReference{Name: app.Name, Namespace: app.Namespace, UID: app.UID}, Intent: api.IntentRunning}}
+	d, err := desiredDeployment(app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.UID = "owned-deployment"
+	if err = controllerutil.SetControllerReference(app, d, scheme); err != nil {
+		t.Fatal(err)
+	}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(app, control, d).Build()
+	r := ApplicationReconciler{Client: c, Reader: c, Protected: func(context.Context) error { return nil }}
+	app.Spec.Probe = &api.ProbeSpec{Startup: &api.HTTPPathProbe{Path: "/start"}, Readiness: &api.HTTPPathProbe{Path: "/ready"}}
+	if err = r.reconcileDeployment(t.Context(), app, control); err != nil {
+		t.Fatal(err)
+	}
+	var first appsv1.Deployment
+	if err = c.Get(t.Context(), client.ObjectKeyFromObject(d), &first); err != nil {
+		t.Fatal(err)
+	}
+	if first.UID != d.UID || first.Spec.Template.Spec.Containers[0].ReadinessProbe == nil || first.Spec.Template.Spec.Containers[0].StartupProbe == nil {
+		t.Fatal("probe update not applied")
+	}
+	if err = r.reconcileDeployment(t.Context(), app, control); err != nil {
+		t.Fatal(err)
+	}
+	var same appsv1.Deployment
+	if err = c.Get(t.Context(), client.ObjectKeyFromObject(d), &same); err != nil || same.UID != d.UID || same.ResourceVersion != first.ResourceVersion {
+		t.Fatal("identical probe update wrote deployment", err)
+	}
+	app.Spec.Probe.Readiness = nil
+	if err = r.reconcileDeployment(t.Context(), app, control); err != nil {
+		t.Fatal(err)
+	}
+	var removed appsv1.Deployment
+	if err = c.Get(t.Context(), client.ObjectKeyFromObject(d), &removed); err != nil {
+		t.Fatal(err)
+	}
+	container := removed.Spec.Template.Spec.Containers[0]
+	if removed.UID != d.UID || container.ReadinessProbe != nil || container.StartupProbe == nil || container.LivenessProbe != nil {
+		t.Fatal("probe removal changed wrong fields")
+	}
+	for _, probes := range []*api.ProbeSpec{
+		{Startup: &api.HTTPPathProbe{Path: "/start"}, Readiness: &api.HTTPPathProbe{Path: "/ready"}},
+		{Readiness: &api.HTTPPathProbe{Path: "/ready"}},
+		nil,
+	} {
+		app.Spec.Probe = probes
+		if err := r.reconcileDeployment(t.Context(), app, control); err != nil {
+			t.Fatal(err)
+		}
+		var current appsv1.Deployment
+		if err := c.Get(t.Context(), client.ObjectKeyFromObject(d), &current); err != nil {
+			t.Fatal(err)
+		}
+		want := first.Spec.Template.Spec.Containers[0].DeepCopy()
+		if probes == nil || probes.Startup == nil {
+			want.StartupProbe = nil
+		}
+		if probes == nil {
+			want.ReadinessProbe = nil
+		}
+		if current.UID != d.UID || !equality.Semantic.DeepEqual(*want, current.Spec.Template.Spec.Containers[0]) {
+			t.Fatal("probe update changed the wrong fields or Deployment identity")
+		}
+	}
+}

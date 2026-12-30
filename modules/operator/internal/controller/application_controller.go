@@ -269,6 +269,7 @@ func (r *ApplicationReconciler) reconcileDeployment(ctx context.Context, app *ap
 			c.SecurityContext.Privileged = want.SecurityContext.Privileged
 			c.SecurityContext.AllowPrivilegeEscalation = want.SecurityContext.AllowPrivilegeEscalation
 			c.SecurityContext.SeccompProfile = want.SecurityContext.SeccompProfile
+			c.StartupProbe, c.ReadinessProbe = want.StartupProbe, want.ReadinessProbe
 			if c.Resources.Requests == nil {
 				c.Resources.Requests = corev1.ResourceList{}
 			}
