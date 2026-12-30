@@ -1,0 +1,155 @@
+//go:build e2e
+
+package e2e
+
+import (
+	"context"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	api "github.com/mirzawho/paas-engine/modules/operator/api/v1alpha1"
+	operator "github.com/mirzawho/paas-engine/modules/operator/internal/controller"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/wait"
+	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/tools/clientcmd"
+)
+
+func assertWorkloadSecurity(t *testing.T, p corev1.PodSpec) {
+	t.Helper()
+	if p.AutomountServiceAccountToken == nil || *p.AutomountServiceAccountToken || (p.ServiceAccountName != "" && p.ServiceAccountName != "default") || p.HostNetwork || p.HostPID || p.HostIPC || len(p.InitContainers) != 0 || len(p.EphemeralContainers) != 0 || len(p.Containers) != 1 {
+		t.Fatal("unexpected admitted Pod profile")
+	}
+	for _, v := range p.Volumes {
+		if v.HostPath != nil {
+			t.Fatal("hostPath admitted")
+		}
+		if v.Projected != nil {
+			for _, s := range v.Projected.Sources {
+				if s.ServiceAccountToken != nil {
+					t.Fatal("service account token projected")
+				}
+			}
+		}
+		if v.Secret != nil {
+			t.Fatal("unexpected secret volume")
+		}
+	}
+	c := p.Containers[0]
+	s := c.SecurityContext
+	if s == nil || s.Privileged == nil || *s.Privileged || s.AllowPrivilegeEscalation == nil || *s.AllowPrivilegeEscalation || s.SeccompProfile == nil || s.SeccompProfile.Type != corev1.SeccompProfileTypeRuntimeDefault || (s.Capabilities != nil && len(s.Capabilities.Add) != 0) || len(c.VolumeMounts) != 0 || len(c.VolumeDevices) != 0 {
+		t.Fatal("unexpected admitted container profile")
+	}
+	for _, port := range c.Ports {
+		if port.HostPort != 0 {
+			t.Fatal("host port admitted")
+		}
+	}
+}
+
+func TestNginxSecurityCompatibility(t *testing.T) {
+	checkNginxProfile(t, "latest", "nginx:latest")
+}
+
+func TestWorkloadTokenNotMounted(t *testing.T) {
+	checkNginxProfile(t, "pinned", "nginx@sha256:3365b0811db5367912f2591c660ec6b4ec3795f3a9e02f675104d1bd25bbb652")
+}
+
+func checkNginxProfile(t *testing.T, variant, image string) {
+	t.Helper()
+	deploymentFixture(t)
+	admin, _, _, provision := clients(t)
+	loading := clientcmd.NewDefaultClientConfigLoadingRules()
+	loading.ExplicitPath = os.Getenv("KUBECONFIG")
+	cfg, err := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(loading, &clientcmd.ConfigOverrides{CurrentContext: os.Getenv("TEST_CONTEXT")}).ClientConfig()
+	if err != nil {
+		t.Fatal("load fixture configuration")
+	}
+	writer, err := dynamic.NewForConfig(actorConfig(t, cfg, "configuration-writers"))
+	if err != nil {
+		t.Fatal("create writer client")
+	}
+	ctx := t.Context()
+	name := "security-" + variant
+	obj := &unstructured.Unstructured{Object: map[string]any{"apiVersion": api.GroupVersion.String(), "kind": "Application", "metadata": map[string]any{"name": name, "namespace": "project-demo"}, "spec": map[string]any{"image": image, "port": int64(80), "resources": map[string]any{"requests": map[string]any{"cpu": "100m", "memory": "64Mi"}, "limits": map[string]any{"cpu": "250m", "memory": "128Mi"}}}}}
+	app, err := provision.Resource(apps).Namespace("project-demo").Create(ctx, obj, metav1.CreateOptions{})
+	if err != nil {
+		t.Fatal("create Application:", err)
+	}
+	controls := schema.GroupVersionResource{Group: apps.Group, Version: apps.Version, Resource: "applicationcontrols"}
+	control := &unstructured.Unstructured{Object: map[string]any{"apiVersion": api.GroupVersion.String(), "kind": "ApplicationControl", "metadata": map[string]any{"name": api.ControlName(app.GetUID()), "namespace": systemNS}, "spec": map[string]any{"applicationRef": map[string]any{"name": name, "namespace": "project-demo", "uid": string(app.GetUID())}, "intent": "running"}}}
+	if _, err = provision.Resource(controls).Namespace(systemNS).Create(ctx, control, metav1.CreateOptions{}); err != nil {
+		t.Fatal("create control:", err)
+	}
+	depName, err := operator.ResourceName(name, "deployment")
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = wait.PollUntilContextTimeout(ctx, time.Second, 5*time.Minute, true, func(ctx context.Context) (bool, error) {
+		d, e := admin.AppsV1().Deployments("project-demo").Get(ctx, depName, metav1.GetOptions{})
+		if e != nil {
+			return false, nil
+		}
+		assertWorkloadSecurity(t, d.Spec.Template.Spec)
+		if d.Status.ObservedGeneration < d.Generation || d.Status.AvailableReplicas != 1 {
+			return false, nil
+		}
+		pods, e := admin.CoreV1().Pods("project-demo").List(ctx, metav1.ListOptions{LabelSelector: metav1.FormatLabelSelector(d.Spec.Selector)})
+		if e != nil {
+			return false, e
+		}
+		for _, pod := range pods.Items {
+			if pod.DeletionTimestamp != nil || len(pod.Status.ContainerStatuses) != 1 || !pod.Status.ContainerStatuses[0].Ready {
+				continue
+			}
+			assertWorkloadSecurity(t, pod.Spec)
+			id := pod.Status.ContainerStatuses[0].ImageID
+			if id == "" {
+				return false, nil
+			}
+			body, e := admin.CoreV1().RESTClient().Get().Namespace(pod.Namespace).Resource("pods").Name(pod.Name + ":80").SubResource("proxy").DoRaw(ctx)
+			if e != nil || !strings.Contains(string(body), "Welcome to nginx") {
+				return false, nil
+			}
+			t.Logf("image=%s runtimeImage=%s nginx HTTP response verified, token mount absent", image, id)
+			return true, nil
+		}
+		return false, nil
+	})
+	if err != nil {
+		t.Fatalf("workload did not serve under security profile: %v", err)
+	}
+	if _, err = writer.Resource(apps).Namespace("project-demo").Patch(ctx, name, types.MergePatchType, []byte(`{"spec":{"port":81}}`), metav1.PatchOptions{}); err != nil {
+		t.Fatal("patch Application:", err)
+	}
+	err = wait.PollUntilContextTimeout(ctx, time.Second, 5*time.Minute, true, func(ctx context.Context) (bool, error) {
+		d, e := admin.AppsV1().Deployments("project-demo").Get(ctx, depName, metav1.GetOptions{})
+		if e != nil {
+			return false, nil
+		}
+		assertWorkloadSecurity(t, d.Spec.Template.Spec)
+		if len(d.Spec.Template.Spec.Containers[0].Ports) != 1 || d.Spec.Template.Spec.Containers[0].Ports[0].ContainerPort != 81 || d.Status.ObservedGeneration < d.Generation || d.Status.UpdatedReplicas != 1 || d.Status.AvailableReplicas != 1 || d.Status.Replicas != 1 {
+			return false, nil
+		}
+		pods, e := admin.CoreV1().Pods("project-demo").List(ctx, metav1.ListOptions{LabelSelector: metav1.FormatLabelSelector(d.Spec.Selector)})
+		if e != nil {
+			return false, e
+		}
+		for _, pod := range pods.Items {
+			if pod.DeletionTimestamp == nil && len(pod.Status.ContainerStatuses) == 1 && pod.Status.ContainerStatuses[0].Ready && len(pod.Spec.Containers) == 1 && len(pod.Spec.Containers[0].Ports) == 1 && pod.Spec.Containers[0].Ports[0].ContainerPort == 81 {
+				assertWorkloadSecurity(t, pod.Spec)
+				return true, nil
+			}
+		}
+		return false, nil
+	})
+	if err != nil {
+		t.Fatalf("patched workload did not converge: %v", err)
+	}
+}

@@ -56,6 +56,7 @@ func desiredDeployment(app *api.Application) (*appsv1.Deployment, error) {
 	grace, automount := int64(30), false
 	surge, unavailable := intstr.FromInt32(1), intstr.FromInt32(0)
 	container := corev1.Container{Name: "app", Image: app.Spec.Image, ImagePullPolicy: policy, Resources: corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceCPU: rc, corev1.ResourceMemory: rm}, Limits: corev1.ResourceList{corev1.ResourceCPU: lc, corev1.ResourceMemory: lm}}}
+	container.SecurityContext = &corev1.SecurityContext{Privileged: &automount, AllowPrivilegeEscalation: &automount, SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault}}
 	if app.Spec.Port != nil {
 		container.Ports = []corev1.ContainerPort{{Name: ContainerPortName, ContainerPort: *app.Spec.Port, Protocol: corev1.ProtocolTCP}}
 	}
