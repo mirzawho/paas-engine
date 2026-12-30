@@ -8,7 +8,8 @@ Each language has its own guide. The technical papers are shared across language
 
 ## Administration
 
-- [Provisioning, Stop and Start](guides/en/administration.md) describes the authorized Kubernetes procedure for a future installation.
+- [Baseline installation](guides/en/installation.md) covers the candidate bundle and protected admission.
+- [Provisioning, Stop and Start](guides/en/administration.md) describes the authorized Kubernetes procedure for the baseline.
 
 ## Technical papers
 

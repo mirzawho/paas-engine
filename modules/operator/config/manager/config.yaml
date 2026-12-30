@@ -1,0 +1,15 @@
+# Only options validated by the baseline manager. The TLS volume is mandatory.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: paas-engine-operator
+  namespace: paas-engine-system
+spec:
+  template:
+    spec:
+      containers:
+        - name: manager
+          args:
+            - --admission-cert-dir=/var/run/paas-engine/admission
+            - --leader-elect=true
+            - --leader-election-namespace=paas-engine-system

@@ -1,0 +1,7 @@
+{
+  "sourceCommit": "b389d3d5203b94748758db5dfb1c67d8f9bdf37736c26a63886a2ef631ee86f6",
+  "imageRepository": "ghcr.io/mirzawho/paas-engine-operator",
+  "indexDigest": "sha256:0be5cb0baf0d26daa2e8721d0ea7c58d1328ffb66c31a40c44aaee425a7f0774",
+  "buildVersion": "dev",
+  "workflowRunUrl": "https://github.com/mirzawho/paas-engine/actions/runs/52782599394/attempts/1"
+}

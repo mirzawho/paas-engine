@@ -23,7 +23,9 @@ spec:
           type: RuntimeDefault
       containers:
         - name: manager
-          # The installation bundle supplies an actual published image.
+          # A digest is required at bundle generation. This base is not installable.
+          image: ghcr.io/mirzawho/paas-engine-operator:unconfigured
+          imagePullPolicy: IfNotPresent
           command: ["/manager"]
           args: ["--admission-cert-dir=/var/run/paas-engine/admission"]
           securityContext:

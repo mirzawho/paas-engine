@@ -61,6 +61,13 @@ generate:
 	$(GO) run $(CONTROLLER_GEN) object paths=$(API)
 	$(GO) run $(CONTROLLER_GEN) object crd paths=$(SCHEMA) output:crd:dir=$(SCHEMA)
 
+.PHONY: bundle render-bundle
+bundle:
+	@../../scripts/release/build-bundle.sh --image "$$IMAGE" --version "$$VERSION" --output dist/install.yaml
+
+render-bundle:
+	@$(GO) run $(KUSTOMIZE) build config/default
+
 render-manager:
 	@$(GO) run $(KUSTOMIZE) build config/manager
 

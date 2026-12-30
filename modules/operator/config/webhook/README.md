@@ -1,8 +1,8 @@
 # Protected admission
 
-The Service targets the Operator at port 9443 and selects Pods labeled `app.kubernetes.io/name=paas-engine-operator`. Use the manager and installation bundle to deploy it. Never install a standalone CRD as a usable API.
+The Service targets the Operator at port 9443 and selects Pods labeled `app.kubernetes.io/name=paas-engine-operator`. Use the [staged installation procedure](../../../../docs/guides/en/installation.md) to deploy it. Never install a standalone CRD as a usable API.
 
-Supply a protected mount containing `tls.crt`, `tls.key` and `ca.crt`. Issue the serving certificate for `paas-engine-webhook.paas-engine-system.svc`. The installation supplies these files. Keep the private key out of manifests and source control. The serving path does not require cert-manager.
+Supply a protected mount containing `tls.crt`, `tls.key` and `ca.crt`. Issue the serving certificate for `paas-engine-webhook.paas-engine-system.svc`. The administrator supplies these files separately. Keep the private key out of manifests and source control. The serving path does not require cert-manager.
 
 1. Withhold writer access. Install the CRDs, RBAC, Service and trusted serving files. Start the manager with `--admission-cert-dir` pointing at the files. The HTTPS listener starts before full manager readiness; `/healthz` is process liveness and `/readyz` additionally requires synced caches, trusted TLS and the matching live registration.
 2. Verify the TLS endpoint is reachable from the API server before installing the configuration constructed with `webhook.Registration` and the public CA bundle. The Service publishes not-ready addresses so this bootstrap path can work. Do not wait for `/readyz` before registering: that would deadlock bootstrap. Verify fail-closed admission and actual permissions before enabling writes or reconciliation.

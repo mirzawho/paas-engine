@@ -1,0 +1,133 @@
+name: Operator bundle
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/operator-bundle.yml
+      - modules/operator/Makefile
+      - modules/operator/config/**
+      - modules/operator/tests/e2e/**
+      - modules/operator/tests/image/**
+      - scripts/release/build-bundle.sh
+      - docs/guides/en/installation.md
+      - docs/guides/en/administration.md
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/operator-bundle.yml
+      - modules/operator/config/**
+      - scripts/release/build-bundle.sh
+
+permissions:
+  contents: read
+
+concurrency:
+  group: operator-bundle-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  SOURCE: ${{ github.event.pull_request.head.sha || github.sha }}
+
+jobs:
+  render:
+    name: Render verified bundle
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      checksum: ${{ steps.bundle.outputs.checksum }}
+      image: ${{ steps.bundle.outputs.image }}
+      version: ${{ steps.bundle.outputs.version }}
+      commit: ${{ steps.bundle.outputs.commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.5'
+          cache-dependency-path: modules/operator/go.sum
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Verify source and render twice
+        id: bundle
+        working-directory: modules/operator
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          if [[ $GITHUB_EVENT_NAME != pull_request ]]; then
+            test "$GITHUB_REPOSITORY_ID" = 1514228696
+            test "$GITHUB_REF" = refs/heads/main
+            test "$GITHUB_REF_PROTECTED" = true
+            test "$GITHUB_SHA" = "$(git rev-parse origin/main)"
+          fi
+          python3 -m pip install --disable-pip-version-check PyYAML==6.0.3
+          candidate=config/default/candidate.json
+          image=$(jq -er '.imageRepository + "@" + .indexDigest' "$candidate")
+          version=$(jq -er .buildVersion "$candidate")
+          commit=$(jq -er .sourceCommit "$candidate")
+          make bundle IMAGE="$image" VERSION="$version"
+          cp dist/install.yaml "$RUNNER_TEMP/first.yaml"
+          make bundle IMAGE="$image" VERSION="$version"
+          cmp "$RUNNER_TEMP/first.yaml" dist/install.yaml
+          git diff --exit-code HEAD
+          checksum=$(sha256sum dist/install.yaml | cut -d' ' -f1)
+          printf 'image=%s\nversion=%s\ncommit=%s\nchecksum=%s\n' "$image" "$version" "$commit" "$checksum" >> "$GITHUB_OUTPUT"
+          printf 'Bundle %s, image %s, build %s at %s, install.yaml SHA256 %s\n' \
+            "$SOURCE" "$image" "$version" "$commit" "$checksum" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: operator-install-${{ env.SOURCE }}-${{ github.run_attempt }}
+          path: modules/operator/dist/install.yaml
+          if-no-files-found: error
+          retention-days: 30
+
+  install:
+    name: Install published Operator on ${{ matrix.arch }}
+    needs: render
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: amd64, runner: ubuntu-24.04}
+          - {arch: arm64, runner: ubuntu-24.04-arm}
+    env:
+      ARCH: ${{ matrix.arch }}
+      IMAGE: ${{ needs.render.outputs.image }}
+      GIT_COMMIT: ${{ needs.render.outputs.commit }}
+      VERSION: ${{ needs.render.outputs.version }}
+      INSTALL_SHA256: ${{ needs.render.outputs.checksum }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.5'
+          cache-dependency-path: modules/operator/go.sum
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: operator-install-${{ env.SOURCE }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/bundle
+      - name: Verify and exercise the exact installation
+        working-directory: modules/operator
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          test "$(go env GOARCH)" = "$ARCH"
+          test "$(docker version -f '{{.Server.Arch}}')" = "$ARCH"
+          export INSTALL_FILE="$RUNNER_TEMP/bundle/install.yaml"
+          printf '%s  %s\n' "$INSTALL_SHA256" "$INSTALL_FILE" | sha256sum -c -
+          ../../scripts/release/verify-image.sh --image "$IMAGE" --commit "$GIT_COMMIT" --version "$VERSION"
+          versions=$(make -s dev-versions)
+          go install "$(grep '^sigs.k8s.io/kind@' <<<"$versions")"
+          NODE_IMAGE=$(grep '^kindest/node:' <<<"$versions")
+          BUILD_DATE=$(TZ=UTC git show -s --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ "$GIT_COMMIT")
+          export NODE_IMAGE BUILD_DATE
+          bash tests/image/manager.sh
