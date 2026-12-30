@@ -1,4 +1,4 @@
-// Package manager wires the process without creating workload resources.
+// Package manager wires admission, watches and workload reconciliation.
 package manager
 
 import (

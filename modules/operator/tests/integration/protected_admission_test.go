@@ -21,6 +21,7 @@ import (
 	api "github.com/mirzawho/paas-engine/modules/operator/api/v1alpha1"
 	"github.com/mirzawho/paas-engine/modules/operator/internal/webhook"
 	admissionv1 "k8s.io/api/admissionregistration/v1"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -70,6 +71,9 @@ func startAdmission(t *testing.T, ctx context.Context) admissionClients {
 	t.Helper()
 	env, cfg, kube := startAPI(t, "../../config/crd/bases")
 	scheme := runtime.NewScheme()
+	if err := appsv1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
 	if err := api.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
@@ -201,6 +205,9 @@ func startAdmission(t *testing.T, ctx context.Context) admissionClients {
 		role := &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns}, Rules: []rbacv1.PolicyRule{{
 			APIGroups: []string{api.GroupVersion.Group}, Resources: []string{resource}, Verbs: verbs,
 		}}}
+		if name == "operator" && ns == "admission-test" {
+			role.Rules = append(role.Rules, rbacv1.PolicyRule{APIGroups: []string{"apps"}, Resources: []string{"deployments"}, Verbs: []string{"get", "list", "watch", "create", "patch", "update", "delete"}})
+		}
 		if _, err := kube.RbacV1().Roles(ns).Create(ctx, role, metav1.CreateOptions{}); err != nil {
 			t.Fatal(err)
 		}

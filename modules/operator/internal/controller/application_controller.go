@@ -2,11 +2,16 @@ package controller
 
 import (
 	"context"
+	"errors"
+
 	"fmt"
+	"k8s.io/apimachinery/pkg/api/equality"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"time"
 
 	api "github.com/mirzawho/paas-engine/modules/operator/api/v1alpha1"
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -52,7 +57,15 @@ func (r *ApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	if VerifyControl(&control, &app) != nil || (control.Spec.Intent != api.IntentRunning && control.Spec.Intent != api.IntentStopped) {
 		return ctrl.Result{}, nil
 	}
-	// This skeleton intentionally makes no workload or status mutations.
+	if control.Spec.Intent != api.IntentRunning || app.DeletionTimestamp != nil || control.DeletionTimestamp != nil {
+		return ctrl.Result{}, nil
+	}
+	if err := r.reconcileDeployment(ctx, &app, &control); err != nil {
+		if errors.Is(err, errTargetChanged) {
+			return ctrl.Result{RequeueAfter: time.Second}, nil
+		}
+		return ctrl.Result{}, err
+	}
 	return ctrl.Result{}, nil
 }
 
@@ -94,4 +107,124 @@ func (r *ApplicationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	// Multiple manager instances may run in one process in integration tests.
 	skipNameValidation := true
 	return ctrl.NewControllerManagedBy(mgr).WithOptions(runtimecontroller.Options{SkipNameValidation: &skipNameValidation}).For(&api.Application{}).Owns(&appsv1.Deployment{}).Watches(&api.ApplicationControl{}, r.ControlEvents()).Complete(r)
+}
+
+// errTargetChanged requests a fresh evaluation when either protected input changes.
+var errTargetChanged = errors.New("workload target changed")
+
+func (r *ApplicationReconciler) verifyTarget(ctx context.Context, app *api.Application, control *api.ApplicationControl) error {
+	if err := r.Protected(ctx); err != nil {
+		return errTargetChanged
+	}
+	var live api.Application
+	if err := r.Reader.Get(ctx, client.ObjectKeyFromObject(app), &live); err != nil {
+		if apierrors.IsNotFound(err) {
+			return errTargetChanged
+		}
+		return err
+	}
+	if live.UID != app.UID || live.Generation != app.Generation || live.DeletionTimestamp != nil {
+		return errTargetChanged
+	}
+	var current api.ApplicationControl
+	if err := r.Reader.Get(ctx, client.ObjectKeyFromObject(control), &current); err != nil {
+		if apierrors.IsNotFound(err) {
+			return errTargetChanged
+		}
+		return err
+	}
+	if VerifyControl(&current, &live) != nil || current.UID != control.UID || current.Generation != control.Generation || current.Spec.Intent != api.IntentRunning || current.DeletionTimestamp != nil {
+		return errTargetChanged
+	}
+	return nil
+}
+
+func (r *ApplicationReconciler) reconcileDeployment(ctx context.Context, app *api.Application, control *api.ApplicationControl) error {
+	desired, err := desiredDeployment(app)
+	if err != nil {
+		return err
+	}
+	log := ctrl.LoggerFrom(ctx).WithValues("namespace", app.Namespace, "application", app.Name, "deployment", desired.Name)
+	for attempt := 0; attempt < 4; attempt++ {
+		var current appsv1.Deployment
+		err := r.Reader.Get(ctx, client.ObjectKeyFromObject(desired), &current)
+		if apierrors.IsNotFound(err) {
+			if err := controllerutil.SetControllerReference(app, desired, r.Client.Scheme(), controllerutil.WithBlockOwnerDeletion(false)); err != nil {
+				return err
+			}
+			if err := r.verifyTarget(ctx, app, control); err != nil {
+				return err
+			}
+			if err := r.Client.Create(ctx, desired); apierrors.IsAlreadyExists(err) {
+				desired.OwnerReferences = nil
+				continue
+			} else if err != nil {
+				return fmt.Errorf("create deployment: %w", err)
+			}
+			log.Info("deployment created")
+			return r.verifyTarget(ctx, app, control)
+		}
+		if err != nil {
+			return fmt.Errorf("read deployment: %w", err)
+		}
+		if err := VerifyOwned(&current, app); err != nil {
+			return err
+		}
+		if current.DeletionTimestamp != nil {
+			return errTargetChanged
+		}
+		// Starting a previously drained workload needs the full lifecycle protocol.
+		if current.Spec.Replicas != nil && *current.Spec.Replicas == 0 {
+			return nil
+		}
+		if !equality.Semantic.DeepEqual(current.Spec.Selector, desired.Spec.Selector) {
+			return conflict(&current, "SelectorMismatch")
+		}
+		base := current.DeepCopy()
+		current.Spec.Replicas = desired.Spec.Replicas
+		current.Spec.Strategy = desired.Spec.Strategy
+		current.Spec.MinReadySeconds = desired.Spec.MinReadySeconds
+		current.Spec.ProgressDeadlineSeconds = desired.Spec.ProgressDeadlineSeconds
+		current.Spec.RevisionHistoryLimit = desired.Spec.RevisionHistoryLimit
+		if current.Spec.Template.Labels == nil {
+			current.Spec.Template.Labels = map[string]string{}
+		}
+		for k, v := range desired.Spec.Template.Labels {
+			current.Spec.Template.Labels[k] = v
+		}
+		current.Spec.Template.Spec.AutomountServiceAccountToken = desired.Spec.Template.Spec.AutomountServiceAccountToken
+		current.Spec.Template.Spec.TerminationGracePeriodSeconds = desired.Spec.Template.Spec.TerminationGracePeriodSeconds
+		// Preserve API defaults while projecting the managed container fields.
+		if len(current.Spec.Template.Spec.Containers) != 1 || current.Spec.Template.Spec.Containers[0].Name != "app" {
+			current.Spec.Template.Spec.Containers = desired.Spec.Template.Spec.Containers
+		} else {
+			c, want := &current.Spec.Template.Spec.Containers[0], desired.Spec.Template.Spec.Containers[0]
+			c.Image, c.ImagePullPolicy, c.Ports = want.Image, want.ImagePullPolicy, want.Ports
+			if c.Resources.Requests == nil {
+				c.Resources.Requests = corev1.ResourceList{}
+			}
+			if c.Resources.Limits == nil {
+				c.Resources.Limits = corev1.ResourceList{}
+			}
+			for _, name := range []corev1.ResourceName{corev1.ResourceCPU, corev1.ResourceMemory} {
+				c.Resources.Requests[name] = want.Resources.Requests[name]
+				c.Resources.Limits[name] = want.Resources.Limits[name]
+			}
+		}
+		if equality.Semantic.DeepEqual(base.Spec, current.Spec) {
+			log.V(1).Info("deployment unchanged")
+			return nil
+		}
+		if err := r.verifyTarget(ctx, app, control); err != nil {
+			return err
+		}
+		if err := r.Client.Patch(ctx, &current, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); apierrors.IsConflict(err) || apierrors.IsNotFound(err) {
+			continue
+		} else if err != nil {
+			return fmt.Errorf("patch deployment: %w", err)
+		}
+		log.Info("deployment updated")
+		return r.verifyTarget(ctx, app, control)
+	}
+	return fmt.Errorf("deployment update retries exhausted")
 }

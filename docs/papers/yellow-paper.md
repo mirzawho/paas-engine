@@ -7,7 +7,7 @@ This paper defines the intended behavior of the Application Operator. The [White
 | Accepted or required | A product constraint. An implementation must satisfy it. |
 | Proposed or pending | A candidate rule, default or mechanism awaiting a decision. Examples that use it do not settle the choice. |
 | Experimental | A result observed for specific inputs on the disposable Kubernetes 1.37.0 API server. |
-| Implemented | The repository contains baseline Go types, generated CRDs, admission and a manager with read-only reconciliation. A protected installation and workload reconciliation are still required. |
+| Implemented | The repository contains baseline Go types, generated CRDs, admission and a manager that reconciles a single Deployment under verified running intent. A protected installation, complete lifecycle handling and workload validation are still required. |
 
 The API describes a single application container using an existing image. Kubernetes stores configuration and protected lifecycle intent separately. The Operator manages the resources needed to realize it. The public interface excludes raw Deployment, Service, Ingress, image pull secret, probe and rollout objects.
 
@@ -379,7 +379,7 @@ The shared child helper uses `app-<prefix>-<digest>-<role>`: validate the Applic
 
 A same-namespace child is owned only when its controller reference has the Application group, kind, name and current UID. Labels do not establish ownership. A create collision is reread and verified. Updates recompute explicitly managed fields from a live read and use an optimistic resourceVersion patch; preserve unrelated metadata and API-allocated Service fields. Deletion verifies ownership and uses the observed child UID and resourceVersion as preconditions, protecting against both replacement and an ownership change. A conflict or missing object prompts a fresh reconciliation, never adoption or a stale retry. The shared helper returns a bounded ownership conflict containing only kind, namespace, name and a fixed reason.
 
-Protected controls are separate: they have no cross-namespace owner reference. A canonical control binds the exact Application namespace, name and UID and uses `ControlName` of that UID. Orphan cleanup requires an authoritative Application read showing absence or a different UID, and a canonical, unambiguous control. Delete with both the observed control UID and resourceVersion; on a failed precondition reread before retrying. The cleanup helper is available, but the read-only manager has not yet wired its control watch or periodic orphan scan to deletion.
+Protected controls are separate: they have no cross-namespace owner reference. A canonical control binds the exact Application namespace, name and UID and uses `ControlName` of that UID. Orphan cleanup requires an authoritative Application read showing absence or a different UID, and a canonical, unambiguous control. Delete with both the observed control UID and resourceVersion; on a failed precondition reread before retrying. The cleanup helper is available, but the manager has not yet wired its control watch or periodic orphan scan to deletion.
 
 Before writing a same-name object, verify its controller owner against the Application namespace, UID, name, kind and API group. Labels alone confer no authority. Never adopt an unowned, foreign or old-UID object. Use optimistic concurrency for updates. After `AlreadyExists` or a conflict, reread and repeat the ownership check. Use UID preconditions for deletion. Preserve Service allocations, unrelated metadata and fields owned by other actors.
 
@@ -621,7 +621,7 @@ Verify that the Operator contains no pricing, credit, payment or accounting logi
 
 ## Module layout and verification
 
-The only Go module is `modules/operator`. The API tests live in `tests/integration` and `tests/testdata/contracts`. The baseline API, admission and read-only manager are implemented; the remaining layout is planned. Create directories only when they have real responsibilities.
+The only Go module is `modules/operator`. The API tests live in `tests/integration` and `tests/testdata/contracts`. The baseline API, admission and initial Deployment reconciliation are implemented; the remaining layout is planned. Create directories only when they have real responsibilities.
 
 ```text
 modules/operator/
@@ -641,7 +641,7 @@ modules/operator/
 
 ### Baseline Operator permission matrix
 
-This matrix describes the API fixture and planned baseline operations, not a claim that the read-only controller already executes workloads. `role.yaml` is generated from controller markers with `make manifests`; namespaced rules are generated from markers in the RBAC package. Bind the cluster role only to the Operator ServiceAccount, and bind the namespaced role only in `paas-engine-system`.
+This matrix describes the API fixture and planned baseline operations; it does not by itself establish workload execution. `role.yaml` is generated from controller markers with `make manifests`; namespaced rules are generated from markers in the RBAC package. Bind the cluster role only to the Operator ServiceAccount, and bind the namespaced role only in `paas-engine-system`.
 
 | Scope | API group and resource | Verbs | Purpose |
 | --- | --- | --- | --- |
@@ -661,7 +661,7 @@ Only trusted provisioners may create Applications, and configuration, management
 
 The shared Application and Deployment watches require cluster-wide list/watch access; protected ApplicationControl reads and watches are limited to the installation namespace. The trusted-administrator profile still applies. Because Applications may reside in `paas-engine-system`, deleting that namespace can delete user workloads; ordinary uninstall must preserve it.
 
-The manager starts the trusted admission endpoint before requiring the installed validating registration. Readiness requires the Application and system-namespace control caches, trusted serving TLS and the matching fail-closed registration. Its current controller only reads objects; it does not execute workloads or publish status. The baseline manager spec is an input to a future bundle and intentionally has no image. Production RBAC, an installed bundle and workload behavior remain unverified. See the [admission installation notes](../../modules/operator/config/webhook/README.md).
+The manager starts the trusted admission endpoint before requiring the installed validating registration. Readiness requires the Application and system-namespace control caches, trusted serving TLS and the matching fail-closed registration. Its current controller reconciles a Deployment for verified running intent, without publishing readiness or implementing the complete stop and restart lifecycle. The baseline manager spec is an input to a future bundle and intentionally has no image. Production RBAC, an installed bundle and workload behavior remain unverified. See the [admission installation notes](../../modules/operator/config/webhook/README.md).
 
 Use the pinned [toolchain and libraries](appendices/dependencies.md). Use controller-runtime manager, clients, watches and reconciliation, Kubernetes API types and quantity helpers, and the existing logging and metrics facilities. Keep unit tests beside deterministic logic. Use live reads for decisions that cannot rely on cached observations. Do not introduce a plugin framework or Core packages.
 

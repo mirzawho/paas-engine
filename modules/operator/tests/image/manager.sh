@@ -77,6 +77,7 @@ for actor in provisioners configuration-writers management; do
   k get csr "$request" -o jsonpath='{.status.certificate}' | base64 -d > "$dir/$actor.crt"
 done
 PAAS_RBAC_E2E_CONTEXT="kind-$cluster" go test -v -tags=e2e ./tests/e2e -run 'TestOperatorRBACPositive|TestOperatorRBACNegative|TestOwnerReferenceAuthorization' -count=1 -timeout=15m
+TEST_CONTEXT="kind-$cluster" TEST_DISPOSABLE=true OPERATOR_IMAGE="$IMAGE" PAAS_RBAC_E2E_CONTEXT="kind-$cluster" make test-e2e
 k delete validatingwebhookconfiguration paas-engine-webhook
 k logs -f "$pod" >"$dir/manager.log" &
 logs=$!

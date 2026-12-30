@@ -1,6 +1,6 @@
 # Operator development dependencies
 
-The [schema experiment](adr/0003-schema-and-admission.md) uses a disposable API server and etcd. The repository also contains a read-only manager skeleton; it does not yet execute workloads or constitute a deployable Operator bundle.
+The [schema experiment](adr/0003-schema-and-admission.md) uses a disposable API server and etcd. The repository also contains initial Deployment reconciliation under verified running intent. Workload behavior and a deployable Operator bundle require separate validation.
 
 ## Toolchain
 

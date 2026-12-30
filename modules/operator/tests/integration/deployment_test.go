@@ -1,0 +1,264 @@
+package integration
+
+import (
+	"context"
+	"errors"
+	"os"
+	"testing"
+	"time"
+
+	api "github.com/mirzawho/paas-engine/modules/operator/api/v1alpha1"
+	operator "github.com/mirzawho/paas-engine/modules/operator/internal/controller"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/yaml"
+)
+
+func TestDeploymentAPI(t *testing.T) {
+	_, cfg, kube := startAPI(t, "../../config/crd/bases")
+	ctx := t.Context()
+	s := runtime.NewScheme()
+	_ = api.AddToScheme(s)
+	_ = corev1.AddToScheme(s)
+	_ = appsv1.AddToScheme(s)
+	c, err := client.New(cfg, client.Options{Scheme: s})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ns := range []string{"project", api.SystemNamespace} {
+		if _, err := kube.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	data, err := os.ReadFile("../../config/samples/application_minimal.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var app api.Application
+	if err := yaml.UnmarshalStrict(data, &app); err != nil {
+		t.Fatal(err)
+	}
+	app.Namespace = "project"
+	app.Name = "deployment-test"
+	if err := c.Create(ctx, &app); err != nil {
+		t.Fatal(err)
+	}
+	name, _ := operator.ResourceName(app.Name, "deployment")
+	key := client.ObjectKey{Namespace: app.Namespace, Name: name}
+	r := operator.ApplicationReconciler{Client: c, Reader: c, Protected: func(context.Context) error { return nil }}
+	reconcile := func() error {
+		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(&app)})
+		return err
+	}
+	if err := reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	var dep appsv1.Deployment
+	if err := c.Get(ctx, key, &dep); !apierrors.IsNotFound(err) {
+		t.Fatalf("missing control created deployment: %v", err)
+	}
+	control := &api.ApplicationControl{ObjectMeta: metav1.ObjectMeta{Name: api.ControlName(app.UID), Namespace: api.SystemNamespace}, Spec: api.ApplicationControlSpec{ApplicationRef: api.ApplicationReference{Name: app.Name, Namespace: app.Namespace, UID: app.UID}, Intent: api.IntentStopped}}
+	if err := c.Create(ctx, control); err != nil {
+		t.Fatal(err)
+	}
+	if err := reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(ctx, key, &dep); !apierrors.IsNotFound(err) {
+		t.Fatalf("stopped created deployment: %v", err)
+	}
+	control.Spec.Intent = api.IntentRunning
+	if err := c.Update(ctx, control); err != nil {
+		t.Fatal(err)
+	}
+	if err := reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(ctx, key, &dep); err != nil {
+		t.Fatal(err)
+	}
+	if err := operator.VerifyOwned(&dep, &app); err != nil {
+		t.Fatal(err)
+	}
+	if len(dep.Spec.Template.Spec.Containers) != 1 || dep.Spec.Template.Spec.Containers[0].Name != "app" {
+		t.Fatal("incorrect container")
+	}
+	original := dep.DeepCopy()
+	if err := reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(ctx, key, &dep); err != nil {
+		t.Fatal(err)
+	}
+	if dep.ResourceVersion != original.ResourceVersion {
+		t.Fatal("unchanged deployment was written")
+	}
+	app.Spec.Resources.Requests.CPU = "0.1"
+	if err := c.Update(ctx, &app); err != nil {
+		t.Fatal(err)
+	}
+	if err := reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(ctx, key, &dep); err != nil || dep.ResourceVersion != original.ResourceVersion {
+		t.Fatalf("equivalent quantity caused a write: %v", err)
+	}
+	app.Spec.Image = "nginx:stable"
+	port := int32(8080)
+	app.Spec.Port = &port
+	if err := c.Update(ctx, &app); err != nil {
+		t.Fatal(err)
+	}
+	if err := reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(ctx, key, &dep); err != nil {
+		t.Fatal(err)
+	}
+	if dep.UID != original.UID || dep.Spec.Template.Spec.Containers[0].Image != "nginx:stable" || dep.Spec.Template.Spec.Containers[0].Ports[0].Name != "app" {
+		t.Fatal("update did not preserve identity or set port")
+	}
+	// A conflict retry must reread the control and abandon a superseded target.
+	app.Spec.Image = "nginx:1.27"
+	if err := c.Update(ctx, &app); err != nil {
+		t.Fatal(err)
+	}
+	race := &ownershipRaceClient{Client: c}
+	race.beforePatch = func() {
+		var changed appsv1.Deployment
+		if err := c.Get(ctx, key, &changed); err != nil {
+			t.Fatal(err)
+		}
+		changed.Annotations = map[string]string{"fixture": "concurrent"}
+		if err := c.Update(ctx, &changed); err != nil {
+			t.Fatal(err)
+		}
+		control.Spec.Intent = api.IntentStopped
+		if err := c.Update(ctx, control); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.Client = race
+	if err := reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	r.Client = c
+	if err := c.Get(ctx, key, &dep); err != nil {
+		t.Fatal(err)
+	}
+	if dep.Spec.Template.Spec.Containers[0].Image != "nginx:stable" {
+		t.Fatal("retry activated superseded target")
+	}
+	control.Spec.Intent = api.IntentRunning
+	if err := c.Update(ctx, control); err != nil {
+		t.Fatal(err)
+	}
+	if err := reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(ctx, key, &dep); err != nil || dep.Spec.Template.Spec.Containers[0].Image != "nginx:1.27" {
+		t.Fatalf("recovery after conflict: %v", err)
+	}
+	original = dep.DeepCopy()
+	control.Spec.Intent = api.IntentStopped
+	if err := c.Update(ctx, control); err != nil {
+		t.Fatal(err)
+	}
+	app.Spec.Image = "nginx:latest"
+	if err := c.Update(ctx, &app); err != nil {
+		t.Fatal(err)
+	}
+	if err := reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(ctx, key, &dep); err != nil {
+		t.Fatal(err)
+	}
+	if dep.ResourceVersion != original.ResourceVersion {
+		t.Fatal("stopped changed deployment")
+	}
+	if err := c.Delete(ctx, &dep); err != nil {
+		t.Fatal(err)
+	}
+	foreign := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: app.Namespace}, Spec: original.Spec}
+	if err := c.Create(ctx, foreign); err != nil {
+		t.Fatal(err)
+	}
+	control.Spec.Intent = api.IntentRunning
+	if err := c.Update(ctx, control); err != nil {
+		t.Fatal(err)
+	}
+	var conflict *operator.OwnershipConflict
+	if err := reconcile(); !errors.As(err, &conflict) {
+		t.Fatalf("want ownership conflict: %v", err)
+	}
+	var unchanged appsv1.Deployment
+	if err := c.Get(ctx, key, &unchanged); err != nil || unchanged.UID != foreign.UID || unchanged.ResourceVersion != foreign.ResourceVersion {
+		t.Fatalf("foreign Deployment changed: %v", err)
+	}
+}
+
+func TestDeploymentProtectedControl(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+	defer cancel()
+	actors := startAdmission(t, ctx)
+	data, err := os.ReadFile("../../config/samples/application_minimal.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var app api.Application
+	if err := yaml.UnmarshalStrict(data, &app); err != nil {
+		t.Fatal(err)
+	}
+	app.Name = "deployment-protected"
+	app.Namespace = "admission-test"
+	if err := actors.provisioner.Create(ctx, &app); err != nil {
+		t.Fatal(err)
+	}
+	r := operator.ApplicationReconciler{Client: actors.operator, Reader: actors.operator, Protected: func(context.Context) error { return nil }}
+	reconcile := func() error {
+		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(&app)})
+		return err
+	}
+	name, _ := operator.ResourceName(app.Name, "deployment")
+	key := client.ObjectKey{Namespace: app.Namespace, Name: name}
+	var dep appsv1.Deployment
+	if err := reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	if err := actors.operator.Get(ctx, key, &dep); !apierrors.IsNotFound(err) {
+		t.Fatalf("missing control: %v", err)
+	}
+	control := &api.ApplicationControl{ObjectMeta: metav1.ObjectMeta{Name: api.ControlName(app.UID), Namespace: api.SystemNamespace}, Spec: api.ApplicationControlSpec{ApplicationRef: api.ApplicationReference{Name: app.Name, Namespace: app.Namespace, UID: app.UID}, Intent: api.IntentRunning}}
+	if err := actors.writer.Create(ctx, control); !apierrors.IsForbidden(err) {
+		t.Fatalf("configuration writer created control: %v", err)
+	}
+	if err := actors.provisioner.Create(ctx, control); err != nil {
+		t.Fatal(err)
+	}
+	if err := reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	if err := actors.operator.Get(ctx, key, &dep); err != nil {
+		t.Fatal(err)
+	}
+	before := dep.DeepCopy()
+	if err := actors.writer.Delete(ctx, &dep); !apierrors.IsForbidden(err) {
+		t.Fatalf("configuration writer deleted workload: %v", err)
+	}
+	if err := actors.admin.Delete(ctx, control); err != nil {
+		t.Fatal(err)
+	}
+	if err := reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	if err := actors.operator.Get(ctx, key, &dep); err != nil || dep.ResourceVersion != before.ResourceVersion {
+		t.Fatalf("control loss changed workload: %v", err)
+	}
+	t.Log("provisioner created bound running control; configuration writer denied control creation and workload deletion; control loss preserved capacity")
+}
