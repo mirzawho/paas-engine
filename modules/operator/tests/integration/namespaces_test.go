@@ -23,6 +23,7 @@ import (
 	"github.com/mirzawho/paas-engine/modules/operator/internal/webhook"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apiMeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/rest"
@@ -307,9 +308,26 @@ func TestNamespaces(t *testing.T) {
 	}
 	assertReads := func(app *api.Application) {
 		t.Helper()
+		key := client.ObjectKeyFromObject(app)
+		// The manager's first read does not imply the status write has
+		// completed. Isolate the subsequent no-op before counting its reads.
+		poll(func() bool {
+			var live api.Application
+			if err := fixture.Get(ctx, key, &live); err != nil {
+				t.Fatal(err)
+			}
+			ready := apiMeta.FindStatusCondition(live.Status.Conditions, "Ready")
+			if live.UID != app.UID || live.Generation != app.Generation || live.Status.ObservedGeneration != app.Generation || ready == nil || ready.ObservedGeneration != app.Generation || ready.Status != metav1.ConditionFalse {
+				return false
+			}
+			observation := live.Status.ObservedControl
+			if app.UID == stopped.Spec.ApplicationRef.UID {
+				return observation != nil && observation.UID == stopped.UID && observation.Generation == stopped.Generation
+			}
+			return observation == nil
+		})
 		recorder := &recordingReader{Reader: fixture}
 		reconciler := controller.ApplicationReconciler{Client: fixture, Reader: recorder, Protected: func(context.Context) error { return nil }}
-		key := client.ObjectKeyFromObject(app)
 		if _, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: key}); err != nil {
 			t.Fatal(err)
 		}
