@@ -284,6 +284,22 @@ func TestNamespaces(t *testing.T) {
 	if _, err = hooks.Create(ctx, reg, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
+	// Deletion and admission-cache propagation are independent in envtest.
+	// Probe the same resource type without persisting an extra watch event.
+	removeRegistration := func() error {
+		if err := hooks.Delete(ctx, reg.Name, metav1.DeleteOptions{}); err != nil {
+			return err
+		}
+		return wait.PollUntilContextTimeout(ctx, 50*time.Millisecond, 5*time.Second, true, func(ctx context.Context) (bool, error) {
+			candidate := &api.ApplicationControl{ObjectMeta: metav1.ObjectMeta{Name: api.ControlName("fixture-probe"), Namespace: api.SystemNamespace},
+				Spec: api.ApplicationControlSpec{ApplicationRef: api.ApplicationReference{Namespace: "team-a", Name: "fixture-probe", UID: "fixture-probe"}, Intent: api.IntentStopped}}
+			err := fixture.Create(ctx, candidate, client.DryRunAll)
+			if apierrors.IsInternalError(err) && strings.Contains(err.Error(), "failed calling webhook") && strings.Contains(err.Error(), `service "paas-engine-webhook" not found`) {
+				return false, nil
+			}
+			return err == nil, err
+		})
+	}
 	controlCount := func(app *api.Application) int {
 		mu.Lock()
 		defer mu.Unlock()
@@ -337,7 +353,7 @@ func TestNamespaces(t *testing.T) {
 	}
 	poll(func() bool { mu.Lock(); defer mu.Unlock(); return watchCount > beforeWatch && resyncedApps.Load() })
 	poll(func() bool { return controlCount(a) > beforeResync })
-	if err = hooks.Delete(ctx, reg.Name, metav1.DeleteOptions{}); err != nil {
+	if err = removeRegistration(); err != nil {
 		t.Fatal(err)
 	}
 	if err := fixture.Get(ctx, client.ObjectKeyFromObject(a), a); err != nil {
@@ -400,7 +416,7 @@ func TestNamespaces(t *testing.T) {
 		t.Fatal(err)
 	}
 	poll(reconnectAttempt.Load)
-	if err := hooks.Delete(ctx, reg.Name, metav1.DeleteOptions{}); err != nil {
+	if err := removeRegistration(); err != nil {
 		t.Fatal(err)
 	}
 	missed := &api.ApplicationControl{ObjectMeta: metav1.ObjectMeta{Name: api.ControlName(worker.UID), Namespace: api.SystemNamespace}, Spec: api.ApplicationControlSpec{ApplicationRef: api.ApplicationReference{Namespace: worker.Namespace, Name: worker.Name, UID: worker.UID}, Intent: api.IntentStopped}}
@@ -418,7 +434,7 @@ func TestNamespaces(t *testing.T) {
 	if !relisted.Load() {
 		t.Fatal("control event arrived without a fresh snapshot")
 	}
-	if err := hooks.Delete(ctx, reg.Name, metav1.DeleteOptions{}); err != nil {
+	if err := removeRegistration(); err != nil {
 		t.Fatal(err)
 	}
 	updated := observeControl(t, ctx, mgr, worker, "update")
@@ -455,7 +471,7 @@ func TestNamespaces(t *testing.T) {
 	}
 	deleted()
 	poll(func() bool { return controlCount(a) > beforeDelete })
-	if err := hooks.Delete(ctx, reg.Name, metav1.DeleteOptions{}); err != nil {
+	if err := removeRegistration(); err != nil {
 		t.Fatal(err)
 	}
 	if err := fixture.Delete(ctx, a); err != nil {

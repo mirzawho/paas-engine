@@ -330,6 +330,11 @@ func (r *ApplicationReconciler) observeDeploymentRollout(ctx context.Context, ap
 	targetPods := int32(0)
 	for i := range pods.Items {
 		pod := &pods.Items[i]
+		// Retained terminal Pods count toward neither the active rollout
+		// nor the current target's ready replicas.
+		if pod.Status.Phase == corev1.PodFailed || pod.Status.Phase == corev1.PodSucceeded {
+			continue
+		}
 		owner := metav1.GetControllerOf(pod)
 		if owner == nil || owner.Kind != "ReplicaSet" || owner.APIVersion != appsv1.SchemeGroupVersion.String() {
 			return false, conflict(pod, "ControllerMismatch")

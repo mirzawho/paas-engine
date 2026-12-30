@@ -64,6 +64,56 @@ func TestReadinessRequiresExactWorkload(t *testing.T) {
 	}
 }
 
+func TestRolloutCountsOnlyActivePods(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := appsv1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	app := &api.Application{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "project", UID: "app-uid"}}
+	labels := SelectorLabels(app)
+	dep := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: app.Namespace, UID: "deployment-uid"},
+		Spec: appsv1.DeploymentSpec{Selector: &metav1.LabelSelector{MatchLabels: labels},
+			Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: labels}, Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "app", Image: "nginx"}}}}}}
+	one, zero := int32(1), int32(0)
+	target := &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{Name: "target", Namespace: app.Namespace, UID: "target-uid", Generation: 3, Labels: labels,
+		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(dep, appsv1.SchemeGroupVersion.WithKind("Deployment"))}},
+		Spec: appsv1.ReplicaSetSpec{Replicas: &one, Template: dep.Spec.Template}, Status: appsv1.ReplicaSetStatus{ObservedGeneration: 3, Replicas: 1, ReadyReplicas: 1, AvailableReplicas: 1}}
+	old := target.DeepCopy()
+	old.Name, old.UID, old.Spec.Replicas = "old", "old-uid", &zero
+	old.Spec.Template.Spec.Containers[0].Image = "nginx:old"
+	old.Status = appsv1.ReplicaSetStatus{ObservedGeneration: 3}
+	pod := func(name string, rs *appsv1.ReplicaSet, phase corev1.PodPhase) *corev1.Pod {
+		return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: app.Namespace, UID: types.UID(name), Labels: labels,
+			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(rs, appsv1.SchemeGroupVersion.WithKind("ReplicaSet"))}},
+			Status: corev1.PodStatus{Phase: phase, Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}}}
+	}
+	active := pod("active", target, corev1.PodRunning)
+	historical := pod("historical", old, corev1.PodSucceeded)
+	failed := pod("failed", target, corev1.PodFailed)
+	for _, tc := range []struct {
+		name string
+		pods []client.Object
+		want bool
+	}{
+		{"retained terminal Pods", []client.Object{active, historical, failed}, true},
+		{"old Pod still active", []client.Object{active, pod("previous", old, corev1.PodRunning)}, false},
+		{"no live target", []client.Object{failed, historical}, false},
+		{"surplus active Pod", []client.Object{active, pod("surplus", target, corev1.PodRunning)}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reader := fake.NewClientBuilder().WithScheme(scheme).WithObjects(target, old).WithObjects(tc.pods...).Build()
+			r := &ApplicationReconciler{Reader: reader}
+			got, err := r.observeDeploymentRollout(t.Context(), app, dep, 1)
+			if err != nil || got != tc.want {
+				t.Fatalf("complete=%v, error=%v, want %v", got, err, tc.want)
+			}
+		})
+	}
+}
+
 func TestAssessApplicationReady(t *testing.T) {
 	tests := []struct {
 		name       string
