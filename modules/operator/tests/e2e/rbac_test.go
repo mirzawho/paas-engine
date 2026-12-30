@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -334,6 +335,14 @@ func testWriterAdmission(t *testing.T, provision dynamic.Interface, controlName 
 	if _, err := resource.Update(ctx, live, metav1.UpdateOptions{}); !apierrors.IsForbidden(err) {
 		t.Fatal("writer replaced application")
 	}
+	if _, err := resource.Patch(ctx, live.GetName(), types.MergePatchType, []byte(`{"metadata":{"labels":{"forbidden":"yes"}}}`), metav1.PatchOptions{}); !apierrors.IsForbidden(err) {
+		t.Fatal("writer metadata change was not denied")
+	}
+	after, err := resource.Get(ctx, live.GetName(), metav1.GetOptions{})
+	if err != nil || !reflect.DeepEqual(after.Object["metadata"], live.Object["metadata"]) {
+		t.Fatal("denied change affected metadata")
+	}
+	t.Log("patch applications: protected metadata denied")
 	if err := resource.Delete(ctx, live.GetName(), metav1.DeleteOptions{}); !apierrors.IsForbidden(err) {
 		t.Fatal("writer deleted application")
 	}
@@ -524,8 +533,8 @@ func TestOwnerReferenceAuthorization(t *testing.T) {
 			if err != nil {
 				t.Fatalf("operator owner-reference create: %s", apierrors.ReasonForError(err))
 			}
-			if len(created.OwnerReferences) != 1 || created.OwnerReferences[0].UID != app.GetUID() || created.OwnerReferences[0].Controller == nil || !*created.OwnerReferences[0].Controller || created.OwnerReferences[0].BlockOwnerDeletion == nil || *created.OwnerReferences[0].BlockOwnerDeletion {
-				t.Fatal("stored owner reference must be the nonblocking Application controller")
+			if !reflect.DeepEqual(created.OwnerReferences, []metav1.OwnerReference{ref}) {
+				t.Fatal("stored Deployment reference must be the nonblocking Application controller")
 			}
 			t.Log("create deployments with nonblocking owner: allowed")
 			deployments := op.AppsV1().Deployments(ns)
@@ -555,8 +564,12 @@ func TestOwnerReferenceAuthorization(t *testing.T) {
 				verifyObservation(t, dyn, gvr, ns)
 			}
 			svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "rbac-owned", Namespace: ns, OwnerReferences: []metav1.OwnerReference{ref}}, Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{{Port: 8080}}}}
-			if _, err := op.CoreV1().Services(ns).Create(ctx, svc, metav1.CreateOptions{}); err != nil {
-				t.Fatal("operator service create denied")
+			createdService, err := op.CoreV1().Services(ns).Create(ctx, svc, metav1.CreateOptions{})
+			if err != nil {
+				t.Fatalf("operator service creation: %s", apierrors.ReasonForError(err))
+			}
+			if !reflect.DeepEqual(createdService.OwnerReferences, []metav1.OwnerReference{ref}) {
+				t.Fatal("stored Service reference must be the nonblocking Application controller")
 			}
 			services := op.CoreV1().Services(ns)
 			updated, err := services.Patch(ctx, svc.Name, types.MergePatchType, []byte(`{"metadata":{"annotations":{"fixture":"patched"}}}`), metav1.PatchOptions{})
