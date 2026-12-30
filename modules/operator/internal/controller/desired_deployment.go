@@ -56,6 +56,54 @@ func desiredDeployment(app *api.Application) (*appsv1.Deployment, error) {
 	return &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: app.Namespace}, Spec: appsv1.DeploymentSpec{Replicas: &one, Selector: &metav1.LabelSelector{MatchLabels: labels}, Strategy: appsv1.DeploymentStrategy{Type: appsv1.RollingUpdateDeploymentStrategyType, RollingUpdate: &appsv1.RollingUpdateDeployment{MaxSurge: &surge, MaxUnavailable: &unavailable}}, MinReadySeconds: 10, ProgressDeadlineSeconds: &deadline, RevisionHistoryLimit: &history, Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: SelectorLabels(app)}, Spec: corev1.PodSpec{AutomountServiceAccountToken: &automount, TerminationGracePeriodSeconds: &grace, Containers: []corev1.Container{container}}}}}, nil
 }
 
+// projectDeploymentSpec applies the fields managed by the baseline controller.
+// Keep observation on this same projection so API defaults and unrelated
+// metadata do not look like drift.
+func projectDeploymentSpec(current, desired *appsv1.Deployment) {
+	current.Spec.Replicas = desired.Spec.Replicas
+	current.Spec.Strategy = desired.Spec.Strategy
+	current.Spec.MinReadySeconds = desired.Spec.MinReadySeconds
+	current.Spec.ProgressDeadlineSeconds = desired.Spec.ProgressDeadlineSeconds
+	current.Spec.RevisionHistoryLimit = desired.Spec.RevisionHistoryLimit
+	if current.Spec.Template.Labels == nil {
+		current.Spec.Template.Labels = map[string]string{}
+	}
+	for k, v := range desired.Spec.Template.Labels {
+		current.Spec.Template.Labels[k] = v
+	}
+	current.Spec.Template.Spec.HostNetwork = false
+	current.Spec.Template.Spec.HostPID = false
+	current.Spec.Template.Spec.HostIPC = false
+	current.Spec.Template.Spec.ServiceAccountName = desired.Spec.Template.Spec.ServiceAccountName
+	current.Spec.Template.Spec.DeprecatedServiceAccount = desired.Spec.Template.Spec.DeprecatedServiceAccount
+	current.Spec.Template.Spec.AutomountServiceAccountToken = desired.Spec.Template.Spec.AutomountServiceAccountToken
+	current.Spec.Template.Spec.TerminationGracePeriodSeconds = desired.Spec.Template.Spec.TerminationGracePeriodSeconds
+	// Preserve API defaults while projecting the managed container fields.
+	if len(current.Spec.Template.Spec.Containers) != 1 || current.Spec.Template.Spec.Containers[0].Name != "app" {
+		current.Spec.Template.Spec.Containers = desired.Spec.Template.Spec.Containers
+		return
+	}
+	c, want := &current.Spec.Template.Spec.Containers[0], desired.Spec.Template.Spec.Containers[0]
+	c.Image, c.ImagePullPolicy, c.Ports = want.Image, want.ImagePullPolicy, want.Ports
+	if c.SecurityContext == nil {
+		c.SecurityContext = &corev1.SecurityContext{}
+	}
+	c.SecurityContext.Privileged = want.SecurityContext.Privileged
+	c.SecurityContext.AllowPrivilegeEscalation = want.SecurityContext.AllowPrivilegeEscalation
+	c.SecurityContext.SeccompProfile = want.SecurityContext.SeccompProfile
+	c.StartupProbe, c.ReadinessProbe = want.StartupProbe, want.ReadinessProbe
+	if c.Resources.Requests == nil {
+		c.Resources.Requests = corev1.ResourceList{}
+	}
+	if c.Resources.Limits == nil {
+		c.Resources.Limits = corev1.ResourceList{}
+	}
+	for _, name := range []corev1.ResourceName{corev1.ResourceCPU, corev1.ResourceMemory} {
+		c.Resources.Requests[name] = want.Resources.Requests[name]
+		c.Resources.Limits[name] = want.Resources.Limits[name]
+	}
+}
+
 // These additions are outside the fixed baseline. Reject an incompatible
 // live template rather than silently accepting a new execution boundary.
 func verifyWorkloadProfile(deployment *appsv1.Deployment) error {

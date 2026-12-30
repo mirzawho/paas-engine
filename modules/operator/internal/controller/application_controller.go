@@ -49,16 +49,31 @@ func (r *ApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	err := r.Reader.Get(ctx, types.NamespacedName{Namespace: api.SystemNamespace, Name: api.ControlName(app.UID)}, &control)
 	if apierrors.IsNotFound(err) {
 		ctrl.LoggerFrom(ctx).Info("control missing", "namespace", app.Namespace, "application", app.Name, "generation", app.Generation)
-		return ctrl.Result{}, nil
+		statusErr := r.observeApplication(ctx, &app, nil, false, false, nil)
+		if errors.Is(statusErr, errTargetChanged) {
+			return ctrl.Result{RequeueAfter: time.Second}, nil
+		}
+		return ctrl.Result{}, statusErr
 	}
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 	if VerifyControl(&control, &app) != nil || (control.Spec.Intent != api.IntentRunning && control.Spec.Intent != api.IntentStopped) {
+		statusErr := r.observeApplication(ctx, &app, &control, true, false, nil)
+		if errors.Is(statusErr, errTargetChanged) {
+			return ctrl.Result{RequeueAfter: time.Second}, nil
+		}
+		return ctrl.Result{}, statusErr
+	}
+	if app.DeletionTimestamp != nil {
 		return ctrl.Result{}, nil
 	}
-	if app.DeletionTimestamp != nil || control.DeletionTimestamp != nil {
-		return ctrl.Result{}, nil
+	if control.DeletionTimestamp != nil {
+		statusErr := r.observeApplication(ctx, &app, &control, true, false, nil)
+		if errors.Is(statusErr, errTargetChanged) {
+			return ctrl.Result{RequeueAfter: time.Second}, nil
+		}
+		return ctrl.Result{}, statusErr
 	}
 	if control.Spec.Intent == api.IntentStopped {
 		err = r.stopDeployment(ctx, &app, &control)
@@ -81,6 +96,18 @@ func (r *ApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		if errors.Is(err, errTargetChanged) {
 			return ctrl.Result{RequeueAfter: time.Second}, nil
 		}
+		statusErr := r.observeApplication(ctx, &app, &control, true, true, err)
+		if statusErr != nil {
+			if errors.Is(statusErr, errTargetChanged) {
+				return ctrl.Result{RequeueAfter: time.Second}, nil
+			}
+			return ctrl.Result{}, statusErr
+		}
+		return ctrl.Result{}, err
+	}
+	if err := r.observeApplication(ctx, &app, &control, true, true, nil); errors.Is(err, errTargetChanged) {
+		return ctrl.Result{RequeueAfter: time.Second}, nil
+	} else if err != nil {
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{}, nil
@@ -239,48 +266,7 @@ func (r *ApplicationReconciler) reconcileDeployment(ctx context.Context, app *ap
 			return err
 		}
 		base := current.DeepCopy()
-		current.Spec.Replicas = desired.Spec.Replicas
-		current.Spec.Strategy = desired.Spec.Strategy
-		current.Spec.MinReadySeconds = desired.Spec.MinReadySeconds
-		current.Spec.ProgressDeadlineSeconds = desired.Spec.ProgressDeadlineSeconds
-		current.Spec.RevisionHistoryLimit = desired.Spec.RevisionHistoryLimit
-		if current.Spec.Template.Labels == nil {
-			current.Spec.Template.Labels = map[string]string{}
-		}
-		for k, v := range desired.Spec.Template.Labels {
-			current.Spec.Template.Labels[k] = v
-		}
-		current.Spec.Template.Spec.HostNetwork = false
-		current.Spec.Template.Spec.HostPID = false
-		current.Spec.Template.Spec.HostIPC = false
-		current.Spec.Template.Spec.ServiceAccountName = desired.Spec.Template.Spec.ServiceAccountName
-		current.Spec.Template.Spec.DeprecatedServiceAccount = desired.Spec.Template.Spec.DeprecatedServiceAccount
-		current.Spec.Template.Spec.AutomountServiceAccountToken = desired.Spec.Template.Spec.AutomountServiceAccountToken
-		current.Spec.Template.Spec.TerminationGracePeriodSeconds = desired.Spec.Template.Spec.TerminationGracePeriodSeconds
-		// Preserve API defaults while projecting the managed container fields.
-		if len(current.Spec.Template.Spec.Containers) != 1 || current.Spec.Template.Spec.Containers[0].Name != "app" {
-			current.Spec.Template.Spec.Containers = desired.Spec.Template.Spec.Containers
-		} else {
-			c, want := &current.Spec.Template.Spec.Containers[0], desired.Spec.Template.Spec.Containers[0]
-			c.Image, c.ImagePullPolicy, c.Ports = want.Image, want.ImagePullPolicy, want.Ports
-			if c.SecurityContext == nil {
-				c.SecurityContext = &corev1.SecurityContext{}
-			}
-			c.SecurityContext.Privileged = want.SecurityContext.Privileged
-			c.SecurityContext.AllowPrivilegeEscalation = want.SecurityContext.AllowPrivilegeEscalation
-			c.SecurityContext.SeccompProfile = want.SecurityContext.SeccompProfile
-			c.StartupProbe, c.ReadinessProbe = want.StartupProbe, want.ReadinessProbe
-			if c.Resources.Requests == nil {
-				c.Resources.Requests = corev1.ResourceList{}
-			}
-			if c.Resources.Limits == nil {
-				c.Resources.Limits = corev1.ResourceList{}
-			}
-			for _, name := range []corev1.ResourceName{corev1.ResourceCPU, corev1.ResourceMemory} {
-				c.Resources.Requests[name] = want.Resources.Requests[name]
-				c.Resources.Limits[name] = want.Resources.Limits[name]
-			}
-		}
+		projectDeploymentSpec(&current, desired)
 		if equality.Semantic.DeepEqual(base.Spec, current.Spec) {
 			log.Info("deployment unchanged", "generation", app.Generation)
 			return nil

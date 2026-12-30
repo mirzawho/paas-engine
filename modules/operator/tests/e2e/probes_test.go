@@ -104,11 +104,17 @@ func TestSimpleProbes(t *testing.T) {
 		}
 		return false
 	}
-	noFalseReady := func() {
+	noFalseReady := func(currentApp, currentControl *unstructured.Unstructured) {
 		t.Helper()
 		live, err := objects.Get(ctx, app.GetName(), metav1.GetOptions{})
 		if err != nil {
 			t.Fatal(err)
+		}
+		observedGeneration, hasGeneration, _ := unstructured.NestedInt64(live.Object, "status", "observedGeneration")
+		controlUID, hasControlUID, _ := unstructured.NestedString(live.Object, "status", "observedControl", "uid")
+		controlGeneration, hasControlGeneration, _ := unstructured.NestedInt64(live.Object, "status", "observedControl", "generation")
+		if !hasGeneration || observedGeneration != currentApp.GetGeneration() || !hasControlUID || controlUID != string(currentControl.GetUID()) || !hasControlGeneration || controlGeneration != currentControl.GetGeneration() {
+			return
 		}
 		conditions, _, err := unstructured.NestedSlice(live.Object, "status", "conditions")
 		if err != nil {
@@ -116,7 +122,8 @@ func TestSimpleProbes(t *testing.T) {
 		}
 		for _, v := range conditions {
 			c, ok := v.(map[string]any)
-			if ok && c["type"] == "Ready" && c["status"] == "True" {
+			conditionGeneration, generationOK := c["observedGeneration"].(int64)
+			if ok && generationOK && c["type"] == "Ready" && c["status"] == "True" && conditionGeneration == currentApp.GetGeneration() {
 				t.Fatal("false Ready during failure or drain")
 			}
 		}
@@ -256,7 +263,7 @@ func TestSimpleProbes(t *testing.T) {
 		if e != nil {
 			return false, nil
 		}
-		noFalseReady()
+		noFalseReady(failing, control)
 		readiness := d.Spec.Template.Spec.Containers[0].ReadinessProbe
 		if d.UID != original.UID || d.Generation <= original.Generation || d.Status.ObservedGeneration < d.Generation || readiness == nil || readiness.HTTPGet == nil || readiness.HTTPGet.Path != "/missing" {
 			return false, nil
@@ -282,7 +289,7 @@ func TestSimpleProbes(t *testing.T) {
 		if e != nil {
 			return false, e
 		}
-		noFalseReady()
+		noFalseReady(failing, control)
 		current, err := ds.Get(ctx, name, metav1.GetOptions{})
 		if err != nil || current.UID != original.UID || current.Status.AvailableReplicas != 1 || current.Status.ReadyReplicas != 1 {
 			return false, fmt.Errorf("old capacity disappeared during failed readiness")
@@ -352,7 +359,7 @@ func TestSimpleProbes(t *testing.T) {
 		if e != nil {
 			return false, e
 		}
-		noFalseReady()
+		noFalseReady(failed, control)
 		d, err := ds.Get(ctx, name, metav1.GetOptions{})
 		if err != nil || d.UID != original.UID || d.Status.ObservedGeneration < d.Generation {
 			return false, nil
@@ -396,7 +403,7 @@ func TestSimpleProbes(t *testing.T) {
 	if err != nil || beforeStop.UID != original.UID || beforeStop.Spec.Template.Spec.TerminationGracePeriodSeconds == nil || *beforeStop.Spec.Template.Spec.TerminationGracePeriodSeconds != 30 {
 		t.Fatal("invalid drain target or grace period")
 	}
-	noFalseReady()
+	noFalseReady(failed, current)
 	// Track both live revisions and their current container instances. Read
 	// the entire namespace so a label change cannot hide an owned Pod.
 	var pending *corev1.PodList
@@ -494,7 +501,7 @@ func TestSimpleProbes(t *testing.T) {
 		}
 	}
 	poll(3*time.Minute, func(ctx context.Context) (bool, error) {
-		noFalseReady()
+		noFalseReady(failed, stopped)
 		d, e := ds.Get(ctx, name, metav1.GetOptions{})
 		if e != nil {
 			return false, e
@@ -540,15 +547,7 @@ func TestSimpleProbes(t *testing.T) {
 	if err != nil || current.GetUID() != stopped.GetUID() || current.GetGeneration() != stopped.GetGeneration() || stored.GetUID() != failed.GetUID() || stored.GetGeneration() != failed.GetGeneration() {
 		t.Fatal("Application or control changed during drain")
 	}
-	conditions, _, err := unstructured.NestedSlice(stored.Object, "status", "conditions")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, value := range conditions {
-		condition, ok := value.(map[string]interface{})
-		if ok && condition["type"] == "Ready" && condition["status"] == "True" {
-			t.Fatal("drained application reported Ready")
-		}
-	}
+	waitReadyObservation(t, objects, failed, stopped, "False")
+	noFalseReady(failed, stopped)
 	t.Logf("drained startup-failing workload Application generation=%d control UID=%s generation=%d", failed.GetGeneration(), stopped.GetUID(), stopped.GetGeneration())
 }

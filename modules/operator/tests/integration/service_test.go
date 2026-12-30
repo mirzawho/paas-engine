@@ -76,7 +76,11 @@ func TestServiceReconcile(t *testing.T) {
 	}
 	r := operator.ApplicationReconciler{Client: c, Reader: c, Protected: func(context.Context) error { return nil }}
 	reconcile := func() error {
-		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(&app)})
+		key := client.ObjectKeyFromObject(&app)
+		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key})
+		if readErr := c.Get(ctx, key, &app); readErr != nil {
+			t.Fatal(readErr)
+		}
 		return err
 	}
 	name, _ := operator.ResourceName(app.Name, "service")

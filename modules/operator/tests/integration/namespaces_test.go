@@ -292,7 +292,7 @@ func TestNamespaces(t *testing.T) {
 	assertReads := func(app *api.Application) {
 		t.Helper()
 		recorder := &recordingReader{Reader: fixture}
-		reconciler := controller.ApplicationReconciler{Reader: recorder, Protected: func(context.Context) error { return nil }}
+		reconciler := controller.ApplicationReconciler{Client: fixture, Reader: recorder, Protected: func(context.Context) error { return nil }}
 		key := client.ObjectKeyFromObject(app)
 		if _, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: key}); err != nil {
 			t.Fatal(err)
@@ -310,6 +310,9 @@ func TestNamespaces(t *testing.T) {
 			}
 			expected = append(expected, client.ObjectKey{Namespace: app.Namespace, Name: name}, client.ObjectKey{Namespace: app.Namespace, Name: serviceName}, key, expected[1])
 		}
+		// The status writer verifies the live Application and control before
+		// publishing. The existing observation makes this pass a no-op.
+		expected = append(expected, key, expected[1])
 		if !slices.Equal(recorder.keys, expected) {
 			t.Fatalf("reconciliation of %v read %v, want %v", key, recorder.keys, expected)
 		}
@@ -335,6 +338,9 @@ func TestNamespaces(t *testing.T) {
 	poll(func() bool { mu.Lock(); defer mu.Unlock(); return watchCount > beforeWatch && resyncedApps.Load() })
 	poll(func() bool { return controlCount(a) > beforeResync })
 	if err = hooks.Delete(ctx, reg.Name, metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := fixture.Get(ctx, client.ObjectKeyFromObject(a), a); err != nil {
 		t.Fatal(err)
 	}
 	beforeEdit := count("team-a", "web")

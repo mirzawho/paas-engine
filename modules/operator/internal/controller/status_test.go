@@ -1,0 +1,191 @@
+package controller
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+
+	api "github.com/mirzawho/paas-engine/modules/operator/api/v1alpha1"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	apiMeta "k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+)
+
+func readyAssessmentInput() assessmentInput {
+	return assessmentInput{
+		applicationNamespace: "project", applicationName: "web", applicationUID: "app-uid", applicationGeneration: 4,
+		controlPresent: true, controlValid: true, controlUID: "control-uid", controlGeneration: 7, controlIntent: api.IntentRunning,
+		desiredReplicas: 2, deploymentName: "app-web-deployment", deploymentPresent: true, deploymentOwned: true,
+		deploymentUID: "deployment-uid", deploymentGeneration: 12, deploymentObservedGeneration: 12,
+		deploymentReplicas: 2, updatedReplicas: 2, readyReplicas: 2, availableReplicas: 2,
+		deploymentSpecMatches: true, rolloutComplete: true, serviceRequired: true, serviceConverged: true,
+		readinessProbeSet: true,
+	}
+}
+
+func TestAssessApplicationReady(t *testing.T) {
+	tests := []struct {
+		name       string
+		mutate     func(*assessmentInput)
+		wantStatus metav1.ConditionStatus
+		wantReason string
+	}{
+		{name: "all current evidence", wantStatus: metav1.ConditionTrue, wantReason: readyReason},
+		{name: "deployment generation is stale", mutate: func(in *assessmentInput) { in.deploymentObservedGeneration-- }, wantStatus: metav1.ConditionFalse, wantReason: progressingReason},
+		{name: "deployment reports a stalled target", mutate: func(in *assessmentInput) {
+			in.deploymentConditions = []appsv1.DeploymentCondition{{Type: appsv1.DeploymentProgressing, Status: corev1.ConditionFalse, Reason: "ProgressDeadlineExceeded"}}
+		}, wantStatus: metav1.ConditionFalse, wantReason: applyFailureReason},
+		{name: "old replicas remain", mutate: func(in *assessmentInput) { in.rolloutComplete = false }, wantStatus: metav1.ConditionFalse, wantReason: progressingReason},
+		{name: "replicas are unavailable", mutate: func(in *assessmentInput) { in.availableReplicas-- }, wantStatus: metav1.ConditionFalse, wantReason: progressingReason},
+		{name: "ready count differs", mutate: func(in *assessmentInput) { in.readyReplicas-- }, wantStatus: metav1.ConditionFalse, wantReason: progressingReason},
+		{name: "surplus replicas", mutate: func(in *assessmentInput) { in.deploymentReplicas++ }, wantStatus: metav1.ConditionFalse, wantReason: progressingReason},
+		{name: "updated count differs", mutate: func(in *assessmentInput) { in.updatedReplicas-- }, wantStatus: metav1.ConditionFalse, wantReason: progressingReason},
+		{name: "deployment spec differs", mutate: func(in *assessmentInput) { in.deploymentSpecMatches = false }, wantStatus: metav1.ConditionFalse, wantReason: progressingReason},
+		{name: "deployment ownership conflict", mutate: func(in *assessmentInput) { in.deploymentOwned = false }, wantStatus: metav1.ConditionFalse, wantReason: ownershipReason},
+		{name: "required service pending", mutate: func(in *assessmentInput) { in.serviceConverged = false }, wantStatus: metav1.ConditionFalse, wantReason: dependencyReason},
+		{name: "worker needs no service", mutate: func(in *assessmentInput) {
+			in.serviceRequired = false
+			in.serviceConverged = false
+			in.readinessProbeSet = false
+		}, wantStatus: metav1.ConditionTrue, wantReason: readyReason},
+		{name: "control is stopped", mutate: func(in *assessmentInput) { in.controlIntent = api.IntentStopped }, wantStatus: metav1.ConditionFalse, wantReason: progressingReason},
+		{name: "control missing", mutate: func(in *assessmentInput) { in.controlPresent = false; in.controlValid = false }, wantStatus: metav1.ConditionFalse, wantReason: progressingReason},
+		{name: "apply failed", mutate: func(in *assessmentInput) { in.failureReason = applyFailureReason }, wantStatus: metav1.ConditionFalse, wantReason: applyFailureReason},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			in := readyAssessmentInput()
+			if test.mutate != nil {
+				test.mutate(&in)
+			}
+			got := assessApplicationReady(in)
+			if got.condition.Status != test.wantStatus || got.condition.Reason != test.wantReason {
+				t.Fatalf("condition = %s/%s, want %s/%s", got.condition.Status, got.condition.Reason, test.wantStatus, test.wantReason)
+			}
+			if got.condition.ObservedGeneration != in.applicationGeneration || got.input.applicationUID != in.applicationUID {
+				t.Fatal("assessment was not tagged with the current Application identity")
+			}
+			if test.name == "worker needs no service" && !strings.Contains(got.condition.Message, "does not verify HTTP application health") {
+				t.Fatal("worker readiness did not document the HTTP health limitation")
+			}
+		})
+	}
+}
+
+func TestStatusGenerationGuard(t *testing.T) {
+	tests := []struct {
+		name       string
+		appUID     types.UID
+		appGen     int64
+		controlUID types.UID
+		controlGen int64
+		noControl  bool
+	}{
+		{name: "application name reused", appUID: "replacement-uid", appGen: 4, controlUID: "control-uid", controlGen: 7},
+		{name: "new Application generation", appUID: "app-uid", appGen: 5, controlUID: "control-uid", controlGen: 7},
+		{name: "control replaced", appUID: "app-uid", appGen: 4, controlUID: "replacement-control", controlGen: 7},
+		{name: "new control command at same Application generation", appUID: "app-uid", appGen: 4, controlUID: "control-uid", controlGen: 8},
+		{name: "control evidence missing", appUID: "app-uid", appGen: 4, noControl: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			scheme := runtime.NewScheme()
+			if err := api.AddToScheme(scheme); err != nil {
+				t.Fatal(err)
+			}
+			app := &api.Application{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "project", UID: test.appUID, Generation: test.appGen}}
+			objects := []client.Object{app}
+			if !test.noControl {
+				control := &api.ApplicationControl{
+					ObjectMeta: metav1.ObjectMeta{Name: api.ControlName(app.UID), Namespace: api.SystemNamespace, UID: test.controlUID, Generation: test.controlGen},
+					Spec:       api.ApplicationControlSpec{ApplicationRef: api.ApplicationReference{Name: app.Name, Namespace: app.Namespace, UID: app.UID}, Intent: api.IntentRunning},
+				}
+				objects = append(objects, control)
+			}
+			c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&api.Application{}).WithObjects(objects...).Build()
+			writer := &ApplicationReconciler{Client: c, Reader: c}
+			result := assessApplicationReady(readyAssessmentInput())
+			if err := writer.writeAssessment(t.Context(), result); !errors.Is(err, errTargetChanged) {
+				t.Fatalf("stale assessment result = %v, want errTargetChanged", err)
+			}
+		})
+	}
+}
+
+type statusPatchCounter struct {
+	client.Client
+	patches int
+}
+
+func (c *statusPatchCounter) Status() client.SubResourceWriter {
+	return &countedStatusWriter{SubResourceWriter: c.Client.Status(), patches: &c.patches}
+}
+
+type countedStatusWriter struct {
+	client.SubResourceWriter
+	patches *int
+}
+
+func (w *countedStatusWriter) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+	*w.patches++
+	return w.SubResourceWriter.Patch(ctx, obj, patch, opts...)
+}
+
+func TestConditionTransitionTime(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := api.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	app := &api.Application{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "project", UID: "app-uid", Generation: 4}}
+	control := &api.ApplicationControl{
+		ObjectMeta: metav1.ObjectMeta{Name: api.ControlName(app.UID), Namespace: api.SystemNamespace, UID: "control-uid", Generation: 7},
+		Spec:       api.ApplicationControlSpec{ApplicationRef: api.ApplicationReference{Name: app.Name, Namespace: app.Namespace, UID: app.UID}, Intent: api.IntentRunning},
+	}
+	base := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&api.Application{}).WithObjects(app, control).Build()
+	c := &statusPatchCounter{Client: base}
+	writer := &ApplicationReconciler{Client: c, Reader: base}
+	in := readyAssessmentInput()
+	in.failureReason = applyFailureReason
+	if err := writer.writeAssessment(t.Context(), assessApplicationReady(in)); err != nil {
+		t.Fatal(err)
+	}
+	var first api.Application
+	if err := base.Get(t.Context(), client.ObjectKeyFromObject(app), &first); err != nil {
+		t.Fatal(err)
+	}
+	firstCondition := apiMeta.FindStatusCondition(first.Status.Conditions, readyConditionType)
+	if firstCondition == nil || firstCondition.LastTransitionTime.IsZero() {
+		t.Fatal("initial Ready condition has no transition time")
+	}
+	if err := writer.writeAssessment(t.Context(), assessApplicationReady(in)); err != nil {
+		t.Fatal(err)
+	}
+	var repeated api.Application
+	if err := base.Get(t.Context(), client.ObjectKeyFromObject(app), &repeated); err != nil {
+		t.Fatal(err)
+	}
+	repeatedCondition := apiMeta.FindStatusCondition(repeated.Status.Conditions, readyConditionType)
+	if repeatedCondition == nil || !repeatedCondition.LastTransitionTime.Equal(&firstCondition.LastTransitionTime) || c.patches != 1 {
+		t.Fatalf("no-op status changed transition time or performed an extra patch: patches=%d", c.patches)
+	}
+
+	changedReason := in
+	changedReason.failureReason = dependencyReason
+	if err := writer.writeAssessment(t.Context(), assessApplicationReady(changedReason)); err != nil {
+		t.Fatal(err)
+	}
+	var transitioned api.Application
+	if err := base.Get(t.Context(), client.ObjectKeyFromObject(app), &transitioned); err != nil {
+		t.Fatal(err)
+	}
+	condition := apiMeta.FindStatusCondition(transitioned.Status.Conditions, readyConditionType)
+	if condition == nil || condition.Status != metav1.ConditionFalse || !condition.LastTransitionTime.Equal(&firstCondition.LastTransitionTime) || c.patches != 2 {
+		t.Fatalf("status transition was not patched: condition=%v patches=%d", condition, c.patches)
+	}
+}
