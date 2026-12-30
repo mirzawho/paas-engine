@@ -15,10 +15,19 @@ func desiredService(app *api.Application) (*corev1.Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: app.Namespace}, Spec: corev1.ServiceSpec{
-		Type: corev1.ServiceTypeClusterIP, Selector: SelectorLabels(app),
-		Ports: []corev1.ServicePort{{Name: ContainerPortName, Protocol: corev1.ProtocolTCP, Port: *app.Spec.Port, TargetPort: intstr.FromString(ContainerPortName)}},
-	}}, nil
+	return &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: app.Namespace},
+		Spec: corev1.ServiceSpec{
+			Type:     corev1.ServiceTypeClusterIP,
+			Selector: SelectorLabels(app),
+			Ports: []corev1.ServicePort{{
+				Name:       ContainerPortName,
+				Protocol:   corev1.ProtocolTCP,
+				Port:       *app.Spec.Port,
+				TargetPort: intstr.FromString(ContainerPortName),
+			}},
+		},
+	}, nil
 }
 
 func projectService(current, desired *corev1.Service) {

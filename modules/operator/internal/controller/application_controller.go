@@ -3,20 +3,19 @@ package controller
 import (
 	"context"
 	"errors"
-
 	"fmt"
-	"k8s.io/apimachinery/pkg/api/equality"
-	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"time"
 
 	api "github.com/mirzawho/paas-engine/modules/operator/api/v1alpha1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	runtimecontroller "sigs.k8s.io/controller-runtime/pkg/controller"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
@@ -71,10 +70,11 @@ func (r *ApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	if err == nil {
 		var observation serviceObservation
 		observation, err = r.reconcileService(ctx, &app, &control)
-		if err == nil && observation.required && observation.controlGeneration > 1 {
+		if err == nil && observation.changed {
 			ctrl.LoggerFrom(ctx).Info("service reconciled", "namespace", app.Namespace, "application", app.Name,
 				"applicationUID", observation.applicationUID, "generation", observation.applicationGeneration,
-				"controlUID", observation.controlUID, "controlGeneration", observation.controlGeneration)
+				"controlUID", observation.controlUID, "controlGeneration", observation.controlGeneration,
+				"required", observation.required)
 		}
 	}
 	if err != nil {

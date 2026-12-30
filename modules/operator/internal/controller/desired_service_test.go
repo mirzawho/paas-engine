@@ -42,6 +42,14 @@ func TestServiceOwnership(t *testing.T) {
 	}
 }
 
+func TestServiceFailureRedactsAPIResponse(t *testing.T) {
+	cause := errors.New("untrusted response containing private values")
+	err := serviceFailure("PatchFailed", cause)
+	if err.Error() != "Service: PatchFailed" || !errors.Is(err, cause) {
+		t.Fatal("expected a bounded reason and preserved cause")
+	}
+}
+
 func TestServicePatchPreservesAllocation(t *testing.T) {
 	port := int32(9090)
 	app := &api.Application{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "project", UID: "one"}, Spec: api.ApplicationSpec{Port: &port}}

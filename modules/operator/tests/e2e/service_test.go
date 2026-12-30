@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -21,8 +22,10 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
@@ -31,7 +34,7 @@ import (
 
 const fixtureNginx = "nginx@sha256:3365b0811db5367912f2591c660ec6b4ec3795f3a9e02f675104d1bd25bbb652"
 
-func serviceFixture(t *testing.T, name string, port int64, image string) (*kubernetes.Clientset, dynamic.Interface, *unstructured.Unstructured) {
+func serviceFixture(t *testing.T, name string, port int64, image string) (*kubernetes.Clientset, dynamic.Interface, *unstructured.Unstructured, *unstructured.Unstructured) {
 	t.Helper()
 	deploymentFixture(t)
 	admin, _, _, provision := clients(t)
@@ -63,7 +66,7 @@ func serviceFixture(t *testing.T, name string, port int64, image string) (*kuber
 		t.Fatal(err)
 	}
 	t.Logf("application=%s generation=%d control=%s generation=%d", app.GetUID(), app.GetGeneration(), control.GetUID(), control.GetGeneration())
-	return admin, writer, app
+	return admin, writer, app, control
 }
 
 func waitService(t *testing.T, admin *kubernetes.Clientset, app *unstructured.Unstructured, port int32) *corev1.Service {
@@ -79,27 +82,134 @@ func waitService(t *testing.T, admin *kubernetes.Clientset, app *unstructured.Un
 			return false, nil
 		}
 		svc = s
-		return len(s.Spec.Ports) == 1 && s.Spec.Ports[0].Port == port && s.Spec.Ports[0].TargetPort.StrVal == "app", nil
+		return len(s.Spec.Ports) == 1 && s.Spec.Ports[0].Port == port, nil
 	})
 	if err != nil {
 		t.Fatalf("Service unavailable: %v", err)
 	}
+	owner := metav1.GetControllerOf(svc)
+	p := svc.Spec.Ports[0]
+	selector := map[string]string{"paas.mhmirzaei.ir/application-uid": string(app.GetUID()), "app.kubernetes.io/managed-by": "paas-engine-operator"}
+	if owner == nil || owner.APIVersion != api.GroupVersion.String() || owner.Kind != "Application" || owner.Name != app.GetName() || owner.UID != app.GetUID() ||
+		svc.Spec.Type != corev1.ServiceTypeClusterIP || svc.Spec.ClusterIP == "" || svc.Spec.ClusterIP == corev1.ClusterIPNone ||
+		!reflect.DeepEqual(svc.Spec.Selector, selector) || p.Name != "app" || p.Protocol != corev1.ProtocolTCP || p.TargetPort != intstr.FromString("app") {
+		t.Fatal("unexpected Service ownership, selector, allocation or port")
+	}
 	return svc
+}
+
+func sameAllocation(t *testing.T, before, after *corev1.Service) {
+	t.Helper()
+	if before.UID != after.UID || before.Spec.ClusterIP != after.Spec.ClusterIP ||
+		!reflect.DeepEqual(before.Spec.ClusterIPs, after.Spec.ClusterIPs) ||
+		!reflect.DeepEqual(before.Spec.IPFamilies, after.Spec.IPFamilies) ||
+		!reflect.DeepEqual(before.Spec.IPFamilyPolicy, after.Spec.IPFamilyPolicy) {
+		t.Fatal("Service identity or allocation changed")
+	}
+}
+
+// Verify the endpoint numbers against the actual ready Pods of this Deployment.
+// The Service's frontend port alone cannot distinguish the two revisions.
+func waitEndpoints(t *testing.T, admin *kubernetes.Clientset, app *unstructured.Unstructured, svc *corev1.Service, ports ...int32) {
+	t.Helper()
+	ns := app.GetNamespace()
+	name, err := operator.ResourceName(app.GetName(), "deployment")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dep, err := admin.AppsV1().Deployments(ns).Get(t.Context(), name, metav1.GetOptions{})
+	if err != nil || !metav1.IsControlledBy(dep, app) {
+		t.Fatal("expected the Application's Deployment", err)
+	}
+	err = wait.PollUntilContextTimeout(t.Context(), 200*time.Millisecond, time.Minute, true, func(ctx context.Context) (bool, error) {
+		slices, err := admin.DiscoveryV1().EndpointSlices(ns).List(ctx, metav1.ListOptions{LabelSelector: discoveryv1.LabelServiceName + "=" + svc.Name})
+		if err != nil {
+			return false, err
+		}
+		seen := map[int32]types.UID{}
+		for _, slice := range slices.Items {
+			if !metav1.IsControlledBy(&slice, svc) {
+				return false, fmt.Errorf("foreign EndpointSlice")
+			}
+			for _, ep := range slice.Endpoints {
+				if ep.Conditions.Ready == nil || !*ep.Conditions.Ready {
+					continue
+				}
+				ref := ep.TargetRef
+				if ref == nil || ref.Kind != "Pod" || ref.Namespace != ns || len(slice.Ports) != 1 {
+					return false, fmt.Errorf("invalid endpoint identity or port count")
+				}
+				p := slice.Ports[0]
+				if p.Name == nil || *p.Name != "app" || p.Protocol == nil || *p.Protocol != corev1.ProtocolTCP || p.Port == nil {
+					return false, fmt.Errorf("invalid named endpoint port")
+				}
+				pod, err := admin.CoreV1().Pods(ns).Get(ctx, ref.Name, metav1.GetOptions{})
+				if apierrors.IsNotFound(err) {
+					return false, nil
+				}
+				if err != nil {
+					return false, err
+				}
+				if pod.DeletionTimestamp != nil || len(pod.Status.ContainerStatuses) != 1 || !pod.Status.ContainerStatuses[0].Ready {
+					return false, nil
+				}
+				if pod.UID != ref.UID || len(ep.Addresses) != 1 || ep.Addresses[0] != pod.Status.PodIP ||
+					!labels.SelectorFromSet(svc.Spec.Selector).Matches(labels.Set(pod.Labels)) ||
+					len(pod.Spec.Containers) != 1 || len(pod.Spec.Containers[0].Ports) != 1 {
+					return false, fmt.Errorf("endpoint did not identify a selected Pod")
+				}
+				port := pod.Spec.Containers[0].Ports[0]
+				rsRef := metav1.GetControllerOf(pod)
+				if port.Name != "app" || port.Protocol != corev1.ProtocolTCP || port.ContainerPort != *p.Port || rsRef == nil || rsRef.Kind != "ReplicaSet" {
+					return false, fmt.Errorf("endpoint did not match Pod port or owner")
+				}
+				rs, err := admin.AppsV1().ReplicaSets(ns).Get(ctx, rsRef.Name, metav1.GetOptions{})
+				if err != nil {
+					return false, err
+				}
+				if rs.UID != rsRef.UID || !metav1.IsControlledBy(rs, dep) {
+					return false, fmt.Errorf("endpoint outside the Deployment")
+				}
+				seen[*p.Port] = pod.UID
+			}
+		}
+		if len(seen) != len(ports) {
+			return false, nil
+		}
+		for _, port := range ports {
+			if seen[port] == "" {
+				return false, nil
+			}
+		}
+		t.Logf("namespace=%s application=%s service=%s ready endpoints (port to Pod UID)=%v", ns, app.GetUID(), svc.UID, seen)
+		return true, nil
+	})
+	if err != nil {
+		t.Fatal("missing ready owned endpoints", err)
+	}
 }
 
 func newClientPod(t *testing.T, admin *kubernetes.Clientset, app *unstructured.Unstructured) string {
 	t.Helper()
 	name := app.GetName() + "-client"
-	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: app.GetNamespace()}, Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "client", Image: fixtureNginx, Command: []string{"sleep", "3600"}}}}}
-	if _, err := admin.CoreV1().Pods(app.GetNamespace()).Create(t.Context(), pod, metav1.CreateOptions{}); err != nil {
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: app.GetNamespace()}, Spec: corev1.PodSpec{
+		AutomountServiceAccountToken: ptr(false),
+		Containers:                   []corev1.Container{{Name: "client", Image: fixtureNginx, Command: []string{"sleep", "3600"}}},
+	}}
+	created, err := admin.CoreV1().Pods(app.GetNamespace()).Create(t.Context(), pod, metav1.CreateOptions{})
+	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		_ = admin.CoreV1().Pods(app.GetNamespace()).Delete(context.Background(), name, metav1.DeleteOptions{})
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := admin.CoreV1().Pods(app.GetNamespace()).Delete(ctx, name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &created.UID}}); err != nil && !apierrors.IsNotFound(err) {
+			t.Error("client cleanup failed", err)
+		}
 	})
-	err := wait.PollUntilContextTimeout(t.Context(), time.Second, 5*time.Minute, true, func(ctx context.Context) (bool, error) {
+	err = wait.PollUntilContextTimeout(t.Context(), time.Second, 5*time.Minute, true, func(ctx context.Context) (bool, error) {
 		p, err := admin.CoreV1().Pods(app.GetNamespace()).Get(ctx, name, metav1.GetOptions{})
-		return err == nil && p.Status.Phase == corev1.PodRunning, nil
+		return err == nil && p.UID == created.UID && len(p.Status.ContainerStatuses) == 1 && p.Status.ContainerStatuses[0].Ready, nil
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -109,14 +219,13 @@ func newClientPod(t *testing.T, admin *kubernetes.Clientset, app *unstructured.U
 
 func probe(t *testing.T, app *unstructured.Unstructured, name string, svc *corev1.Service, expected ...string) {
 	t.Helper()
-	seen := map[string]bool{}
 	err := wait.PollUntilContextTimeout(t.Context(), time.Second, 3*time.Minute, true, func(ctx context.Context) (bool, error) {
 		args := []string{"--kubeconfig", os.Getenv("KUBECONFIG"), "--context", os.Getenv("TEST_CONTEXT"), "-n", app.GetNamespace(), "exec", name, "--"}
 		url := fmt.Sprintf("http://%s:%d/", svc.Spec.ClusterIP, svc.Spec.Ports[0].Port)
 		if len(expected) > 1 {
 			// A rolling update has a limited overlap window. Open separate
 			// connections from the same client without repeated exec latency.
-			args = append(args, "sh", "-c", "for i in $(seq 1 32); do curl -fsS --max-time 2 \"$1\"; done", "probe", url)
+			args = append(args, "sh", "-ec", "for i in $(seq 1 32); do curl -fsS --max-time 2 \"$1\"; done", "probe", url)
 		} else {
 			args = append(args, "curl", "-fsS", "--max-time", "3", url)
 		}
@@ -125,11 +234,11 @@ func probe(t *testing.T, app *unstructured.Unstructured, name string, svc *corev
 			return false, nil
 		}
 		for _, want := range expected {
-			if strings.Contains(string(out), want) {
-				seen[want] = true
+			if !strings.Contains(string(out), want) {
+				return false, nil
 			}
 		}
-		return len(seen) == len(expected), nil
+		return true, nil
 	})
 	if err != nil {
 		t.Fatalf("missing Service responses %v: %v", expected, err)
@@ -137,8 +246,9 @@ func probe(t *testing.T, app *unstructured.Unstructured, name string, svc *corev
 }
 
 func TestInternalService(t *testing.T) {
-	admin, writer, app := serviceFixture(t, "internal-service", 80, "nginx:latest")
+	admin, writer, app, initial := serviceFixture(t, "internal-service", 80, "nginx:latest")
 	svc := waitService(t, admin, app, 80)
+	waitEndpoints(t, admin, app, svc, 80)
 	probe(t, app, newClientPod(t, admin, app), svc, "Welcome to nginx")
 	ctx := t.Context()
 	// Give a second project the same Application name and independent control.
@@ -185,6 +295,7 @@ func TestInternalService(t *testing.T) {
 	if other.GetUID() == app.GetUID() || otherService.Spec.ClusterIP == svc.Spec.ClusterIP || otherService.Spec.Selector["paas.mhmirzaei.ir/application-uid"] != string(other.GetUID()) {
 		t.Fatal("project Service identities overlap")
 	}
+	waitEndpoints(t, admin, other, otherService, 80)
 	probe(t, other, newClientPod(t, admin, other), otherService, "Welcome to nginx")
 	controlName := api.ControlName(app.GetUID())
 	role := &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: "fixture-service-manager"}, Rules: []rbacv1.PolicyRule{{APIGroups: []string{apps.Group}, Resources: []string{"applicationcontrols"}, ResourceNames: []string{controlName}, Verbs: []string{"get", "patch"}}}}
@@ -213,8 +324,15 @@ func TestInternalService(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	patchIntent := func(current *unstructured.Unstructured, intent string) (*unstructured.Unstructured, error) {
-		if current.GetName() != controlName || current.GetUID() == "" || current.GetResourceVersion() == "" {
+	patchIntent := func(target, previous *unstructured.Unstructured, intent string) (*unstructured.Unstructured, error) {
+		live, err := writer.Resource(apps).Namespace(target.GetNamespace()).Get(ctx, target.GetName(), metav1.GetOptions{})
+		if err != nil || live.GetUID() != target.GetUID() || live.GetGeneration() != target.GetGeneration() || live.GetDeletionTimestamp() != nil {
+			t.Fatal("Application changed before command", err)
+		}
+		current, err := resource.Get(ctx, controlName, metav1.GetOptions{})
+		if err != nil || current.GetName() != controlName || current.GetUID() != previous.GetUID() || current.GetUID() == "" ||
+			current.GetResourceVersion() != previous.GetResourceVersion() || current.GetResourceVersion() == "" ||
+			current.GetDeletionTimestamp() != nil || !reflect.DeepEqual(current.Object["spec"], previous.Object["spec"]) {
 			t.Fatal("invalid control identity")
 		}
 		ref, found, err := unstructured.NestedMap(current.Object, "spec", "applicationRef")
@@ -232,23 +350,36 @@ func TestInternalService(t *testing.T) {
 		}
 		return resource.Patch(ctx, controlName, types.JSONPatchType, patch, metav1.PatchOptions{})
 	}
-	initial, err := resource.Get(ctx, controlName, metav1.GetOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	control, err := patchIntent(initial, "stopped")
+	control, err := patchIntent(app, initial, "stopped")
 	if err != nil {
 		t.Fatal(err)
 	}
 	depName, _ := operator.ResourceName(app.GetName(), "deployment")
 	err = wait.PollUntilContextTimeout(ctx, time.Second, 5*time.Minute, true, func(ctx context.Context) (bool, error) {
 		d, e := admin.AppsV1().Deployments(app.GetNamespace()).Get(ctx, depName, metav1.GetOptions{})
-		if e != nil || d.Spec.Replicas == nil || *d.Spec.Replicas != 0 || d.Status.Replicas != 0 {
+		if e != nil || d.Spec.Replicas == nil || *d.Spec.Replicas != 0 || d.Status.Replicas != 0 || d.Status.ObservedGeneration != d.Generation {
 			return false, nil
+		}
+		selector := metav1.FormatLabelSelector(d.Spec.Selector)
+		sets, e := admin.AppsV1().ReplicaSets(app.GetNamespace()).List(ctx, metav1.ListOptions{LabelSelector: selector})
+		if e != nil || len(sets.Items) == 0 {
+			return false, e
+		}
+		for _, rs := range sets.Items {
+			if !metav1.IsControlledBy(&rs, d) || rs.Spec.Replicas == nil || *rs.Spec.Replicas != 0 || rs.Status.Replicas != 0 {
+				return false, nil
+			}
+		}
+		pods, e := admin.CoreV1().Pods(app.GetNamespace()).List(ctx, metav1.ListOptions{LabelSelector: selector})
+		if e != nil || len(pods.Items) != 0 {
+			return false, e
 		}
 		slices, e := admin.DiscoveryV1().EndpointSlices(app.GetNamespace()).List(ctx, metav1.ListOptions{LabelSelector: discoveryv1.LabelServiceName + "=" + svc.Name})
 		if e != nil {
 			return false, e
+		}
+		if len(slices.Items) == 0 {
+			return false, nil
 		}
 		for _, slice := range slices.Items {
 			for _, ep := range slice.Endpoints {
@@ -262,7 +393,12 @@ func TestInternalService(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stop did not drain endpoints: %v", err)
 	}
-	changed, err := writer.Resource(apps).Namespace(app.GetNamespace()).Patch(ctx, app.GetName(), types.MergePatchType, []byte(`{"spec":{"image":"nginx:stable"}}`), metav1.PatchOptions{})
+	stopped := waitService(t, admin, app, 80)
+	sameAllocation(t, svc, stopped)
+	if svc.ResourceVersion != stopped.ResourceVersion {
+		t.Fatal("stop rewrote the Service")
+	}
+	changed, err := writer.Resource(apps).Namespace(app.GetNamespace()).Patch(ctx, app.GetName(), types.MergePatchType, []byte(`{"spec":{"image":"paas-engine/nginx-fixture:ports","port":8080}}`), metav1.PatchOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -270,7 +406,7 @@ func TestInternalService(t *testing.T) {
 	waitServiceObservation := func(target *unstructured.Unstructured) {
 		t.Helper()
 		managers, err := admin.CoreV1().Pods(systemNS).List(ctx, metav1.ListOptions{LabelSelector: "app.kubernetes.io/name=paas-engine-operator"})
-		if err != nil || len(managers.Items) != 1 {
+		if err != nil || len(managers.Items) != 1 || len(managers.Items[0].Spec.Containers) != 1 || managers.Items[0].Spec.Containers[0].Image != os.Getenv("OPERATOR_IMAGE") {
 			t.Fatal("expected one manager")
 		}
 		err = wait.PollUntilContextTimeout(ctx, time.Second, 45*time.Second, true, func(ctx context.Context) (bool, error) {
@@ -298,30 +434,40 @@ func TestInternalService(t *testing.T) {
 		}
 	}
 	waitServiceObservation(control)
+	sameAllocation(t, svc, waitService(t, admin, changed, 8080))
 	held, err := admin.AppsV1().Deployments(app.GetNamespace()).Get(ctx, depName, metav1.GetOptions{})
 	if err != nil || held.Spec.Replicas == nil || *held.Spec.Replicas != 0 || held.Status.Replicas != 0 {
 		t.Fatal("stopped edit activated the workload")
 	}
-	runningControl, err := patchIntent(control, "running")
+	runningControl, err := patchIntent(changed, control, "running")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The baseline holds zero capacity. Exercise the Service watch with a
+	// selector drift after the command, and require repair for the new pair.
+	services := admin.CoreV1().Services(app.GetNamespace())
+	_, err = services.Patch(ctx, svc.Name, types.MergePatchType, []byte(`{"spec":{"selector":{"app.kubernetes.io/managed-by":"fixture-drift"}},"metadata":{"annotations":{"example.test/user":"kept"}}}`), metav1.PatchOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	waitServiceObservation(runningControl)
-	current, err := admin.CoreV1().Services(app.GetNamespace()).Get(ctx, svc.Name, metav1.GetOptions{})
-	if err != nil || current.UID != svc.UID || current.Spec.ClusterIP != svc.Spec.ClusterIP {
-		t.Fatal("stop/start changed Service identity")
+	current := waitService(t, admin, changed, 8080)
+	sameAllocation(t, svc, current)
+	if current.Annotations["example.test/user"] != "kept" {
+		t.Fatal("selector repair lost unrelated annotation")
 	}
 	d, err := admin.AppsV1().Deployments(app.GetNamespace()).Get(ctx, depName, metav1.GetOptions{})
 	if err != nil || d.Spec.Replicas == nil || *d.Spec.Replicas != 0 {
 		t.Fatal("stopped workload reactivated")
 	}
 	t.Logf("stop control=%s generation=%d start generation=%d edited application=%s generation=%d", control.GetUID(), control.GetGeneration(), runningControl.GetGeneration(), changed.GetUID(), changed.GetGeneration())
-	t.Log("selected=1 executed=1 nginx:latest internal response verified")
+	t.Log("selected=1 executed=1 nginx:latest internal responses, zero owned Pods, endpoint drain and retained allocation verified")
 }
 
 func TestNamedTargetPortRollout(t *testing.T) {
-	admin, writer, app := serviceFixture(t, "named-service", 8080, "paas-engine/nginx-fixture:ports")
+	admin, writer, app, _ := serviceFixture(t, "named-service", 8080, "paas-engine/nginx-fixture:ports")
 	svc := waitService(t, admin, app, 8080)
+	waitEndpoints(t, admin, app, svc, 8080)
 	clientPod := newClientPod(t, admin, app)
 	probe(t, app, clientPod, svc, "old-port")
 	depName, err := operator.ResourceName(app.GetName(), "deployment")
@@ -341,43 +487,73 @@ func TestNamedTargetPortRollout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := writer.Resource(apps).Namespace(app.GetNamespace()).Patch(t.Context(), app.GetName(), types.MergePatchType, []byte(`{"spec":{"port":9090}}`), metav1.PatchOptions{}); err != nil {
+	objects := writer.Resource(apps).Namespace(app.GetNamespace())
+	updated, err := objects.Patch(t.Context(), app.GetName(), types.MergePatchType, []byte(`{"spec":{"port":9090}}`), metav1.PatchOptions{})
+	if err != nil {
 		t.Fatal(err)
 	}
-	next := waitService(t, admin, app, 9090)
-	if next.UID != svc.UID || next.Spec.ClusterIP != svc.Spec.ClusterIP {
-		t.Fatal("Service allocation changed")
-	}
-	err = wait.PollUntilContextTimeout(t.Context(), 200*time.Millisecond, time.Minute, true, func(ctx context.Context) (bool, error) {
-		slices, err := admin.DiscoveryV1().EndpointSlices(app.GetNamespace()).List(ctx, metav1.ListOptions{LabelSelector: discoveryv1.LabelServiceName + "=" + next.Name})
-		if err != nil {
-			return false, err
-		}
-		ports := map[int32]bool{}
-		for _, s := range slices.Items {
-			for _, p := range s.Ports {
-				for _, endpoint := range s.Endpoints {
-					if p.Name != nil && *p.Name == "app" && p.Port != nil && endpoint.Conditions.Ready != nil && *endpoint.Conditions.Ready && endpoint.TargetRef != nil {
-						ports[*p.Port] = true
-					}
-				}
-			}
-		}
-		return ports[8080] && ports[9090], nil
-	})
-	if err != nil {
-		t.Fatalf("mixed EndpointSlices missing: %v", err)
-	}
+	next := waitService(t, admin, updated, 9090)
+	sameAllocation(t, svc, next)
+	waitEndpoints(t, admin, updated, next, 8080, 9090)
 	probe(t, app, clientPod, next, "old-port", "new-port")
 	err = wait.PollUntilContextTimeout(t.Context(), time.Second, time.Minute, true, func(ctx context.Context) (bool, error) {
 		d, e := deployments.Get(ctx, depName, metav1.GetOptions{})
 		if e != nil {
 			return false, e
 		}
-		return d.UID == before.UID && d.Generation > before.Generation && d.Status.ObservedGeneration >= d.Generation && d.Status.AvailableReplicas == 1 && d.Status.UpdatedReplicas == 1 && d.Status.Replicas == 1 && d.Spec.Template.Spec.Containers[0].Ports[0].ContainerPort == 9090, nil
+		containers := d.Spec.Template.Spec.Containers
+		return d.UID == before.UID && d.Generation > before.Generation && d.Status.ObservedGeneration == d.Generation &&
+			d.Status.AvailableReplicas == 1 && d.Status.UpdatedReplicas == 1 && d.Status.Replicas == 1 &&
+			len(containers) == 1 && len(containers[0].Ports) == 1 && containers[0].Ports[0].ContainerPort == 9090, nil
 	})
 	if err != nil {
 		t.Fatal("managed port rollout did not settle", err)
 	}
-	t.Log("selected=1 executed=1 both named-port endpoints returned responses")
+	waitEndpoints(t, admin, updated, next, 9090)
+	probe(t, updated, clientPod, next, "new-port")
+	t.Logf("application generation=%d both named-port endpoints returned responses", updated.GetGeneration())
+
+	// A new input generation with equivalent resources must not rewrite the
+	// Service or roll the Deployment. Wait for a positive acknowledgement.
+	steady, err := deployments.Get(t.Context(), depName, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	equivalent, err := objects.Patch(t.Context(), app.GetName(), types.MergePatchType, []byte(`{"spec":{"resources":{"requests":{"cpu":"0.1"}}}}`), metav1.PatchOptions{})
+	if err != nil || equivalent.GetGeneration() <= updated.GetGeneration() {
+		t.Fatal("expected a new equivalent generation", err)
+	}
+	reconciliationObserver(t, admin)(equivalent, "deployment unchanged")
+	unchanged := waitService(t, admin, equivalent, 9090)
+	sameAllocation(t, next, unchanged)
+	current, err := deployments.Get(t.Context(), depName, metav1.GetOptions{})
+	if err != nil || current.Generation != steady.Generation || unchanged.ResourceVersion != next.ResourceVersion {
+		t.Fatal("equivalent update rewrote the Service or rolled the Deployment")
+	}
+
+	// Remove only the route and wait for the worker template to converge.
+	removed, err := objects.Patch(t.Context(), app.GetName(), types.JSONPatchType, []byte(`[{"op":"remove","path":"/spec/port"}]`), metav1.PatchOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = wait.PollUntilContextTimeout(t.Context(), time.Second, time.Minute, true, func(ctx context.Context) (bool, error) {
+		d, err := deployments.Get(ctx, depName, metav1.GetOptions{})
+		if err != nil {
+			return false, err
+		}
+		if d.UID != before.UID || d.Generation <= steady.Generation || d.Status.ObservedGeneration != d.Generation ||
+			d.Status.AvailableReplicas != 1 || d.Status.UpdatedReplicas != 1 || d.Status.Replicas != 1 ||
+			len(d.Spec.Template.Spec.Containers) != 1 || len(d.Spec.Template.Spec.Containers[0].Ports) != 0 {
+			return false, nil
+		}
+		_, err = admin.CoreV1().Services(app.GetNamespace()).Get(ctx, next.Name, metav1.GetOptions{})
+		if apierrors.IsNotFound(err) {
+			return true, nil
+		}
+		return false, err
+	})
+	if err != nil {
+		t.Fatal("route removal did not preserve the available workload", err)
+	}
+	t.Logf("selected=1 executed=1 application generation=%d route removed, Deployment still available", removed.GetGeneration())
 }

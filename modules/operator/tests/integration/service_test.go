@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -93,7 +94,7 @@ func TestServiceReconcile(t *testing.T) {
 	if err := c.Get(ctx, key, &svc); err != nil {
 		t.Fatal(err)
 	}
-	if svc.Spec.ClusterIP == "" || len(svc.Spec.Ports) != 1 || svc.Spec.Ports[0].TargetPort != intstr.FromString("app") {
+	if svc.Spec.ClusterIP == "" || !metav1.IsControlledBy(&svc, &app) || len(svc.Spec.Ports) != 1 || svc.Spec.Ports[0].TargetPort != intstr.FromString("app") {
 		t.Fatal("incorrect allocated Service")
 	}
 	allocated := svc.DeepCopy()
@@ -262,26 +263,35 @@ func TestServiceReconcile(t *testing.T) {
 	if err := c.Update(ctx, control); err != nil {
 		t.Fatal(err)
 	}
-	foreign := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: app.Namespace}, Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{{Port: 80}}}}
-	if err := c.Create(ctx, foreign); err != nil {
-		t.Fatal(err)
-	}
-	before := foreign.DeepCopy()
-	for _, requested := range []*int32{nil, &port} {
-		app.Spec.Port = requested
-		if err := c.Update(ctx, &app); err != nil {
+	owner := *metav1.GetControllerOf(allocated)
+	previous := owner
+	previous.UID = "previous-application"
+	owner.Name = "another-application"
+	for _, owners := range [][]metav1.OwnerReference{nil, {owner}, {previous}} {
+		foreign := &corev1.Service{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: app.Namespace, OwnerReferences: owners},
+			Spec:       corev1.ServiceSpec{Ports: []corev1.ServicePort{{Port: 80}}},
+		}
+		if err := c.Create(ctx, foreign); err != nil {
 			t.Fatal(err)
 		}
-		var conflict *operator.OwnershipConflict
-		if err := reconcile(); !errors.As(err, &conflict) {
-			t.Fatalf("expected Service ownership conflict: %v", err)
+		for _, requested := range []*int32{nil, &port} {
+			app.Spec.Port = requested
+			if err := c.Update(ctx, &app); err != nil {
+				t.Fatal(err)
+			}
+			var conflict *operator.OwnershipConflict
+			if err := reconcile(); !errors.As(err, &conflict) || conflict.Kind != "Service" {
+				t.Fatalf("expected Service ownership conflict: %v", err)
+			}
+			var actual corev1.Service
+			if err := c.Get(ctx, key, &actual); err != nil || !bytes.Equal(snapshot(t, &actual), snapshot(t, foreign)) {
+				t.Fatal("foreign Service changed")
+			}
 		}
-		if err := c.Get(ctx, key, &svc); err != nil || svc.UID != before.UID || svc.ResourceVersion != before.ResourceVersion {
-			t.Fatal("foreign Service changed")
+		if err := c.Delete(ctx, foreign); err != nil {
+			t.Fatal(err)
 		}
-	}
-	if err := c.Delete(ctx, foreign); err != nil {
-		t.Fatal(err)
 	}
 	if err := reconcile(); err != nil {
 		t.Fatal(err)
