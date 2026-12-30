@@ -23,6 +23,7 @@ import (
 	"github.com/mirzawho/paas-engine/modules/operator/internal/webhook"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apiMeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/rest"
@@ -284,6 +285,22 @@ func TestNamespaces(t *testing.T) {
 	if _, err = hooks.Create(ctx, reg, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
+	// Deletion and admission-cache propagation are independent in envtest.
+	// Probe the same resource type without persisting an extra watch event.
+	removeRegistration := func() error {
+		if err := hooks.Delete(ctx, reg.Name, metav1.DeleteOptions{}); err != nil {
+			return err
+		}
+		return wait.PollUntilContextTimeout(ctx, 50*time.Millisecond, 5*time.Second, true, func(ctx context.Context) (bool, error) {
+			candidate := &api.ApplicationControl{ObjectMeta: metav1.ObjectMeta{Name: api.ControlName("fixture-probe"), Namespace: api.SystemNamespace},
+				Spec: api.ApplicationControlSpec{ApplicationRef: api.ApplicationReference{Namespace: "team-a", Name: "fixture-probe", UID: "fixture-probe"}, Intent: api.IntentStopped}}
+			err := fixture.Create(ctx, candidate, client.DryRunAll)
+			if apierrors.IsInternalError(err) && strings.Contains(err.Error(), "failed calling webhook") && strings.Contains(err.Error(), `service "paas-engine-webhook" not found`) {
+				return false, nil
+			}
+			return err == nil, err
+		})
+	}
 	controlCount := func(app *api.Application) int {
 		mu.Lock()
 		defer mu.Unlock()
@@ -291,9 +308,26 @@ func TestNamespaces(t *testing.T) {
 	}
 	assertReads := func(app *api.Application) {
 		t.Helper()
-		recorder := &recordingReader{Reader: fixture}
-		reconciler := controller.ApplicationReconciler{Reader: recorder, Protected: func(context.Context) error { return nil }}
 		key := client.ObjectKeyFromObject(app)
+		// The manager's first read does not imply the status write has
+		// completed. Isolate the subsequent no-op before counting its reads.
+		poll(func() bool {
+			var live api.Application
+			if err := fixture.Get(ctx, key, &live); err != nil {
+				t.Fatal(err)
+			}
+			ready := apiMeta.FindStatusCondition(live.Status.Conditions, "Ready")
+			if live.UID != app.UID || live.Generation != app.Generation || live.Status.ObservedGeneration != app.Generation || ready == nil || ready.ObservedGeneration != app.Generation || ready.Status != metav1.ConditionFalse {
+				return false
+			}
+			observation := live.Status.ObservedControl
+			if app.UID == stopped.Spec.ApplicationRef.UID {
+				return observation != nil && observation.UID == stopped.UID && observation.Generation == stopped.Generation
+			}
+			return observation == nil
+		})
+		recorder := &recordingReader{Reader: fixture}
+		reconciler := controller.ApplicationReconciler{Client: fixture, Reader: recorder, Protected: func(context.Context) error { return nil }}
 		if _, err := reconciler.Reconcile(ctx, ctrl.Request{NamespacedName: key}); err != nil {
 			t.Fatal(err)
 		}
@@ -310,6 +344,9 @@ func TestNamespaces(t *testing.T) {
 			}
 			expected = append(expected, client.ObjectKey{Namespace: app.Namespace, Name: name}, client.ObjectKey{Namespace: app.Namespace, Name: serviceName}, key, expected[1])
 		}
+		// The status writer verifies the live Application and control before
+		// publishing. The existing observation makes this pass a no-op.
+		expected = append(expected, key, expected[1])
 		if !slices.Equal(recorder.keys, expected) {
 			t.Fatalf("reconciliation of %v read %v, want %v", key, recorder.keys, expected)
 		}
@@ -334,7 +371,10 @@ func TestNamespaces(t *testing.T) {
 	}
 	poll(func() bool { mu.Lock(); defer mu.Unlock(); return watchCount > beforeWatch && resyncedApps.Load() })
 	poll(func() bool { return controlCount(a) > beforeResync })
-	if err = hooks.Delete(ctx, reg.Name, metav1.DeleteOptions{}); err != nil {
+	if err = removeRegistration(); err != nil {
+		t.Fatal(err)
+	}
+	if err := fixture.Get(ctx, client.ObjectKeyFromObject(a), a); err != nil {
 		t.Fatal(err)
 	}
 	beforeEdit := count("team-a", "web")
@@ -394,7 +434,7 @@ func TestNamespaces(t *testing.T) {
 		t.Fatal(err)
 	}
 	poll(reconnectAttempt.Load)
-	if err := hooks.Delete(ctx, reg.Name, metav1.DeleteOptions{}); err != nil {
+	if err := removeRegistration(); err != nil {
 		t.Fatal(err)
 	}
 	missed := &api.ApplicationControl{ObjectMeta: metav1.ObjectMeta{Name: api.ControlName(worker.UID), Namespace: api.SystemNamespace}, Spec: api.ApplicationControlSpec{ApplicationRef: api.ApplicationReference{Namespace: worker.Namespace, Name: worker.Name, UID: worker.UID}, Intent: api.IntentStopped}}
@@ -412,7 +452,7 @@ func TestNamespaces(t *testing.T) {
 	if !relisted.Load() {
 		t.Fatal("control event arrived without a fresh snapshot")
 	}
-	if err := hooks.Delete(ctx, reg.Name, metav1.DeleteOptions{}); err != nil {
+	if err := removeRegistration(); err != nil {
 		t.Fatal(err)
 	}
 	updated := observeControl(t, ctx, mgr, worker, "update")
@@ -449,7 +489,7 @@ func TestNamespaces(t *testing.T) {
 	}
 	deleted()
 	poll(func() bool { return controlCount(a) > beforeDelete })
-	if err := hooks.Delete(ctx, reg.Name, metav1.DeleteOptions{}); err != nil {
+	if err := removeRegistration(); err != nil {
 		t.Fatal(err)
 	}
 	if err := fixture.Delete(ctx, a); err != nil {

@@ -21,7 +21,7 @@ func TestMissingControlAndProtection(t *testing.T) {
 		t.Fatal(err)
 	}
 	app := &api.Application{ObjectMeta: metav1.ObjectMeta{Name: "app", Namespace: "project", UID: "one"}}
-	c := fake.NewClientBuilder().WithScheme(s).WithObjects(app).Build()
+	c := fake.NewClientBuilder().WithScheme(s).WithStatusSubresource(&api.Application{}).WithObjects(app).Build()
 	allowed := false
 	r := &ApplicationReconciler{Client: c, Reader: c, Protected: func(context.Context) error {
 		if !allowed {
@@ -101,8 +101,8 @@ func TestNamespaceIdentity(t *testing.T) {
 	}
 	a := &api.Application{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "team-a", UID: "a"}}
 	b := &api.Application{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "team-b", UID: "b"}}
-	c := fake.NewClientBuilder().WithScheme(s).WithObjects(a, b).Build()
-	r := &ApplicationReconciler{Reader: c, Protected: func(context.Context) error { return nil }}
+	c := fake.NewClientBuilder().WithScheme(s).WithStatusSubresource(&api.Application{}).WithObjects(a, b).Build()
+	r := &ApplicationReconciler{Client: c, Reader: c, Protected: func(context.Context) error { return nil }}
 	control := &api.ApplicationControl{ObjectMeta: metav1.ObjectMeta{Name: api.ControlName(a.UID), Namespace: api.SystemNamespace}, Spec: api.ApplicationControlSpec{ApplicationRef: api.ApplicationReference{Namespace: a.Namespace, Name: a.Name, UID: a.UID}, Intent: api.IntentStopped}}
 	if got := r.controlRequests(t.Context(), control); len(got) != 1 || got[0].NamespacedName != client.ObjectKeyFromObject(a) {
 		t.Fatalf("matching control: %v", got)

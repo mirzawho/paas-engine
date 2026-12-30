@@ -2,6 +2,8 @@
 # protected control. Do not install the CRDs without strict admission.
 # This trusted-writer example uses the fixed workload security profile; see
 # docs/papers/yellow-paper.md for its privileges and validation limits.
+# Watch the current Application generation, status.observedGeneration and Ready:
+# kubectl get application web -n project-demo -w -o yaml
 apiVersion: paas.mhmirzaei.ir/v1alpha1
 kind: Application
 metadata:

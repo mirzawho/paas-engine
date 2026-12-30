@@ -14,8 +14,10 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apiMeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -80,7 +82,13 @@ func TestDeploymentAPI(t *testing.T) {
 	key := client.ObjectKey{Namespace: app.Namespace, Name: name}
 	r := operator.ApplicationReconciler{Client: c, Reader: c, Protected: func(context.Context) error { return nil }}
 	reconcile := func() error {
-		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(&app)})
+		key := client.ObjectKeyFromObject(&app)
+		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key})
+		// Status patches advance resourceVersion. Base the next fixture edit on
+		// the stored object, even after an observed reconciliation failure.
+		if readErr := r.Reader.Get(ctx, key, &app); readErr != nil {
+			t.Fatal(readErr)
+		}
 		return err
 	}
 	if err := reconcile(); err != nil {
@@ -380,7 +388,13 @@ func TestDeploymentProtectedControl(t *testing.T) {
 	}
 	r := operator.ApplicationReconciler{Client: actors.operator, Reader: actors.operator, Protected: func(context.Context) error { return nil }}
 	reconcile := func() error {
-		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(&app)})
+		key := client.ObjectKeyFromObject(&app)
+		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key})
+		// Status patches advance resourceVersion. Base the next fixture edit on
+		// the stored object, even after an observed reconciliation failure.
+		if readErr := r.Reader.Get(ctx, key, &app); readErr != nil {
+			t.Fatal(readErr)
+		}
 		return err
 	}
 	name, _ := operator.ResourceName(app.Name, "deployment")
@@ -414,6 +428,12 @@ func TestDeploymentProtectedControl(t *testing.T) {
 	if err := actors.operator.Get(ctx, key, &dep); err != nil {
 		t.Fatal(err)
 	}
+	if app.Status.ObservedControl == nil || app.Status.ObservedControl.UID != control.UID || app.Status.ObservedControl.Generation != control.Generation || app.Status.ObservedGeneration != app.Generation {
+		t.Fatal("operator did not record the protected control revision")
+	}
+	if err := actors.writer.Status().Patch(ctx, app.DeepCopy(), client.RawPatch(types.MergePatchType, []byte(`{"status":{"observedGeneration":0}}`))); !apierrors.IsForbidden(err) {
+		t.Fatalf("configuration writer could patch status: %v", err)
+	}
 	before := dep.DeepCopy()
 	if err := actors.writer.Delete(ctx, &dep); !apierrors.IsForbidden(err) {
 		t.Fatalf("configuration writer deleted workload: %v", err)
@@ -437,23 +457,26 @@ func TestDeploymentProtectedControl(t *testing.T) {
 	if err := actors.operator.Get(ctx, serviceKey, &service); err != nil || service.ResourceVersion != serviceVersion {
 		t.Fatalf("control loss changed Service: %v", err)
 	}
+	if app.Status.ObservedControl != nil || apiMeta.FindStatusCondition(app.Status.Conditions, "Ready") == nil || apiMeta.FindStatusCondition(app.Status.Conditions, "Ready").Status != metav1.ConditionFalse {
+		t.Fatal("control loss retained usable readiness evidence")
+	}
 	t.Log("provisioner created bound running control; configuration writer denied control creation and workload and Service deletion; control loss preserved capacity and routing")
 }
 
 // Start the production controller on an empty API server with no retries,
 // control events or initial objects. Consume each request before the next
-// API write, so only the status update can produce the third read.
+// API write. Count reconcile entries separately from authoritative status reads.
 func checkDeploymentWatch(t *testing.T, cfg *rest.Config, c client.Client, s *runtime.Scheme) {
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	var reads atomic.Int32
-	mgr, err := ctrl.NewManager(observeReads(cfg, &reads, nil, nil), ctrl.Options{
+	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
 		Scheme: s, Metrics: metricsserver.Options{BindAddress: "0"}, HealthProbeBindAddress: "0",
 	})
 	if err != nil {
 		cancel()
 		t.Fatal(err)
 	}
-	r := operator.ApplicationReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Protected: func(context.Context) error { return nil }}
+	r := operator.ApplicationReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Protected: func(context.Context) error { reads.Add(1); return nil }}
 	if err := r.SetupWithManager(mgr); err != nil {
 		cancel()
 		t.Fatal(err)
@@ -479,7 +502,9 @@ func checkDeploymentWatch(t *testing.T, cfg *rest.Config, c client.Client, s *ru
 	if err := c.Create(ctx, app); err != nil {
 		t.Fatal(err)
 	}
-	expect(1)
+	// One initial reconcile writes the missing-control observation. Its
+	// Application event triggers exactly one further, write-free reconcile.
+	expect(2)
 	dep := &appsv1.Deployment{
 		ObjectMeta: metav1.ObjectMeta{Name: "owned", Namespace: app.Namespace, OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(app, api.GroupVersion.WithKind("Application"))}},
 		Spec: appsv1.DeploymentSpec{
@@ -490,7 +515,7 @@ func checkDeploymentWatch(t *testing.T, cfg *rest.Config, c client.Client, s *ru
 	if err := c.Create(ctx, dep); err != nil {
 		t.Fatal(err)
 	}
-	expect(2)
+	expect(3)
 	generation := dep.Generation
 	dep.Status.ObservedGeneration = generation
 	if err := c.Status().Update(ctx, dep); err != nil {
@@ -499,5 +524,5 @@ func checkDeploymentWatch(t *testing.T, cfg *rest.Config, c client.Client, s *ru
 	if dep.Generation != generation {
 		t.Fatal("status update changed generation")
 	}
-	expect(3)
+	expect(4)
 }

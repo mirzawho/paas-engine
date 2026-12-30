@@ -211,6 +211,9 @@ func startAdmission(t *testing.T, ctx context.Context) admissionClients {
 		if name == "operator" && ns == "admission-test" {
 			verbs := []string{"get", "list", "watch", "create", "patch", "update", "delete"}
 			role.Rules = append(role.Rules,
+				rbacv1.PolicyRule{APIGroups: []string{api.GroupVersion.Group}, Resources: []string{"applications/status"}, Verbs: []string{"get", "patch", "update"}},
+				rbacv1.PolicyRule{APIGroups: []string{"apps"}, Resources: []string{"replicasets"}, Verbs: []string{"get", "list", "watch"}},
+				rbacv1.PolicyRule{APIGroups: []string{""}, Resources: []string{"pods"}, Verbs: []string{"get", "list", "watch"}},
 				rbacv1.PolicyRule{APIGroups: []string{"apps"}, Resources: []string{"deployments"}, Verbs: verbs},
 				rbacv1.PolicyRule{APIGroups: []string{""}, Resources: []string{"services"}, Verbs: verbs},
 			)

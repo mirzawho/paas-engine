@@ -74,8 +74,12 @@ type Quantities struct {
 }
 
 type ApplicationStatus struct {
-	ObservedGeneration int64               `json:"observedGeneration,omitempty"`
-	ObservedControl    *ControlObservation `json:"observedControl,omitempty"`
+	// ObservedGeneration identifies the Application spec revision assessed by the Operator.
+	// +kubebuilder:validation:Minimum=0
+	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+	// ObservedControl identifies the current protected control revision assessed with the Application.
+	// +optional
+	ObservedControl *ControlObservation `json:"observedControl,omitempty"`
 	// +listType=map
 	// +listMapKey=type
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
@@ -83,6 +87,9 @@ type ApplicationStatus struct {
 
 // ControlObservation identifies the control revision assessed with the Application.
 type ControlObservation struct {
-	UID        types.UID `json:"uid"`
-	Generation int64     `json:"generation"`
+	// +kubebuilder:validation:Type=string
+	// +kubebuilder:validation:MinLength=1
+	UID types.UID `json:"uid"`
+	// +kubebuilder:validation:Minimum=0
+	Generation int64 `json:"generation"`
 }

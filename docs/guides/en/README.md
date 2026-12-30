@@ -2,7 +2,7 @@
 
 ## Can I install PaaS Engine?
 
-PaaS Engine is still in development. The manager can run a single replica with an explicit running control. The [internal web example](../../../modules/operator/config/samples/application-internal.yaml) declares port 80 for nginx. A provisioner must also create its protected control. The Service uses the named container port and is reachable inside the cluster. An application must actually listen on its declared port. Safe restart and full readiness reporting are still in development. There is no release or supported installation. The examples below explain the intended interface. You can read them without a Kubernetes cluster.
+PaaS Engine is still in development. The manager can run a single replica with an explicit running control. The [internal web example](../../../modules/operator/config/samples/application-internal.yaml) declares port 80 for nginx. A provisioner must also create its protected control. The Service uses the named container port and is reachable inside the cluster. An application must actually listen on its declared port. The baseline reports readiness for the current Application and control revisions after the Deployment and required Service converge. Verified stopping and safe restart remain in development. There is no release or supported installation. The examples below explain the intended interface. You can read them without a Kubernetes cluster.
 
 ## What would I need to run an application?
 
@@ -34,6 +34,18 @@ spec:
 - **Image** tells Kubernetes what to run. The `stable` tag can change. A digest identifies a specific image.
 - **CPU and memory** are per copy. Requests reserve scheduling capacity. Limits constrain use. Specify all four quantities. Requests must be at least `100m` CPU and `64Mi` memory. Each limit must be at least its request. Here, `100m` means one tenth of a CPU and `128Mi` means 128 mebibytes.
 - **Port** requests a Service within the cluster. Choose the port the image already listens on. Changing this number will not change the web server's settings.
+
+### Check current readiness
+
+Set `TEST_CONTEXT` to your authorized disposable context. For the probe sample in `project-demo`, compare the Application generation with both observed generation fields and the current protected control revision.
+
+```sh
+kubectl --context "$TEST_CONTEXT" get application nginx-probes -n project-demo -w -o jsonpath='{.metadata.generation}{" / "}{.status.observedGeneration}{" Ready="}{.status.conditions[?(@.type=="Ready")].status}{" ReadyGeneration="}{.status.conditions[?(@.type=="Ready")].observedGeneration}{" Control="}{.status.observedControl.uid}{"/"}{.status.observedControl.generation}{"\n"}'
+```
+
+`Ready=True` is current only when `status.observedGeneration` and the Ready condition's `observedGeneration` match `metadata.generation`, and `status.observedControl` matches the live control UID and generation. If the Application has no readiness probe, Pod readiness does not establish HTTP application health.
+
+For the [probe sample](../../../modules/operator/config/samples/application_probes.yaml), a successful readiness change can use a path the image serves, such as `/index.html` for nginx. A path such as `/does-not-exist` produces a failed target. During that failed generation, Ready must be False even if an older Pod remains available. Restore `/` and watch the current generation become Ready after Kubernetes reports the new rollout available. Keep the Deployment and Pod identities in view with `kubectl --context "$TEST_CONTEXT" get deployment,replicaset,pod -n project-demo -o wide`.
 
 ## How many copies would run?
 

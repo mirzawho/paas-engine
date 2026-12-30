@@ -185,24 +185,29 @@ spec:
                 - type
                 x-kubernetes-list-type: map
               observedControl:
-                description: ControlObservation identifies the control revision assessed
-                  with the Application.
+                description: ObservedControl identifies the current protected control
+                  revision assessed with the Application.
                 properties:
                   generation:
                     format: int64
+                    minimum: 0
                     type: integer
                   uid:
                     description: |-
                       UID is a type that holds unique ID values, including UUIDs.  Because we
                       don't ONLY use UUIDs, this is an alias to string.  Being a type captures
                       intent and helps make sure that UIDs and names do not get conflated.
+                    minLength: 1
                     type: string
                 required:
                 - generation
                 - uid
                 type: object
               observedGeneration:
+                description: ObservedGeneration identifies the Application spec revision
+                  assessed by the Operator.
                 format: int64
+                minimum: 0
                 type: integer
             type: object
         required:
