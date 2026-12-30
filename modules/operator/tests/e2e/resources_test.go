@@ -5,6 +5,7 @@ package e2e
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"os"
 	"reflect"
@@ -194,10 +195,18 @@ func TestResources(t *testing.T) {
 				return false, err
 			}
 			for _, pod := range list.Items {
-				if pod.DeletionTimestamp == nil && pod.Spec.Containers[0].Resources.Requests.Memory().Cmp(resource.MustParse(memory)) == 0 && pod.Status.Phase == corev1.PodRunning {
-					stable = d
-					return true, nil
+				if pod.DeletionTimestamp != nil || len(pod.Spec.Containers) != 1 || pod.Status.Phase != corev1.PodRunning {
+					continue
 				}
+				res := pod.Spec.Containers[0].Resources
+				if res.Requests.Memory().Cmp(resource.MustParse(memory)) != 0 {
+					continue
+				}
+				if res.Limits.Memory().Cmp(resource.MustParse("512Mi")) != 0 || res.Requests.Cpu().Cmp(resource.MustParse("100m")) != 0 || res.Limits.Cpu().Cmp(resource.MustParse("250m")) != 0 {
+					return false, fmt.Errorf("recovered Pod did not receive all four quantities")
+				}
+				stable = d
+				return true, nil
 			}
 			return false, nil
 		})
@@ -213,7 +222,7 @@ func TestResources(t *testing.T) {
 			t.Fatal("rollout required an unexpected configuration change")
 		}
 		previousSets = len(sets.Items)
-		t.Logf("memory=%s application generation=%d deployment generation=%d replicasets=%d", memory, target.GetGeneration(), stable.Generation, len(sets.Items))
+		t.Logf("memory=%s application generation=%d deployment generation=%d replicasets=%d all four Pod quantities verified", memory, target.GetGeneration(), stable.Generation, len(sets.Items))
 	}
 	t.Logf("equivalent CPU preserved ReplicaSet %s and template hash %s", beforeRS.Items[0].UID, beforeRS.Items[0].Labels["pod-template-hash"])
 	// An accepted but unschedulable amount must reach the Pod unchanged.
