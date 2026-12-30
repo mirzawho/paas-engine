@@ -46,9 +46,30 @@ func run() int {
 		return 1
 	}
 	log.Info("starting manager", "build", buildinfo.Current(), "healthAddress", o.HealthAddress, "admissionHost", o.AdmissionHost, "admissionPort", o.AdmissionPort, "leaderElection", o.LeaderElection)
-	ctx, cancel, observed := shutdownContext(ctrl.SetupSignalHandler())
+	return runManager(ctrl.SetupSignalHandler(), mgr.Start, o.ShutdownTimeout)
+}
+
+// Keep shutdown bounded even if an upstream runnable or log sink is stuck.
+// A timeout is a failed shutdown. It must not emit a clean-stop record.
+func runManager(signal context.Context, start func(context.Context) error, timeout time.Duration) int {
+	ctx, cancel, observed := shutdownContext(signal)
 	defer cancel()
-	if err := mgr.Start(ctx); err != nil {
+	result := make(chan error, 1)
+	go func() { result <- start(ctx) }()
+	var err error
+	select {
+	case err = <-result:
+	case <-ctx.Done():
+		// Allow the manager's own graceful timeout to elapse before the
+		// process-level failsafe, within the manifest's termination grace.
+		select {
+		case err = <-result:
+		case <-time.After(timeout + time.Second):
+			return 1
+		}
+	}
+	log := ctrl.Log.WithName("startup")
+	if err != nil {
 		return finishAfterShutdown(func() { log.Error(err, "manager stopped with error") }, 1)
 	}
 	return finishAfterShutdown(func() {

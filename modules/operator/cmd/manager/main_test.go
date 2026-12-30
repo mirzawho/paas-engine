@@ -72,3 +72,31 @@ func TestShutdownExitWithBlockedOutput(t *testing.T) {
 		t.Fatal("process exit blocked by log sink")
 	}
 }
+
+func TestManagerShutdownDeadline(t *testing.T) {
+	signal, stop := context.WithCancel(t.Context())
+	defer stop()
+	started := make(chan struct{})
+	blocked := make(chan struct{})
+	defer close(blocked)
+	done := make(chan int, 1)
+	go func() {
+		done <- runManager(signal, func(ctx context.Context) error {
+			close(started)
+			<-ctx.Done()
+			// Simulate a runnable that is stuck in a synchronous output write.
+			<-blocked
+			return nil
+		}, 10*time.Millisecond)
+	}()
+	<-started
+	stop()
+	select {
+	case code := <-done:
+		if code != 1 {
+			t.Fatal("timed-out shutdown reported success")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("manager shutdown deadline was not enforced")
+	}
+}

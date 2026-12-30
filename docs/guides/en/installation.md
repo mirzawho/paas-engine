@@ -23,7 +23,9 @@ reader. There is no supported diagnostic listener in this baseline.
 
 The initial manager requests are 100m CPU and 128 MiB memory, with limits of
 500m CPU and 256 MiB memory. The termination grace period is 40 seconds, above
-the default 30-second manager shutdown timeout. These are conservative starting
+the default 30-second manager shutdown timeout. If shutdown stalls, the
+manager exits with a failure after the configured timeout plus one second.
+It allows at most half a second for a final log after normal shutdown. These are conservative starting
 values, not capacity or availability guarantees; revise them using load-test
 evidence. The values are independent of workload resource quantities.
 
