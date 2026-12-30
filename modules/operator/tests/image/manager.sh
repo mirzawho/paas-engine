@@ -30,9 +30,8 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=$dns" -addext "subj
   -keyout "$dir/tls.key" -out "$dir/tls.crt" 2>"$dir/openssl.log"
 k create secret generic paas-engine-webhook-tls --from-file="$dir/tls.crt" --from-file="$dir/tls.key" --from-file="ca.crt=$dir/tls.crt"
 k create -f config/webhook/service.yaml
-k create --validate=false --dry-run=client -f config/manager/manager.yaml -o json | jq --arg image "$IMAGE" '
-  .spec.template.spec.containers[0] |= (.image = $image | .imagePullPolicy = "Never" |
-    .securityContext = {runAsNonRoot:true,runAsUser:65532,allowPrivilegeEscalation:false,readOnlyRootFilesystem:true,capabilities:{drop:["ALL"]},seccompProfile:{type:"RuntimeDefault"}})' | k create -f -
+k kustomize config/manager | k create --validate=false --dry-run=client -f - -o json | jq --arg image "$IMAGE" '
+  .spec.template.spec.containers[0] |= (.image = $image | .imagePullPolicy = "Never")' | k create -f -
 # Wait for the Deployment to create a Pod before selecting it.
 for attempt in {1..30}; do
   pod=$(k get pod -l app.kubernetes.io/name="$manager" -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)
@@ -76,7 +75,7 @@ for actor in provisioners configuration-writers management; do
   k wait --for=jsonpath='{.status.certificate}' csr/"$request" --timeout=45s
   k get csr "$request" -o jsonpath='{.status.certificate}' | base64 -d > "$dir/$actor.crt"
 done
-PAAS_RBAC_E2E_CONTEXT="kind-$cluster" go test -v -tags=e2e ./tests/e2e -run 'TestOperatorRBACPositive|TestOperatorRBACNegative|TestOwnerReferenceAuthorization' -count=1 -timeout=15m
+PAAS_RBAC_E2E_CONTEXT="kind-$cluster" go test -v -tags=e2e ./tests/e2e -run 'TestOperatorRBACPositive|TestOperatorRBACNegative|TestOwnerReferenceAuthorization|TestOperatorSecurityContext|TestOperatorReadOnlyFilesystem|TestOperatorDebugExposure' -count=1 -timeout=15m
 k delete validatingwebhookconfiguration paas-engine-webhook
 k logs -f "$pod" >"$dir/manager.log" &
 logs=$!
