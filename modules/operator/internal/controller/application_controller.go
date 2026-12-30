@@ -66,6 +66,11 @@ func (r *ApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	} else {
 		err = r.reconcileDeployment(ctx, &app, &control)
 	}
+	// Routing follows the current port even while stopped. Never make a
+	// drain depend on a successful Service write.
+	if err == nil {
+		err = r.reconcileService(ctx, &app, &control)
+	}
 	if err != nil {
 		if errors.Is(err, errTargetChanged) {
 			return ctrl.Result{RequeueAfter: time.Second}, nil
@@ -112,7 +117,7 @@ func (r *ApplicationReconciler) ControlEvents() handler.EventHandler {
 func (r *ApplicationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	// Multiple manager instances may run in one process in integration tests.
 	skipNameValidation := true
-	return ctrl.NewControllerManagedBy(mgr).WithOptions(runtimecontroller.Options{SkipNameValidation: &skipNameValidation}).For(&api.Application{}).Owns(&appsv1.Deployment{}).Watches(&api.ApplicationControl{}, r.ControlEvents()).Complete(r)
+	return ctrl.NewControllerManagedBy(mgr).WithOptions(runtimecontroller.Options{SkipNameValidation: &skipNameValidation}).For(&api.Application{}).Owns(&appsv1.Deployment{}).Owns(&corev1.Service{}).Watches(&api.ApplicationControl{}, r.ControlEvents()).Complete(r)
 }
 
 // errTargetChanged requests a fresh evaluation when either protected input changes.

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/watch"
 	toolscache "k8s.io/client-go/tools/cache"
 	"net/http"
@@ -67,7 +68,7 @@ func Protection(ctx context.Context, reader client.Reader, dir string) error {
 // owns watches and retries. Track the latest attempt for each required kind
 // so a failed reconnect cannot leave readiness permanently true.
 type watchState struct {
-	apps, controls, deployments atomic.Bool
+	apps, controls, deployments, services atomic.Bool
 }
 
 func (s *watchState) newInformer(lw toolscache.ListerWatcher, obj runtime.Object, period time.Duration, indexers toolscache.Indexers) toolscache.SharedIndexInformer {
@@ -79,6 +80,8 @@ func (s *watchState) newInformer(lw toolscache.ListerWatcher, obj runtime.Object
 		active = &s.controls
 	case *appsv1.Deployment:
 		active = &s.deployments
+	case *corev1.Service:
+		active = &s.services
 	default:
 		return toolscache.NewSharedIndexInformer(lw, obj, period, indexers)
 	}
@@ -144,8 +147,12 @@ func New(cfg *rest.Config, o config.Options) (ctrl.Manager, error) {
 	if err != nil {
 		return nil, fmt.Errorf("create deployment informer: %w", err)
 	}
+	services, err := mgr.GetCache().GetInformer(context.Background(), &corev1.Service{}, cache.BlockUntilSynced(false))
+	if err != nil {
+		return nil, fmt.Errorf("create service informer: %w", err)
+	}
 	protected := func(ctx context.Context) error {
-		if !apps.HasSynced() || !controls.HasSynced() || !deployments.HasSynced() || !watches.apps.Load() || !watches.controls.Load() || !watches.deployments.Load() {
+		if !apps.HasSynced() || !controls.HasSynced() || !deployments.HasSynced() || !services.HasSynced() || !watches.apps.Load() || !watches.controls.Load() || !watches.deployments.Load() || !watches.services.Load() {
 			return errors.New("required cache or watch is unavailable")
 		}
 		if err := tlsReady(nil); err != nil {
