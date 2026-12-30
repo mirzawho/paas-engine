@@ -79,22 +79,29 @@ PAAS_RBAC_E2E_CONTEXT="kind-$cluster" go test -v -tags=e2e ./tests/e2e -run 'Tes
 # Only this manager watches the two custom resources in this fresh cluster.
 # Observe the API server's active WATCH requests immediately around SIGTERM.
 active_watches() {
-  k get --raw /metrics | awk '/^apiserver_longrunning_requests[{]/ && /group="paas.mhmirzaei.ir"/ && /verb="WATCH"/ { total += $NF } END { print total+0 }'
+  k get --raw /metrics | awk '
+    /^apiserver_longrunning_requests[{]/ && /group="paas[.]mhmirzaei[.]ir"/ && /verb="WATCH"/ {
+      if ($0 ~ /resource="applications"/) apps += $NF
+      if ($0 ~ /resource="applicationcontrols"/) controls += $NF
+    }
+    END { print apps+0, controls+0 }'
 }
 k delete validatingwebhookconfiguration paas-engine-webhook
 k logs -f "$pod" >"$dir/manager.log" &
 logs=$!
 before=$(active_watches)
-test "$before" -ge 2
-echo "Active Application and control watches before termination: $before"
+read -r apps controls <<<"$before"
+test "$apps" -ge 1
+test "$controls" -ge 1
+echo "Active watches before termination: applications=$apps applicationcontrols=$controls"
 k scale deployment/"$manager" --replicas=0
 k wait --for=delete pod/"$pod" --timeout=60s
 wait "$logs"
 grep -q 'manager stopped after cancellation' "$dir/manager.log"
 for attempt in {1..20}; do
   remaining=$(active_watches)
-  if [[ "$remaining" == 0 ]]; then break; fi
+  if [[ "$remaining" == "0 0" ]]; then break; fi
   sleep 1
 done
-test "$remaining" = 0
+test "$remaining" = "0 0"
 echo 'Manager stopped cleanly and API watches closed'
