@@ -81,34 +81,54 @@ DOCKERFILE
 kind load docker-image paas-engine/drain-fixture:v1 --name "$cluster"
 docker build -t paas-engine/probe-fixture:v1 tests/e2e/probe-fixture
 kind load docker-image paas-engine/probe-fixture:v1 --name "$cluster"
-k create namespace "$ns"
-export PAAS_RBAC_FIXTURE_UID=$(k get namespace "$ns" -o jsonpath='{.metadata.uid}')
-test -n "$PAAS_RBAC_FIXTURE_UID"
-k create -k config/crd
-k create -k config/rbac
 dns="paas-engine-webhook.$ns.svc"
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=$dns" -addext "subjectAltName=DNS:$dns" \
   -keyout "$dir/tls.key" -out "$dir/tls.crt" 2>"$dir/openssl.log"
-k create secret generic paas-engine-webhook-tls --from-file="$dir/tls.crt" --from-file="$dir/tls.key" --from-file="ca.crt=$dir/tls.crt"
-k create -f config/webhook/service.yaml
-k create --validate=false --dry-run=client -f config/manager/manager.yaml -o json | jq --arg image "$IMAGE" '
-  .spec.template.spec.containers[0] |= (.image = $image |
-    .imagePullPolicy = (if ($image | startswith("ghcr.io/mirzawho/paas-engine-operator@sha256:")) then "IfNotPresent" else "Never" end))' | k create -f -
-# Wait for the Deployment to create a Pod before selecting it.
-for attempt in {1..30}; do
-  pod=$(k get pod -l app.kubernetes.io/name="$manager" -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)
-  if [[ -n "$pod" ]]; then break; fi
-  sleep 1
-done
-test -n "$pod"
-k wait --for=jsonpath='{.status.phase}'=Running pod -l app.kubernetes.io/name="$manager" --timeout=90s
-k port-forward pod/"$pod" 19443:9443 >"$dir/forward.log" 2>&1 &
-forward=$!
-curl --silent --show-error --retry 20 --retry-connrefused --retry-delay 1 --max-time 4 --cacert "$dir/tls.crt" --noproxy '*' \
-  --resolve "$dns:19443:127.0.0.1" "https://$dns:19443/validate" -o /dev/null
-kill "$forward"
-go run ./tests/image "$dir/tls.crt" | k create -f -
-k rollout status deployment/"$manager" --timeout=120s
+if [[ -n ${INSTALL_FILE:-} ]]; then
+  test -n "$INSTALL_SHA256"
+  k get crd -o json | jq -e 'all(.items[]; .spec.group != "cert-manager.io" and .spec.group != "monitoring.coreos.com")'
+  echo 'No optional certificate or monitoring CRDs present'
+  export INSTALL_IMAGE="$IMAGE" INSTALL_CONTEXT="kind-$cluster" ADMISSION_DIR="$dir"
+  cp "$dir/tls.crt" "$dir/ca.crt"
+  # Exercise the documented bootstrap, including the local policy and real CA.
+  awk '/^```bash$/ {inside=1; next} /^```$/ {inside=0; next} inside {print}' \
+    ../../docs/guides/en/installation.md > "$dir/install.sh"
+  test -s "$dir/install.sh"
+  bash "$dir/install.sh"
+  export PAAS_RBAC_FIXTURE_UID=$(k get namespace "$ns" -o jsonpath='{.metadata.uid}')
+  test -n "$PAAS_RBAC_FIXTURE_UID"
+  go run ./tests/image "$dir/ca.crt" | jq -S '.webhooks' > "$dir/expected"
+  k get validatingwebhookconfiguration paas-engine-webhook -o json |
+    jq -S '[.webhooks[] | del(.matchPolicy, .objectSelector, .namespaceSelector)]' > "$dir/actual"
+  cmp "$dir/expected" "$dir/actual"
+  echo 'Installed bundle and live registration match the manager policy'
+else
+  k create namespace "$ns"
+  export PAAS_RBAC_FIXTURE_UID=$(k get namespace "$ns" -o jsonpath='{.metadata.uid}')
+  test -n "$PAAS_RBAC_FIXTURE_UID"
+  k create -k config/crd
+  k create -k config/rbac
+  k create secret generic paas-engine-webhook-tls --from-file="$dir/tls.crt" --from-file="$dir/tls.key" --from-file="ca.crt=$dir/tls.crt"
+  k create -f config/webhook/service.yaml
+  k create --validate=false --dry-run=client -f config/manager/manager.yaml -o json | jq --arg image "$IMAGE" '
+    .spec.template.spec.containers[0] |= (.image = $image |
+      .imagePullPolicy = (if ($image | startswith("ghcr.io/mirzawho/paas-engine-operator@sha256:")) then "IfNotPresent" else "Never" end))' | k create -f -
+  # Wait for the Deployment to create a Pod before selecting it.
+  for attempt in {1..30}; do
+    pod=$(k get pod -l app.kubernetes.io/name="$manager" -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)
+    if [[ -n "$pod" ]]; then break; fi
+    sleep 1
+  done
+  test -n "$pod"
+  k wait --for=jsonpath='{.status.phase}'=Running pod -l app.kubernetes.io/name="$manager" --timeout=90s
+  k port-forward pod/"$pod" 19443:9443 >"$dir/forward.log" 2>&1 &
+  forward=$!
+  curl --silent --show-error --retry 20 --retry-connrefused --retry-delay 1 --max-time 4 --cacert "$dir/tls.crt" --noproxy '*' \
+    --resolve "$dns:19443:127.0.0.1" "https://$dns:19443/validate" -o /dev/null
+  kill "$forward"
+  go run ./tests/image "$dir/tls.crt" | k create -f -
+  k rollout status deployment/"$manager" --timeout=120s
+fi
 verify_manager() {
   pod=$(k get pods -l app.kubernetes.io/name="$manager" -o json | jq -er --arg image "$IMAGE" '
     .items | select(length == 1) | .[0] |
@@ -149,7 +169,13 @@ for actor in provisioners configuration-writers management; do
 done
 PAAS_RBAC_E2E_CONTEXT="kind-$cluster" go test -v -tags=e2e ./tests/e2e -run 'TestOperatorRBACPositive|TestOperatorRBACNegative|TestOwnerReferenceAuthorization|TestOperatorSecurityContext|TestOperatorReadOnlyFilesystem|TestOperatorDebugExposure' -count=1 -timeout=15m
 export TEST_CONTEXT="kind-$cluster" TEST_DISPOSABLE=true OPERATOR_IMAGE="$IMAGE" PAAS_RBAC_E2E_CONTEXT="kind-$cluster"
-if [[ $IMAGE == ghcr.io/mirzawho/paas-engine-operator@sha256:* ]]; then
+if [[ -n ${INSTALL_FILE:-} ]]; then
+  suite='^(TestBundleInstall|TestNewNamespace|TestUnsupportedFieldRejected|TestBundleOwnership)$'
+  selected=$(go test -tags=e2e ./tests/e2e -list "$suite" | grep -Ec "$suite")
+  test "$selected" -eq 4
+  go test -v -tags=e2e ./tests/e2e -run "$suite" -count=1 -timeout=10m
+  make test-e2e
+elif [[ $IMAGE == ghcr.io/mirzawho/paas-engine-operator@sha256:* ]]; then
   go test -tags=e2e ./tests/e2e -list '^TestApplicationStopStart$' | grep -Fx 'TestApplicationStopStart'
   go test -v -tags=e2e ./tests/e2e -run '^TestApplicationStopStart$' -count=1 -timeout=15m
 else
@@ -174,6 +200,8 @@ fi
   done
   PROVISION_CONTEXT=provisioners OBSERVE_CONTEXT=configuration-writers MANAGE_CONTEXT=management
   APP_NAMESPACE=project-demo APP_NAME=web INITIAL_INTENT=stopped
+  kubectl --context "$PROVISION_CONTEXT" -n "$APP_NAMESPACE" create --dry-run=server -f application.yaml
+  echo 'Provisioner dry-run passed after protected registration'
   source ./step-1
   k create role fixture-guide --verb=get,patch --resource=applicationcontrols.paas.mhmirzaei.ir --resource-name="$CONTROL_NAME"
   k create rolebinding fixture-guide --role=fixture-guide --group=paas-engine:management

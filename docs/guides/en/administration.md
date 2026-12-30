@@ -1,6 +1,6 @@
 # Administrative provisioning, Stop and Start
 
-Use this procedure on an authorized disposable baseline installation. The manager verifies the drain before confirming Stop and prepares the current target at zero before Start. A supported installation is still in development. The [Application guide](README.md) covers configuration. The [lifecycle contract](../../papers/yellow-paper.md#application-lifecycle) defines the required execution behavior.
+Use this procedure on an authorized disposable baseline installation. The manager verifies the drain before confirming Stop and prepares the current target at zero before Start. Follow the [baseline installation](installation.md) first. The [Application guide](README.md) covers configuration. The [lifecycle contract](../../papers/yellow-paper.md#application-lifecycle) defines the required execution behavior.
 
 ## Provision a new instance
 

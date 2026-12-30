@@ -1,5 +1,6 @@
 # Local Go build output and coverage.
 /modules/operator/bin/
+/modules/operator/dist/
 /coverage.out
 /coverage.html
 /.tmp/

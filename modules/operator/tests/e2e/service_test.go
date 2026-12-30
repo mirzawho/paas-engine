@@ -361,52 +361,7 @@ func TestInternalService(t *testing.T) {
 	clientPod := newClientPod(t, admin, app)
 	probe(t, app, clientPod, svc, "Welcome to nginx")
 	ctx := t.Context()
-	// Give a second project the same Application name and independent control.
-	const otherNS = "service-isolation"
-	if _, err := admin.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: otherNS}}, metav1.CreateOptions{}); err != nil {
-		t.Fatal(err)
-	}
-	for _, grant := range []struct {
-		name, group string
-		verbs       []string
-	}{{"service-provisioner", "paas-engine:provisioners", []string{"create", "get"}}, {"service-writer", "paas-engine:configuration-writers", []string{"get", "patch"}}} {
-		role := &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: grant.name}, Rules: []rbacv1.PolicyRule{{APIGroups: []string{apps.Group}, Resources: []string{apps.Resource}, Verbs: grant.verbs}}}
-		if _, err := admin.RbacV1().Roles(otherNS).Create(ctx, role, metav1.CreateOptions{}); err != nil {
-			t.Fatal(err)
-		}
-		binding := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: grant.name}, RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: grant.name}, Subjects: []rbacv1.Subject{{Kind: "Group", APIGroup: rbacv1.GroupName, Name: grant.group}}}
-		if _, err := admin.RbacV1().RoleBindings(otherNS).Create(ctx, binding, metav1.CreateOptions{}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	_, _, _, provision := clients(t)
-	if err := wait.PollUntilContextTimeout(ctx, 200*time.Millisecond, 15*time.Second, true, func(ctx context.Context) (bool, error) {
-		_, e := provision.Resource(apps).Namespace(otherNS).Get(ctx, app.GetName(), metav1.GetOptions{})
-		return apierrors.IsNotFound(e), nil
-	}); err != nil {
-		t.Fatal("second project grant unavailable")
-	}
-	other := createApplicationIn(t, provision, app.GetName(), otherNS)
-	if err := wait.PollUntilContextTimeout(ctx, 200*time.Millisecond, 15*time.Second, true, func(ctx context.Context) (bool, error) {
-		_, err := writer.Resource(apps).Namespace(otherNS).Patch(ctx, other.GetName(), types.MergePatchType, []byte(`{"spec":{"port":80,"image":"nginx:latest"}}`), metav1.PatchOptions{})
-		if apierrors.IsForbidden(err) {
-			return false, nil
-		}
-		return err == nil, err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	other, err := writer.Resource(apps).Namespace(otherNS).Get(ctx, other.GetName(), metav1.GetOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	provisionControl(t, provision, other, "running")
-	otherService := waitService(t, admin, other, 80)
-	if other.GetUID() == app.GetUID() || otherService.Spec.ClusterIP == svc.Spec.ClusterIP || otherService.Spec.Selector["paas.mhmirzaei.ir/application-uid"] != string(other.GetUID()) {
-		t.Fatal("project Service identities overlap")
-	}
-	waitEndpoints(t, admin, other, otherService, 80)
-	probe(t, other, newClientPod(t, admin, other), otherService, "Welcome to nginx")
+	checkNewNamespace(t, admin, writer, app, svc)
 	resource := managementResource(t, admin, app, "fixture-service-manager")
 	objects := writer.Resource(apps).Namespace(app.GetNamespace())
 	control, err := patchIntent(ctx, objects, resource, app, initial, "stopped")
@@ -655,4 +610,62 @@ func TestNamedTargetPortRollout(t *testing.T) {
 		t.Fatal("route removal did not preserve the available workload", err)
 	}
 	t.Logf("selected=1 executed=1 application generation=%d route removed, Deployment still available", removed.GetGeneration())
+}
+
+func TestNewNamespace(t *testing.T) {
+	admin, writer, app, control := serviceFixture(t, "namespace-check", 80, "nginx:latest")
+	verifyRunning(t, admin, writer.Resource(apps).Namespace(app.GetNamespace()), app, control, 1)
+	checkNewNamespace(t, admin, writer, app, waitService(t, admin, app, 80))
+}
+
+func checkNewNamespace(t *testing.T, admin *kubernetes.Clientset, writer dynamic.Interface, app *unstructured.Unstructured, svc *corev1.Service) {
+	t.Helper()
+	ctx := t.Context()
+	// Give a second project the same Application name and independent control.
+	otherNS := "service-isolation-" + app.GetName()
+	if _, err := admin.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: otherNS}}, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, grant := range []struct {
+		name, group string
+		verbs       []string
+	}{{"service-provisioner", "paas-engine:provisioners", []string{"create", "get"}}, {"service-writer", "paas-engine:configuration-writers", []string{"get", "patch"}}} {
+		role := &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: grant.name}, Rules: []rbacv1.PolicyRule{{APIGroups: []string{apps.Group}, Resources: []string{apps.Resource}, Verbs: grant.verbs}}}
+		if _, err := admin.RbacV1().Roles(otherNS).Create(ctx, role, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		binding := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: grant.name}, RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: grant.name}, Subjects: []rbacv1.Subject{{Kind: "Group", APIGroup: rbacv1.GroupName, Name: grant.group}}}
+		if _, err := admin.RbacV1().RoleBindings(otherNS).Create(ctx, binding, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, _, _, provision := clients(t)
+	if err := wait.PollUntilContextTimeout(ctx, 200*time.Millisecond, 15*time.Second, true, func(ctx context.Context) (bool, error) {
+		_, e := provision.Resource(apps).Namespace(otherNS).Get(ctx, app.GetName(), metav1.GetOptions{})
+		return apierrors.IsNotFound(e), nil
+	}); err != nil {
+		t.Fatal("second project grant unavailable")
+	}
+	other := createApplicationIn(t, provision, app.GetName(), otherNS)
+	if err := wait.PollUntilContextTimeout(ctx, 200*time.Millisecond, 15*time.Second, true, func(ctx context.Context) (bool, error) {
+		_, err := writer.Resource(apps).Namespace(otherNS).Patch(ctx, other.GetName(), types.MergePatchType, []byte(`{"spec":{"port":80,"image":"nginx:latest"}}`), metav1.PatchOptions{})
+		if apierrors.IsForbidden(err) {
+			return false, nil
+		}
+		return err == nil, err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	other, err := writer.Resource(apps).Namespace(otherNS).Get(ctx, other.GetName(), metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	control := provisionControl(t, provision, other, "running")
+	verifyRunning(t, admin, writer.Resource(apps).Namespace(otherNS), other, control, 1)
+	otherService := waitService(t, admin, other, 80)
+	if other.GetUID() == app.GetUID() || otherService.Spec.ClusterIP == svc.Spec.ClusterIP || otherService.Spec.Selector["paas.mhmirzaei.ir/application-uid"] != string(other.GetUID()) {
+		t.Fatal("project Service identities overlap")
+	}
+	waitEndpoints(t, admin, other, otherService, 80)
+	probe(t, other, newClientPod(t, admin, other), otherService, "Welcome to nginx")
 }

@@ -2,8 +2,13 @@ package integration
 
 import (
 	"bytes"
+	"github.com/mirzawho/paas-engine/modules/operator/internal/config"
+	"github.com/mirzawho/paas-engine/modules/operator/internal/webhook"
 	"io"
+	admissionv1 "k8s.io/api/admissionregistration/v1"
+	"os"
 	"os/exec"
+	"reflect"
 	"testing"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -12,6 +17,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/yaml"
+	syaml "sigs.k8s.io/yaml"
 )
 
 func TestManagerManifest(t *testing.T) {
@@ -51,6 +57,11 @@ func TestManagerManifest(t *testing.T) {
 		t.Fatal("unexpected manager Pod identity or isolation")
 	}
 	container := pod.Containers[0]
+	options, err := config.ParseOptions(container.Args, io.Discard)
+	if err != nil || options.CertDir != "/var/run/paas-engine/admission" || !options.LeaderElection ||
+		options.HealthAddress != ":8081" || options.AdmissionPort != 9443 {
+		t.Fatal("invalid manager settings", err)
+	}
 	c := container.SecurityContext
 	if c == nil || c.AllowPrivilegeEscalation == nil || *c.AllowPrivilegeEscalation || c.ReadOnlyRootFilesystem == nil || !*c.ReadOnlyRootFilesystem || c.Capabilities == nil || len(c.Capabilities.Add) != 0 || len(c.Capabilities.Drop) != 1 || c.Capabilities.Drop[0] != "ALL" || (c.Privileged != nil && *c.Privileged) {
 		t.Fatal("unexpected manager container security")
@@ -66,5 +77,32 @@ func TestManagerManifest(t *testing.T) {
 		if len(binding.Subjects) != 1 || binding.Subjects[0].Kind != "ServiceAccount" || binding.Subjects[0].Name != name || binding.Subjects[0].Namespace != ns || binding.RoleRef.Kind != "ClusterRole" || binding.RoleRef.Name != binding.Name {
 			t.Fatalf("unexpected binding %s", key)
 		}
+	}
+}
+
+// The staged document must match the installed manager policy exactly.
+// Only the public CA is supplied at installation time.
+func TestManagerAdmissionTemplate(t *testing.T) {
+	data, err := os.ReadFile("../../config/webhook/registration.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got admissionv1.ValidatingWebhookConfiguration
+	if err := syaml.UnmarshalStrict(data, &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Webhooks) != 1 || got.Webhooks[0].ClientConfig.CABundle != nil {
+		t.Fatal("expected a single unbound policy")
+	}
+	ca := servingIdentity(t, t.TempDir())
+	want, err := webhook.Registration(ca)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want.Kind = "ValidatingWebhookConfiguration"
+	want.APIVersion = admissionv1.SchemeGroupVersion.String()
+	got.Webhooks[0].ClientConfig.CABundle = ca
+	if !reflect.DeepEqual(&got, want) {
+		t.Fatal("installation policy differs from the manager")
 	}
 }
