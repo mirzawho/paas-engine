@@ -47,9 +47,11 @@ For a README, lead with the product's purpose, current availability and a useful
 
 **After** — the same step for an administrator installing the baseline on an authorized disposable cluster.
 
-Before storing a new or updated Application or ApplicationControl, the Kubernetes API server asks the Operator's admission webhook to check the request. The API server uses the public certificate authority (CA) bundle to verify the webhook's identity. If the webhook is unavailable after registration, Kubernetes rejects matching requests.
+An Application describes what to run. Its separate ApplicationControl records whether an authorized administrator wants that instance running or stopped. Before Kubernetes stores a new or updated object of either kind, the API server asks the Operator's admission webhook to check the request.
 
-Keep Project writers disabled. Set `ADMISSION_DIR` to the protected directory supplied by your trusted issuer. It contains the serving certificate and chain in `tls.crt`, its private key in `tls.key` and the public CA certificates in `ca.crt`. Keep the key out of the bundle and logs.
+The API server uses the public certificate authority (CA) bundle to verify the webhook's identity. Once registered, the webhook must respond for Kubernetes to accept a matching request.
+
+Withhold permission to create or update Applications and controls until the checks pass. Set `ADMISSION_DIR` to the protected directory supplied by your trusted issuer. It contains the serving certificate and chain in `tls.crt`, its private key in `tls.key` and the public CA certificates in `ca.crt`. Keep the key out of the bundle and logs.
 
 In the installation shell, check the certificate chain and the Service name with OpenSSL.
 
@@ -59,9 +61,9 @@ openssl verify -CAfile "$ADMISSION_DIR/ca.crt" -untrusted "$ADMISSION_DIR/tls.cr
   -verify_hostname "$dns" "$ADMISSION_DIR/tls.crt"
 ```
 
-Look for `OK`. If verification fails, check the issuer, chain and Service name before continuing. This checks the files. Follow the [installation sequence](guides/en/installation.md#install-in-order) to verify the bundle and context, apply the resources, supply the serving Secret and check the live HTTPS endpoint. Register the verified policy with the public CA only after the endpoint responds. Then wait for manager readiness. Verify admission and permissions before enabling writers.
+Look for `OK`. If verification fails, check the issuer, chain and Service name before continuing. This checks the files. Follow the [installation sequence](guides/en/installation.md#install-in-order) to verify the bundle and context, apply the resources, supply the serving Secret and check the live HTTPS endpoint. Once the endpoint responds, create the `ValidatingWebhookConfiguration` in the cluster from the verified policy. Include the public CA bundle in `clientConfig.caBundle` and keep `failurePolicy: Fail`. Then wait for manager readiness. Check admission and permissions before enabling the authorized identities.
 
-**Editorial review.** The reader needs to know when to register the webhook. The revised step explains the trust relationship and distinguishes a local file check from a live request. The [registration code](../modules/operator/internal/webhook/certificates.go) confirms the Service, matching operations and failure policy. The [manager readiness check](../modules/operator/internal/manager/manager.go) requires the matching policy. Waiting for readiness before registration would stall installation. The example keeps the private key out of the bundle and leaves writers disabled until verification. It illustrates one step of the candidate procedure. The [planned installer](papers/yellow-paper.md#operational-scope-and-installation) is separate.
+**Editorial review.** The reader needs to know when to register the webhook. The revised step explains the trust relationship and distinguishes a local file check from a live request. The [registration code](../modules/operator/internal/webhook/certificates.go) confirms the Service, matching operations and failure policy. The [manager readiness check](../modules/operator/internal/manager/manager.go) requires the matching policy. Waiting for readiness before registration would stall installation. The example keeps the private key out of the bundle and withholds write access until verification. It illustrates one step of the candidate procedure. The [planned installer](papers/yellow-paper.md#operational-scope-and-installation) is separate.
 
 ## Final read
 
