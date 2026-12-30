@@ -6,6 +6,7 @@ on:
       - .github/workflows/operator-image.yml
       - modules/operator/**
       - '!modules/operator/**/*_test.go'
+      - 'modules/operator/tests/e2e/**'
       - '!modules/operator/tests/integration/**'
       - '!modules/operator/tests/testdata/**'
 

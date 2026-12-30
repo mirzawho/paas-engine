@@ -21,16 +21,8 @@ k get nodes -o json | jq -e --arg arch "$ARCH" 'all(.items[]; .status.nodeInfo.a
 kind load docker-image "$IMAGE" --name "$cluster"
 k create namespace "$ns"
 k create -k config/crd
-k create serviceaccount "$manager"
-k create clusterrole fixture --verb=get,list,watch --resource=applications.paas.mhmirzaei.ir,deployments.apps
-k create clusterrolebinding fixture --clusterrole=fixture --serviceaccount="$ns:$manager"
-k create clusterrole registration --verb=get --resource=validatingwebhookconfigurations.admissionregistration.k8s.io --resource-name=paas-engine-webhook
-k create clusterrolebinding registration --clusterrole=registration --serviceaccount="$ns:$manager"
-k create role controls --verb=get,list,watch --resource=applicationcontrols.paas.mhmirzaei.ir
-k create role leases --verb=get,create,update --resource=leases.coordination.k8s.io
-for role in controls leases; do
-  k create rolebinding "$role" --role="$role" --serviceaccount="$ns:$manager"
-done
+k create -f config/rbac/service_account.yaml
+k create -f config/rbac/role.yaml -f config/rbac/system/role.yaml -f config/rbac/role_binding.yaml
 dns="paas-engine-webhook.$ns.svc"
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=$dns" -addext "subjectAltName=DNS:$dns" \
   -keyout "$dir/tls.key" -out "$dir/tls.crt" 2>"$dir/openssl.log"
@@ -62,6 +54,12 @@ if kubectl --kubeconfig "$KUBECONFIG" --context "kind-$cluster" -n project-demo 
   exit 1
 fi
 grep -q 'writer role required' "$dir/denial"
+# Scope the provisioner to test objects. Admission still checks its group.
+kubectl --kubeconfig "$KUBECONFIG" --context "kind-$cluster" -n project-demo create role admission-provisioner --verb=create,get,delete --resource=applications.paas.mhmirzaei.ir
+kubectl --kubeconfig "$KUBECONFIG" --context "kind-$cluster" -n project-demo create rolebinding admission-provisioner --role=admission-provisioner --group=paas-engine:provisioners
+k create role admission-provisioner --verb=create,get --resource=applicationcontrols.paas.mhmirzaei.ir
+k create rolebinding admission-provisioner --role=admission-provisioner --group=paas-engine:provisioners
+PAAS_RBAC_E2E_CONTEXT="kind-$cluster" go test -tags=e2e ./tests/e2e -run 'TestOperatorRBACPositive|TestOperatorRBACNegative|TestOwnerReferenceAuthorization' -count=1 -timeout=15m
 k delete validatingwebhookconfiguration paas-engine-webhook
 k logs -f "$pod" >"$dir/manager.log" &
 logs=$!

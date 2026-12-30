@@ -148,6 +148,25 @@ func TestOwnershipForeignUnchanged(t *testing.T) {
 	}
 }
 
+func TestOwnershipCreatedReferenceDoesNotBlockDeletion(t *testing.T) {
+	s := runtime.NewScheme()
+	_ = api.AddToScheme(s)
+	_ = corev1.AddToScheme(s)
+	app := &api.Application{ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ns", UID: "current"}}
+	c := fake.NewClientBuilder().WithScheme(s).Build()
+	child := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "child", Namespace: "ns"}}
+	if err := EnsureOwnedChild(t.Context(), c, c, s, app, child, func(client.Object) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(t.Context(), client.ObjectKeyFromObject(child), child); err != nil {
+		t.Fatal(err)
+	}
+	ref := metav1.GetControllerOf(child)
+	if ref == nil || ref.BlockOwnerDeletion == nil || *ref.BlockOwnerDeletion {
+		t.Fatal("expected non-blocking controller owner reference")
+	}
+}
+
 func TestOwnershipControlBinding(t *testing.T) {
 	app := &api.Application{ObjectMeta: metav1.ObjectMeta{Name: "app", Namespace: "project", UID: "current"}}
 	control := &api.ApplicationControl{ObjectMeta: metav1.ObjectMeta{Name: api.ControlName(app.UID), Namespace: api.SystemNamespace}, Spec: api.ApplicationControlSpec{ApplicationRef: api.ApplicationReference{Name: app.Name, Namespace: app.Namespace, UID: app.UID}, Intent: api.IntentStopped}}

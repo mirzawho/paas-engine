@@ -639,7 +639,27 @@ modules/operator/
   tests/e2e/             real workload and installation tests
 ```
 
-The shared Application and Deployment watches require cluster-wide list/watch access; protected ApplicationControl reads and watches are limited to the installation namespace. This is a requirement for the future RBAC matrix, not a claim that production permissions have been tested. Application keys and future shared configuration and registry references stay within the Application namespace. The trusted-administrator profile still applies. Because Applications may reside in `paas-engine-system`, deleting that namespace can delete user workloads; ordinary uninstall must preserve it.
+### Baseline Operator permission matrix
+
+This matrix describes the API fixture and planned baseline operations, not a claim that the read-only controller already executes workloads. `role.yaml` is generated from controller markers with `make manifests`; namespaced rules are generated from markers in the RBAC package. Bind the cluster role only to the Operator ServiceAccount, and bind the namespaced role only in `paas-engine-system`.
+
+| Scope | API group and resource | Verbs | Purpose |
+| --- | --- | --- | --- |
+| Cluster | paas.mhmirzaei.ir applications | get, list, watch | Observe Applications in existing and new namespaces. |
+| Cluster | paas.mhmirzaei.ir applications/status | get, patch, update | Report status without modifying spec. |
+| Cluster | apps deployments | get, list, watch, create, patch, update, delete | Observe and manage verified owned Deployments. |
+| Cluster | core services | get, list, watch, create, patch, update, delete | Observe and manage verified owned Services. |
+| Cluster | apps replicasets | get, list, watch | Observe workload descendants. |
+| Cluster | core pods | get, list, watch | Observe workload descendants. |
+| Cluster | admissionregistration.k8s.io validatingwebhookconfigurations, name `paas-engine-webhook` | get | Verify the fail-closed registration. |
+| System namespace | paas.mhmirzaei.ir applicationcontrols | get, list, watch, delete | Observe controls and delete verified orphans only. |
+| System namespace | coordination.k8s.io leases | get, create, update | Leader election. |
+
+Owner references use `blockOwnerDeletion: false`; they do not require Application finalizer permission or a custom finalizer. The API fixture must verify owner-reference admission under the Operator identity. RBAC cannot limit workload or control deletes to owned objects: authoritative UID and ownership checks are mandatory. The Operator has no Application spec write, Namespace, Secret, node, persistent volume, RBAC or impersonation permission. Future shared source, registry credential, domain, certificate or monitoring capabilities must explicitly revise the matrix, bundle and positive and negative authorization tests in the same change.
+
+Only trusted provisioners may create Applications, and configuration, management and Operator credentials remain separate. Creating an Application can launch code; image selection and future same-namespace Secret or shared-source references can expose project data. Same-namespace checks and runtime ownership checks do not authorize an end user or provide hostile-tenant isolation. Future features must enforce or clearly limit the reviewed administrator policy.
+
+The shared Application and Deployment watches require cluster-wide list/watch access; protected ApplicationControl reads and watches are limited to the installation namespace. The trusted-administrator profile still applies. Because Applications may reside in `paas-engine-system`, deleting that namespace can delete user workloads; ordinary uninstall must preserve it.
 
 The manager starts the trusted admission endpoint before requiring the installed validating registration. Readiness requires the Application and system-namespace control caches, trusted serving TLS and the matching fail-closed registration. Its current controller only reads objects; it does not execute workloads or publish status. The baseline manager spec is an input to a future bundle and intentionally has no image. Production RBAC, an installed bundle and workload behavior remain unverified. See the [admission installation notes](../../modules/operator/config/webhook/README.md).
 

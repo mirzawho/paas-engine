@@ -1,0 +1,26 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: paas-engine-operator
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: paas-engine-operator
+subjects:
+  - kind: ServiceAccount
+    name: paas-engine-operator
+    namespace: paas-engine-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: paas-engine-operator-system
+  namespace: paas-engine-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: paas-engine-operator-system
+subjects:
+  - kind: ServiceAccount
+    name: paas-engine-operator
+    namespace: paas-engine-system
