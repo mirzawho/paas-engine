@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"reflect"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -15,8 +16,11 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/wait"
+	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/yaml"
 )
 
@@ -58,6 +62,7 @@ func TestDeploymentAPI(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	t.Run("status watch", func(t *testing.T) { checkDeploymentWatch(t, cfg, c, s) })
 	data, err := os.ReadFile("../../config/samples/application_minimal.yaml")
 	if err != nil {
 		t.Fatal(err)
@@ -370,4 +375,66 @@ func TestDeploymentProtectedControl(t *testing.T) {
 		t.Fatalf("control loss changed workload: %v", err)
 	}
 	t.Log("provisioner created bound running control; configuration writer denied control creation and workload deletion; control loss preserved capacity")
+}
+
+// Start the production controller on an empty API server with no retries,
+// control events or initial objects. Consume each request before the next
+// API write, so only the status update can produce the third read.
+func checkDeploymentWatch(t *testing.T, cfg *rest.Config, c client.Client, s *runtime.Scheme) {
+	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+	var reads atomic.Int32
+	mgr, err := ctrl.NewManager(observeReads(cfg, &reads, nil, nil), ctrl.Options{
+		Scheme: s, Metrics: metricsserver.Options{BindAddress: "0"}, HealthProbeBindAddress: "0",
+	})
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	r := operator.ApplicationReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Protected: func(context.Context) error { return nil }}
+	if err := r.SetupWithManager(mgr); err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- mgr.Start(ctx) }()
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}()
+	expect := func(n int32) {
+		t.Helper()
+		err := wait.PollUntilContextTimeout(ctx, 50*time.Millisecond, 10*time.Second, true, func(context.Context) (bool, error) {
+			return reads.Load() >= n, nil
+		})
+		if err != nil || reads.Load() != n {
+			t.Fatalf("observed %d Application reads, want %d: %v", reads.Load(), n, err)
+		}
+	}
+	app := &api.Application{ObjectMeta: metav1.ObjectMeta{Name: "observed", Namespace: "project"}, Spec: api.ApplicationSpec{Image: "nginx", Resources: api.Resources{Requests: api.Quantities{CPU: "100m", Memory: "64Mi"}, Limits: api.Quantities{CPU: "100m", Memory: "64Mi"}}}}
+	if err := c.Create(ctx, app); err != nil {
+		t.Fatal(err)
+	}
+	expect(1)
+	dep := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Name: "owned", Namespace: app.Namespace, OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(app, api.GroupVersion.WithKind("Application"))}},
+		Spec: appsv1.DeploymentSpec{
+			Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "owned"}},
+			Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "owned"}}, Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "app", Image: "nginx"}}}},
+		},
+	}
+	if err := c.Create(ctx, dep); err != nil {
+		t.Fatal(err)
+	}
+	expect(2)
+	generation := dep.Generation
+	dep.Status.ObservedGeneration = generation
+	if err := c.Status().Update(ctx, dep); err != nil {
+		t.Fatal(err)
+	}
+	if dep.Generation != generation {
+		t.Fatal("status update changed generation")
+	}
+	expect(3)
 }

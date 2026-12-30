@@ -33,14 +33,9 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/wait"
-	toolscache "k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/tools/clientcmd"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
-	"k8s.io/client-go/util/workqueue"
-	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/event"
-	"sigs.k8s.io/controller-runtime/pkg/handler"
 )
 
 func freePort(t *testing.T) int {
@@ -389,60 +384,6 @@ func TestManager(t *testing.T) {
 	dep := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "owned", Namespace: app.Namespace, OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(app, api.GroupVersion.WithKind("Application"))}}, Spec: appsv1.DeploymentSpec{Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "owned"}}, Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "owned"}}, Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "app", Image: "nginx"}}}}}}
 	if err := mgr.GetClient().Create(ctx, dep); err != nil {
 		t.Fatal(err)
-	}
-	poll(func() bool { return primary.Load() > before })
-	// Capture only the status transition on this Deployment. The manager's
-	// own queue can still contain startup events, so verify the same owner
-	// handler used by Owns on an empty queue as well as the live reconcile.
-	informer, err := mgr.GetCache().GetInformer(ctx, &appsv1.Deployment{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	updates := make(chan event.UpdateEvent, 1)
-	uid := dep.UID
-	listener, err := informer.AddEventHandler(toolscache.ResourceEventHandlerFuncs{
-		UpdateFunc: func(old, current any) {
-			prev := old.(*appsv1.Deployment)
-			next := current.(*appsv1.Deployment)
-			if next.UID == uid && prev.Generation == next.Generation && prev.Status.ObservedGeneration != next.Status.ObservedGeneration {
-				select {
-				case updates <- event.UpdateEvent{ObjectOld: prev, ObjectNew: next}:
-				default:
-				}
-			}
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer informer.RemoveEventHandler(listener)
-	before = primary.Load()
-	generation := dep.Generation
-	dep.Status.ObservedGeneration = generation
-	if err := mgr.GetClient().Status().Update(ctx, dep); err != nil {
-		t.Fatal(err)
-	}
-	if dep.Generation != generation {
-		t.Fatal("status update changed generation")
-	}
-	queue := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[ctrl.Request]())
-	defer queue.ShutDown()
-	select {
-	case update := <-updates:
-		if update.ObjectNew.GetResourceVersion() != dep.ResourceVersion {
-			t.Fatal("unexpected Deployment watch revision")
-		}
-		handler.EnqueueRequestForOwner(mgr.GetScheme(), mgr.GetRESTMapper(), &api.Application{}, handler.OnlyControllerOwner()).Update(ctx, update, queue)
-	case <-time.After(25 * time.Second):
-		t.Fatal("missing Deployment status event")
-	}
-	if queue.Len() != 1 {
-		t.Fatalf("status event enqueued %d requests", queue.Len())
-	}
-	req, _ := queue.Get()
-	queue.Done(req)
-	if req.NamespacedName != client.ObjectKeyFromObject(app) {
-		t.Fatalf("status event enqueued %v", req)
 	}
 	poll(func() bool { return primary.Load() > before })
 	if standby.Load() != 0 {
