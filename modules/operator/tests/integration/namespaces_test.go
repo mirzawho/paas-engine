@@ -293,6 +293,14 @@ func TestNamespaces(t *testing.T) {
 			t.Fatal(err)
 		}
 		expected := []client.ObjectKey{key, {Namespace: api.SystemNamespace, Name: api.ControlName(app.UID)}}
+		if app.UID == stopped.Spec.ApplicationRef.UID {
+			// A stopped control checks only its own Deployment for a drain.
+			name, err := controller.ResourceName(app.Name, "deployment")
+			if err != nil {
+				t.Fatal(err)
+			}
+			expected = append(expected, client.ObjectKey{Namespace: app.Namespace, Name: name})
+		}
 		if !slices.Equal(recorder.keys, expected) {
 			t.Fatalf("reconciliation of %v read %v, want %v", key, recorder.keys, expected)
 		}

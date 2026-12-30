@@ -161,9 +161,14 @@ func TestDeploymentLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	updated := waitAvailable("nginx:stable")
-	if updated.UID != first.UID || !reflect.DeepEqual(updated.Spec.Selector, first.Spec.Selector) || updated.Spec.Template.Spec.Containers[0].Ports[0].Name != "app" {
-		t.Fatal("update changed identity or port name")
+	ports := updated.Spec.Template.Spec.Containers[0].Ports
+	if updated.UID != first.UID || !reflect.DeepEqual(updated.Spec.Selector, first.Spec.Selector) {
+		t.Fatal("update changed Deployment identity or selector")
 	}
+	if len(ports) != 1 || ports[0].Name != "app" || ports[0].ContainerPort != 8080 || ports[0].Protocol != corev1.ProtocolTCP {
+		t.Fatal("the available Deployment did not expose the requested named TCP port")
+	}
+	t.Logf("available generation=%d port=%s:%d", updated.Generation, ports[0].Name, ports[0].ContainerPort)
 	// A resource request too large for any test node leaves the old Pod available,
 	// then a valid request recovers the same Deployment.
 	if _, err = writer.Resource(apps).Namespace(app.GetNamespace()).Patch(ctx, app.GetName(), types.MergePatchType, []byte(`{"spec":{"resources":{"requests":{"cpu":"1000000"},"limits":{"cpu":"1000000"}}}}`), metav1.PatchOptions{}); err != nil {
