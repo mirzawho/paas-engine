@@ -86,7 +86,7 @@ func TestStatusSubresource(t *testing.T) {
 	if observed.Status.ObservedGeneration != originalGeneration || observed.Status.ObservedControl != nil {
 		t.Fatal("missing-control status did not record the current Application generation and clear control correlation")
 	}
-	if apiMeta.FindStatusCondition(observed.Status.Conditions, "Stopped") != nil {
+	if stopped := apiMeta.FindStatusCondition(observed.Status.Conditions, "Stopped"); stopped == nil || stopped.Status != metav1.ConditionUnknown || stopped.ObservedGeneration != originalGeneration {
 		t.Fatal("a missing control retained stale termination evidence")
 	}
 	condition := apiMeta.FindStatusCondition(observed.Status.Conditions, "Ready")
@@ -115,7 +115,8 @@ func TestStatusSubresource(t *testing.T) {
 	if err := c.Get(t.Context(), request.NamespacedName, &observed); err != nil {
 		t.Fatal(err)
 	}
-	if observed.Status.ObservedControl != nil || apiMeta.FindStatusCondition(observed.Status.Conditions, "Stopped") != nil {
+	stopped := apiMeta.FindStatusCondition(observed.Status.Conditions, "Stopped")
+	if observed.Status.ObservedControl != nil || stopped == nil || stopped.Status != metav1.ConditionUnknown || stopped.ObservedGeneration != observed.Generation {
 		t.Fatal("uncorrelated Stopped evidence survived a missing control")
 	}
 }

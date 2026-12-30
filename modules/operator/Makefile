@@ -86,7 +86,7 @@ check:
 
 test-integration:
 	@assets="$$($(GO) run $(ENVTEST) use --index $(INDEX) -p path 1.37.0)" && \
-		KUBEBUILDER_ASSETS="$$assets" $(GO) test ./tests/integration -run '^(TestSchemaSpike|TestApplicationAPI|TestApplicationAdmission|TestApplicationProbeAdmission|TestManager.*|TestNamespaces.*|TestOwnership.*|TestDeployment.*|TestServiceReconcile|TestStatusSubresource|TestStatusConflict)$$' -count=1 -timeout=5m
+		KUBEBUILDER_ASSETS="$$assets" $(GO) test ./tests/integration -run '^(TestSchemaSpike|TestApplicationAPI|TestApplicationAdmission|TestApplicationProbeAdmission|TestApplicationControl|TestManager.*|TestNamespaces.*|TestOwnership.*|TestDeployment.*|TestServiceReconcile|TestStatusSubresource|TestStatusConflict)$$' -count=1 -timeout=5m
 
 # Optional developer binaries live outside the module dependency graph.
 DEV_BIN := $(abspath ../../.tools/bin)
@@ -147,6 +147,8 @@ test-e2e:
 	$(GO) test -v -tags=e2e ./tests/e2e -run '^TestResources$$' -count=1 -timeout=20m
 	@selected=$$($(GO) test -tags=e2e ./tests/e2e -list '^(TestNginxSecurityCompatibility|TestWorkloadTokenNotMounted)$$' | grep -Ec '^(TestNginxSecurityCompatibility|TestWorkloadTokenNotMounted)$$'); test "$$selected" -eq 2 || { echo 'Expected exactly two security tests' >&2; exit 1; }; echo "selected=$$selected"
 	$(GO) test -v -tags=e2e ./tests/e2e -run '^(TestNginxSecurityCompatibility|TestWorkloadTokenNotMounted)$$' -count=1 -timeout=15m
+	@selected=$$($(GO) test -tags=e2e ./tests/e2e -list '^(TestReplicaScaling|TestApplicationStopStart)$$' | grep -Ec '^(TestReplicaScaling|TestApplicationStopStart)$$'); test "$$selected" -eq 2 || { echo 'Expected exactly two lifecycle tests' >&2; exit 1; }; echo "selected=$$selected"
+	$(GO) test -v -tags=e2e ./tests/e2e -run '^(TestReplicaScaling|TestApplicationStopStart)$$' -count=1 -timeout=30m
 	@selected=$$($(GO) test -tags=e2e ./tests/e2e -list '^TestSimpleProbes$$' | grep -c '^TestSimpleProbes$$'); test "$$selected" -eq 1 || { echo 'Expected exactly one probe test' >&2; exit 1; }; echo "selected=$$selected"
 	$(GO) test -v -tags=e2e ./tests/e2e -run '^TestSimpleProbes$$' -count=1 -timeout=20m
 	@selected=$$($(GO) test -tags=e2e ./tests/e2e -list '^(TestCurrentGenerationReady|TestMinReadySeconds)$$' | grep -Ec '^(TestCurrentGenerationReady|TestMinReadySeconds)$$'); test "$$selected" -eq 2 || { echo 'Expected exactly two readiness tests' >&2; exit 1; }; echo "selected=$$selected"

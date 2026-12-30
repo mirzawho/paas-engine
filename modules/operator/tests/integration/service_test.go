@@ -204,8 +204,8 @@ func TestServiceReconcile(t *testing.T) {
 	if err := reconcile(); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.Get(ctx, key, &svc); err != nil || svc.Spec.ClusterIP != allocated.Spec.ClusterIP {
-		t.Fatal("restart hold lost Service")
+	if err := c.Get(ctx, key, &svc); err != nil || svc.Spec.ClusterIP != allocated.Spec.ClusterIP || svc.UID != allocated.UID {
+		t.Fatal("start lost the Service allocation")
 	}
 	// A port restored after the live child read must prevent deletion. Only
 	// the verified child may be used for the conditional delete.
@@ -261,10 +261,32 @@ func TestServiceReconcile(t *testing.T) {
 	if dep.Spec.Replicas == nil || *dep.Spec.Replicas != 0 {
 		t.Fatal("stopped route removal started workload")
 	}
-	// Simulate capacity restoration for the independent running-route test.
-	one := int32(1)
-	dep.Spec.Replicas = &one
-	if err := c.Update(ctx, &dep); err != nil {
+	// Envtest has no Deployment controller. Supply observed generations and a
+	// matching zero-count ReplicaSet, leaving actual capacity to the Operator.
+	dep.Status.ObservedGeneration = dep.Generation
+	if err := c.Status().Update(ctx, &dep); err != nil {
+		t.Fatal(err)
+	}
+	if err := reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(ctx, client.ObjectKeyFromObject(&dep), &dep); err != nil || *dep.Spec.Replicas != 0 || len(dep.Spec.Template.Spec.Containers[0].Ports) != 0 {
+		t.Fatal("expected the worker template staged at zero", err)
+	}
+	dep.Status.ObservedGeneration = dep.Generation
+	if err := c.Status().Update(ctx, &dep); err != nil {
+		t.Fatal(err)
+	}
+	rs := &appsv1.ReplicaSet{
+		ObjectMeta: metav1.ObjectMeta{Name: "worker-target", Namespace: app.Namespace, Labels: dep.Spec.Template.Labels,
+			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(&dep, appsv1.SchemeGroupVersion.WithKind("Deployment"))}},
+		Spec: appsv1.ReplicaSetSpec{Replicas: dep.Spec.Replicas, Selector: dep.Spec.Selector.DeepCopy(), Template: *dep.Spec.Template.DeepCopy()},
+	}
+	if err := c.Create(ctx, rs); err != nil {
+		t.Fatal(err)
+	}
+	rs.Status.ObservedGeneration = rs.Generation
+	if err := c.Status().Update(ctx, rs); err != nil {
 		t.Fatal(err)
 	}
 	if err := reconcile(); err != nil {
@@ -273,8 +295,8 @@ func TestServiceReconcile(t *testing.T) {
 	if err := c.Get(ctx, key, &svc); !apierrors.IsNotFound(err) {
 		t.Fatalf("Service not removed: %v", err)
 	}
-	if err := c.Get(ctx, client.ObjectKeyFromObject(&dep), &dep); err != nil {
-		t.Fatal("workload removed")
+	if err := c.Get(ctx, client.ObjectKeyFromObject(&dep), &dep); err != nil || *dep.Spec.Replicas != 1 {
+		t.Fatal("worker did not resume at the default count", err)
 	}
 	// A delayed event after a port removal must still use the current spec.
 	if err := reconcile(); err != nil {

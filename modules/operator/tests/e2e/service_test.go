@@ -5,6 +5,7 @@ package e2e
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -59,12 +60,7 @@ func serviceFixture(t *testing.T, name string, port int64, image string) (*kuber
 	if err != nil {
 		t.Fatal(err)
 	}
-	controls := schema.GroupVersionResource{Group: apps.Group, Version: apps.Version, Resource: "applicationcontrols"}
-	control := &unstructured.Unstructured{Object: map[string]interface{}{"apiVersion": api.GroupVersion.String(), "kind": "ApplicationControl", "metadata": map[string]interface{}{"name": api.ControlName(app.GetUID()), "namespace": systemNS}, "spec": map[string]interface{}{"applicationRef": map[string]interface{}{"name": app.GetName(), "namespace": app.GetNamespace(), "uid": string(app.GetUID())}, "intent": "running"}}}
-	control, err = provision.Resource(controls).Namespace(systemNS).Create(ctx, control, metav1.CreateOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	control := provisionControl(t, provision, app, "running")
 	t.Logf("application=%s generation=%d control=%s generation=%d", app.GetUID(), app.GetGeneration(), control.GetUID(), control.GetGeneration())
 	return admin, writer, app, control
 }
@@ -245,11 +241,125 @@ func probe(t *testing.T, app *unstructured.Unstructured, name string, svc *corev
 	}
 }
 
+var lifecycleControls = schema.GroupVersionResource{Group: apps.Group, Version: apps.Version, Resource: "applicationcontrols"}
+
+func provisionControl(t *testing.T, provision dynamic.Interface, app *unstructured.Unstructured, intent string) *unstructured.Unstructured {
+	t.Helper()
+	ctx := t.Context()
+	live, err := provision.Resource(apps).Namespace(app.GetNamespace()).Get(ctx, app.GetName(), metav1.GetOptions{})
+	if err != nil || live.GetUID() != app.GetUID() || live.GetGeneration() != app.GetGeneration() || live.GetDeletionTimestamp() != nil {
+		t.Fatal("Application identity changed before provisioning", err)
+	}
+	control := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": api.GroupVersion.String(), "kind": "ApplicationControl",
+		"metadata": map[string]any{"name": api.ControlName(live.GetUID()), "namespace": systemNS},
+		"spec": map[string]any{
+			"applicationRef": map[string]any{"name": live.GetName(), "namespace": live.GetNamespace(), "uid": string(live.GetUID())},
+			"intent":         intent,
+		},
+	}}
+	created, err := provision.Resource(lifecycleControls).Namespace(systemNS).Create(ctx, control, metav1.CreateOptions{})
+	if err != nil || created.GetUID() == "" || created.GetName() != control.GetName() || !reflect.DeepEqual(created.Object["spec"], control.Object["spec"]) {
+		t.Fatal("protected control was not bound to the provisioned Application", err)
+	}
+	return created
+}
+
+func managementResource(t *testing.T, admin *kubernetes.Clientset, app *unstructured.Unstructured, roleName string) dynamic.ResourceInterface {
+	t.Helper()
+	ctx := t.Context()
+	controlName := api.ControlName(app.GetUID())
+	role := &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: roleName}, Rules: []rbacv1.PolicyRule{{APIGroups: []string{apps.Group}, Resources: []string{"applicationcontrols"}, ResourceNames: []string{controlName}, Verbs: []string{"get", "patch"}}}}
+	if _, err := admin.RbacV1().Roles(systemNS).Create(ctx, role, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	binding := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: role.Name}, RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: role.Name}, Subjects: []rbacv1.Subject{{Kind: "Group", APIGroup: rbacv1.GroupName, Name: "paas-engine:management"}}}
+	if _, err := admin.RbacV1().RoleBindings(systemNS).Create(ctx, binding, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	loading := clientcmd.NewDefaultClientConfigLoadingRules()
+	loading.ExplicitPath = os.Getenv("KUBECONFIG")
+	cfg, err := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(loading, &clientcmd.ConfigOverrides{CurrentContext: os.Getenv("TEST_CONTEXT")}).ClientConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager, err := dynamic.NewForConfig(actorConfig(t, cfg, "management"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resource := manager.Resource(lifecycleControls).Namespace(systemNS)
+	err = wait.PollUntilContextTimeout(ctx, time.Second, 30*time.Second, true, func(ctx context.Context) (bool, error) {
+		_, e := resource.Get(ctx, controlName, metav1.GetOptions{})
+		return e == nil, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resource
+}
+
+// Submit the conditional request only after two independent, authoritative
+// reads. A committed request is separate from the observed workload result.
+func patchIntent(ctx context.Context, observer, management dynamic.ResourceInterface, target, previous *unstructured.Unstructured, intent string) (*unstructured.Unstructured, error) {
+	live, err := observer.Get(ctx, target.GetName(), metav1.GetOptions{})
+	if err != nil {
+		return nil, err
+	}
+	if live == nil || live.GetKind() != "Application" || live.GetName() != target.GetName() ||
+		live.GetNamespace() != target.GetNamespace() || live.GetUID() == "" || live.GetUID() != target.GetUID() ||
+		live.GetGeneration() != target.GetGeneration() || live.GetDeletionTimestamp() != nil {
+		return nil, errors.New("Application identity changed before command")
+	}
+	name := api.ControlName(live.GetUID())
+	current, err := management.Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		return nil, err
+	}
+	if current == nil || current.GetKind() != "ApplicationControl" || current.GetNamespace() != systemNS ||
+		current.GetName() != name || current.GetUID() != previous.GetUID() || current.GetUID() == "" ||
+		current.GetResourceVersion() != previous.GetResourceVersion() || current.GetResourceVersion() == "" ||
+		current.GetDeletionTimestamp() != nil || !reflect.DeepEqual(current.Object["spec"], previous.Object["spec"]) {
+		return nil, errors.New("invalid or stale control identity")
+	}
+	ref, found, err := unstructured.NestedMap(current.Object, "spec", "applicationRef")
+	if err != nil || !found || ref["uid"] != string(live.GetUID()) || ref["name"] != live.GetName() || ref["namespace"] != live.GetNamespace() {
+		return nil, errors.New("unexpected binding")
+	}
+	if currentIntent, _, _ := unstructured.NestedString(current.Object, "spec", "intent"); currentIntent == intent {
+		return current, nil
+	}
+	return submitIntent(ctx, management, current, intent)
+}
+
+func submitIntent(ctx context.Context, management dynamic.ResourceInterface, current *unstructured.Unstructured, intent string) (*unstructured.Unstructured, error) {
+	ref, _, _ := unstructured.NestedMap(current.Object, "spec", "applicationRef")
+	patch, err := json.Marshal([]map[string]any{
+		{"op": "test", "path": "/metadata/uid", "value": current.GetUID()},
+		{"op": "test", "path": "/metadata/resourceVersion", "value": current.GetResourceVersion()},
+		{"op": "test", "path": "/spec/applicationRef", "value": ref},
+		{"op": "replace", "path": "/spec/intent", "value": intent},
+	})
+	if err != nil {
+		return nil, err
+	}
+	result, err := management.Patch(ctx, current.GetName(), types.JSONPatchType, patch, metav1.PatchOptions{})
+	if err != nil {
+		return nil, err
+	}
+	got, _, _ := unstructured.NestedString(result.Object, "spec", "intent")
+	gotRef, _, _ := unstructured.NestedMap(result.Object, "spec", "applicationRef")
+	if result.GetUID() != current.GetUID() || result.GetGeneration() <= current.GetGeneration() || got != intent || !reflect.DeepEqual(gotRef, ref) {
+		return nil, errors.New("unexpected committed control revision")
+	}
+	return result, nil
+}
+
 func TestInternalService(t *testing.T) {
 	admin, writer, app, initial := serviceFixture(t, "internal-service", 80, "nginx:latest")
 	svc := waitService(t, admin, app, 80)
 	waitEndpoints(t, admin, app, svc, 80)
-	probe(t, app, newClientPod(t, admin, app), svc, "Welcome to nginx")
+	clientPod := newClientPod(t, admin, app)
+	probe(t, app, clientPod, svc, "Welcome to nginx")
 	ctx := t.Context()
 	// Give a second project the same Application name and independent control.
 	const otherNS = "service-isolation"
@@ -286,71 +396,20 @@ func TestInternalService(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	controls := schema.GroupVersionResource{Group: apps.Group, Version: apps.Version, Resource: "applicationcontrols"}
-	otherControl := &unstructured.Unstructured{Object: map[string]interface{}{"apiVersion": api.GroupVersion.String(), "kind": "ApplicationControl", "metadata": map[string]interface{}{"name": api.ControlName(other.GetUID()), "namespace": systemNS}, "spec": map[string]interface{}{"applicationRef": map[string]interface{}{"name": other.GetName(), "namespace": other.GetNamespace(), "uid": string(other.GetUID())}, "intent": "running"}}}
-	if _, err := provision.Resource(controls).Namespace(systemNS).Create(ctx, otherControl, metav1.CreateOptions{}); err != nil {
+	other, err := writer.Resource(apps).Namespace(otherNS).Get(ctx, other.GetName(), metav1.GetOptions{})
+	if err != nil {
 		t.Fatal(err)
 	}
+	provisionControl(t, provision, other, "running")
 	otherService := waitService(t, admin, other, 80)
 	if other.GetUID() == app.GetUID() || otherService.Spec.ClusterIP == svc.Spec.ClusterIP || otherService.Spec.Selector["paas.mhmirzaei.ir/application-uid"] != string(other.GetUID()) {
 		t.Fatal("project Service identities overlap")
 	}
 	waitEndpoints(t, admin, other, otherService, 80)
 	probe(t, other, newClientPod(t, admin, other), otherService, "Welcome to nginx")
-	controlName := api.ControlName(app.GetUID())
-	role := &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: "fixture-service-manager"}, Rules: []rbacv1.PolicyRule{{APIGroups: []string{apps.Group}, Resources: []string{"applicationcontrols"}, ResourceNames: []string{controlName}, Verbs: []string{"get", "patch"}}}}
-	if _, err := admin.RbacV1().Roles(systemNS).Create(ctx, role, metav1.CreateOptions{}); err != nil {
-		t.Fatal(err)
-	}
-	binding := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: role.Name}, RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: role.Name}, Subjects: []rbacv1.Subject{{Kind: "Group", APIGroup: rbacv1.GroupName, Name: "paas-engine:management"}}}
-	if _, err := admin.RbacV1().RoleBindings(systemNS).Create(ctx, binding, metav1.CreateOptions{}); err != nil {
-		t.Fatal(err)
-	}
-	loading := clientcmd.NewDefaultClientConfigLoadingRules()
-	loading.ExplicitPath = os.Getenv("KUBECONFIG")
-	cfg, err := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(loading, &clientcmd.ConfigOverrides{CurrentContext: os.Getenv("TEST_CONTEXT")}).ClientConfig()
-	if err != nil {
-		t.Fatal(err)
-	}
-	manager, err := dynamic.NewForConfig(actorConfig(t, cfg, "management"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	resource := manager.Resource(controls).Namespace(systemNS)
-	err = wait.PollUntilContextTimeout(ctx, time.Second, 30*time.Second, true, func(ctx context.Context) (bool, error) {
-		_, e := resource.Get(ctx, controlName, metav1.GetOptions{})
-		return e == nil, nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	patchIntent := func(target, previous *unstructured.Unstructured, intent string) (*unstructured.Unstructured, error) {
-		live, err := writer.Resource(apps).Namespace(target.GetNamespace()).Get(ctx, target.GetName(), metav1.GetOptions{})
-		if err != nil || live.GetUID() != target.GetUID() || live.GetGeneration() != target.GetGeneration() || live.GetDeletionTimestamp() != nil {
-			t.Fatal("Application changed before command", err)
-		}
-		current, err := resource.Get(ctx, controlName, metav1.GetOptions{})
-		if err != nil || current.GetName() != controlName || current.GetUID() != previous.GetUID() || current.GetUID() == "" ||
-			current.GetResourceVersion() != previous.GetResourceVersion() || current.GetResourceVersion() == "" ||
-			current.GetDeletionTimestamp() != nil || !reflect.DeepEqual(current.Object["spec"], previous.Object["spec"]) {
-			t.Fatal("invalid control identity")
-		}
-		ref, found, err := unstructured.NestedMap(current.Object, "spec", "applicationRef")
-		if err != nil || !found || ref["uid"] != string(app.GetUID()) || ref["name"] != app.GetName() || ref["namespace"] != app.GetNamespace() {
-			t.Fatal("unexpected binding")
-		}
-		patch, err := json.Marshal([]map[string]any{
-			{"op": "test", "path": "/metadata/uid", "value": current.GetUID()},
-			{"op": "test", "path": "/metadata/resourceVersion", "value": current.GetResourceVersion()},
-			{"op": "test", "path": "/spec/applicationRef", "value": ref},
-			{"op": "replace", "path": "/spec/intent", "value": intent},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return resource.Patch(ctx, controlName, types.JSONPatchType, patch, metav1.PatchOptions{})
-	}
-	control, err := patchIntent(app, initial, "stopped")
+	resource := managementResource(t, admin, app, "fixture-service-manager")
+	objects := writer.Resource(apps).Namespace(app.GetNamespace())
+	control, err := patchIntent(ctx, objects, resource, app, initial, "stopped")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -472,7 +531,9 @@ func TestInternalService(t *testing.T) {
 	held := waitService(t, admin, changed, 8080)
 	sameAllocation(t, svc, held)
 	checkDrain()
-	runningControl, err := patchIntent(changed, control, "running")
+	waitLifecycle(t, objects, changed, control, "False", "True")
+	activity.Stop()
+	runningControl, err := patchIntent(ctx, objects, resource, changed, control, "running")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -481,8 +542,10 @@ func TestInternalService(t *testing.T) {
 	if beforeRepair.ResourceVersion != held.ResourceVersion {
 		t.Fatal("start rewrote the Service")
 	}
-	checkDrain()
-	// The baseline holds zero capacity. Exercise the Service watch with a
+	waitLifecycle(t, objects, changed, runningControl, "True", "False")
+	waitEndpoints(t, admin, changed, beforeRepair, 8080)
+	probe(t, changed, clientPod, beforeRepair, "old-port")
+	// Exercise the Service watch with a
 	// selector drift after the command, and require repair for the new pair.
 	services := admin.CoreV1().Services(app.GetNamespace())
 	_, err = services.Patch(ctx, svc.Name, types.MergePatchType, []byte(`{"spec":{"selector":{"app.kubernetes.io/managed-by":"fixture-drift"}},"metadata":{"annotations":{"example.test/user":"kept"}}}`), metav1.PatchOptions{})
@@ -495,9 +558,9 @@ func TestInternalService(t *testing.T) {
 	if current.Annotations["example.test/user"] != "kept" {
 		t.Fatal("selector repair lost unrelated annotation")
 	}
-	checkDrain()
+	waitEndpoints(t, admin, changed, current, 8080)
 	t.Logf("stop control=%s generation=%d start generation=%d edited application=%s generation=%d", control.GetUID(), control.GetGeneration(), runningControl.GetGeneration(), changed.GetUID(), changed.GetGeneration())
-	t.Log("selected=1 executed=1 nginx:latest internal responses, zero owned Pods, endpoint drain and retained allocation verified")
+	t.Log("selected=1 executed=1 nginx:latest internal responses, zero owned Pods, endpoint drain, retained allocation and resumed HTTP verified")
 }
 
 func TestNamedTargetPortRollout(t *testing.T) {

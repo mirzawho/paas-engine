@@ -343,6 +343,8 @@ func TestNamespaces(t *testing.T) {
 				t.Fatal(err)
 			}
 			expected = append(expected, client.ObjectKey{Namespace: app.Namespace, Name: name}, client.ObjectKey{Namespace: app.Namespace, Name: serviceName}, key, expected[1])
+			// The separate drain observation rereads the owned Deployment.
+			expected = append(expected, client.ObjectKey{Namespace: app.Namespace, Name: name})
 		}
 		// The status writer verifies the live Application and control before
 		// publishing. The existing observation makes this pass a no-op.

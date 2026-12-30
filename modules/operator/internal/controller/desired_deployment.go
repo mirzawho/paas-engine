@@ -35,7 +35,7 @@ func desiredDeployment(app *api.Application) (*appsv1.Deployment, error) {
 		policy = corev1.PullIfNotPresent
 	}
 	labels := SelectorLabels(app)
-	one, deadline, history := int32(1), int32(600), int32(3)
+	replicas, deadline, history := replicaCount(app.Spec.Replicas), int32(600), int32(3)
 	grace, automount := int64(30), false
 	surge, unavailable := intstr.FromInt32(1), intstr.FromInt32(0)
 	container := corev1.Container{Name: "app", Image: app.Spec.Image, ImagePullPolicy: policy, Resources: resources}
@@ -53,7 +53,20 @@ func desiredDeployment(app *api.Application) (*appsv1.Deployment, error) {
 		container.StartupProbe = makeProbe(app.Spec.Probe.Startup, 60)
 		container.ReadinessProbe = makeProbe(app.Spec.Probe.Readiness, 3)
 	}
-	return &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: app.Namespace}, Spec: appsv1.DeploymentSpec{Replicas: &one, Selector: &metav1.LabelSelector{MatchLabels: labels}, Strategy: appsv1.DeploymentStrategy{Type: appsv1.RollingUpdateDeploymentStrategyType, RollingUpdate: &appsv1.RollingUpdateDeployment{MaxSurge: &surge, MaxUnavailable: &unavailable}}, MinReadySeconds: 10, ProgressDeadlineSeconds: &deadline, RevisionHistoryLimit: &history, Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: SelectorLabels(app)}, Spec: corev1.PodSpec{AutomountServiceAccountToken: &automount, TerminationGracePeriodSeconds: &grace, Containers: []corev1.Container{container}}}}}, nil
+	return &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: app.Namespace},
+		Spec: appsv1.DeploymentSpec{
+			Replicas: &replicas, Selector: &metav1.LabelSelector{MatchLabels: labels},
+			Strategy: appsv1.DeploymentStrategy{Type: appsv1.RollingUpdateDeploymentStrategyType,
+				RollingUpdate: &appsv1.RollingUpdateDeployment{MaxSurge: &surge, MaxUnavailable: &unavailable}},
+			MinReadySeconds: 10, ProgressDeadlineSeconds: &deadline, RevisionHistoryLimit: &history,
+			Template: corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{Labels: SelectorLabels(app)},
+				Spec: corev1.PodSpec{AutomountServiceAccountToken: &automount, TerminationGracePeriodSeconds: &grace,
+					Containers: []corev1.Container{container}},
+			},
+		},
+	}, nil
 }
 
 // projectDeploymentSpec applies the fields managed by the baseline controller.

@@ -1,6 +1,6 @@
 # Administrative provisioning, Stop and Start
 
-This procedure describes the accepted design for a future installation. The manager can create a baseline Deployment and scale it to zero. A supported installation, verified drain and safe restart are still in development. The [Application guide](README.md) covers configuration. The [lifecycle contract](../../papers/yellow-paper.md#application-lifecycle) defines the required execution behavior.
+Use this procedure on an authorized disposable baseline installation. The manager verifies the drain before confirming Stop and prepares the current target at zero before Start. A supported installation is still in development. The [Application guide](README.md) covers configuration. The [lifecycle contract](../../papers/yellow-paper.md#application-lifecycle) defines the required execution behavior.
 
 ## Provision a new instance
 
@@ -74,14 +74,18 @@ Run the identification and request blocks in the same shell. Each read must succ
 
 ```sh
 case "$intent" in running|stopped) ;; *) exit 1 ;; esac
-patch=$(printf '%s\n' "$record" | jq -c --arg intent "$intent" '[
+if printf '%s\n' "$record" | jq -e --arg intent "$intent" '.spec.intent == $intent' >/dev/null; then
+  result=$record
+else
+  patch=$(printf '%s\n' "$record" | jq -c --arg intent "$intent" '[
   {op:"test", path:"/metadata/uid", value:.metadata.uid},
   {op:"test", path:"/metadata/resourceVersion", value:.metadata.resourceVersion},
   {op:"test", path:"/spec/applicationRef", value:.spec.applicationRef},
   {op:"replace", path:"/spec/intent", value:$intent}
 ]')
-result=$(kubectl --context "$MANAGE_CONTEXT" -n paas-engine-system patch "$resource" "$CONTROL_NAME" \
-  --type=json --patch "$patch" -o json)
+  result=$(kubectl --context "$MANAGE_CONTEXT" -n paas-engine-system patch "$resource" "$CONTROL_NAME" \
+    --type=json --patch "$patch" -o json)
+fi
 printf '%s\n' "$result" | jq -se --arg intent "$intent" --argjson previous "$record" '
   select(length == 1) | .[0] |
   select(.metadata.uid == $previous.metadata.uid and .spec.applicationRef == $previous.spec.applicationRef
@@ -107,6 +111,6 @@ printf '%s\n' "$live" | jq -se --arg uid "$APP_UID" --arg name "$APP_NAME" --arg
    observedControl:.status.observedControl, conditions:.status.conditions}'
 ```
 
-Reread the control using the management context. Compare the instance UID, current configuration generation and observed control UID and generation against the latest records. For Stop, require current `Stopped=True` and `Ready=False` conditions with the matching generations. For Start, require current `Ready=True` and workload convergence. The [termination checks](../../papers/yellow-paper.md#stopping-and-termination-evidence) distinguish a requested stop from a completed drain. If a newer request superseded the operation, follow the latest authorized intent.
+Reread the control using the management context. Compare the instance UID, current configuration generation and observed control UID and generation against the latest records. For Stop, require current `Stopped=True` and `Ready=False` conditions with the matching generations. For Start, require current `Ready=True`, `Stopped=False` and workload convergence. The [termination checks](../../papers/yellow-paper.md#stopping-and-termination-evidence) distinguish a requested stop from a completed drain. If a newer request superseded the operation, follow the latest authorized intent.
 
 Keep controls and the installation namespace during normal removal. Follow the [admission and removal ordering](../../papers/yellow-paper.md#operational-scope-and-installation). For a missing record, use the [recovery policy](../../papers/yellow-paper.md#registration-loss-and-cleanup). Never infer permission to run from a missing record or from status alone.
