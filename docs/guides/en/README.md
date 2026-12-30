@@ -2,7 +2,7 @@
 
 ## Can I install PaaS Engine?
 
-PaaS Engine is still in development. The manager can run a single replica with an explicit running control. Safe restart and full readiness reporting are still in development. There is no release or supported installation. The examples below explain the intended interface. You can read them without a Kubernetes cluster.
+PaaS Engine is still in development. The manager can run a single replica with an explicit running control. The [internal web example](../../../modules/operator/config/samples/application-internal.yaml) declares port 80 for nginx. A provisioner must also create its protected control. The Service uses the named container port and is reachable inside the cluster. An application must actually listen on its declared port. Safe restart and full readiness reporting are still in development. There is no release or supported installation. The examples below explain the intended interface. You can read them without a Kubernetes cluster.
 
 ## What would I need to run an application?
 

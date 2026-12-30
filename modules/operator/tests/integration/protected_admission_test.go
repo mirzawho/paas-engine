@@ -71,6 +71,9 @@ func startAdmission(t *testing.T, ctx context.Context) admissionClients {
 	t.Helper()
 	env, cfg, kube := startAPI(t, "../../config/crd/bases")
 	scheme := runtime.NewScheme()
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
 	if err := appsv1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
@@ -206,7 +209,11 @@ func startAdmission(t *testing.T, ctx context.Context) admissionClients {
 			APIGroups: []string{api.GroupVersion.Group}, Resources: []string{resource}, Verbs: verbs,
 		}}}
 		if name == "operator" && ns == "admission-test" {
-			role.Rules = append(role.Rules, rbacv1.PolicyRule{APIGroups: []string{"apps"}, Resources: []string{"deployments"}, Verbs: []string{"get", "list", "watch", "create", "patch", "update", "delete"}})
+			verbs := []string{"get", "list", "watch", "create", "patch", "update", "delete"}
+			role.Rules = append(role.Rules,
+				rbacv1.PolicyRule{APIGroups: []string{"apps"}, Resources: []string{"deployments"}, Verbs: verbs},
+				rbacv1.PolicyRule{APIGroups: []string{""}, Resources: []string{"services"}, Verbs: verbs},
+			)
 		}
 		if _, err := kube.RbacV1().Roles(ns).Create(ctx, role, metav1.CreateOptions{}); err != nil {
 			t.Fatal(err)

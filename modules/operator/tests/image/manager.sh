@@ -63,6 +63,13 @@ test "$(kubectl --kubeconfig "$KUBECONFIG" config current-context)" = "kind-$clu
 k wait --for=condition=Ready node --all --timeout=90s
 k get nodes -o json | jq -e --arg arch "$ARCH" 'all(.items[]; .status.nodeInfo.architecture == $arch and .status.nodeInfo.kubeletVersion == "v1.37.0")'
 kind load docker-image "$IMAGE" --name "$cluster"
+# Only the disposable cluster receives this pinned nginx test image.
+# Its two listeners exercise a real named-port rollout without app commands.
+docker build --tag paas-engine/nginx-fixture:ports - <<'DOCKERFILE'
+FROM nginx@sha256:3365b0811db5367912f2591c660ec6b4ec3795f3a9e02f675104d1bd25bbb652
+RUN printf '%s\n' 'server { listen 8080; location / { return 200 "old-port"; } }' 'server { listen 9090; location / { return 200 "new-port"; } }' > /etc/nginx/conf.d/default.conf
+DOCKERFILE
+kind load docker-image paas-engine/nginx-fixture:ports --name "$cluster"
 docker build -t paas-engine/probe-fixture:v1 tests/e2e/probe-fixture
 kind load docker-image paas-engine/probe-fixture:v1 --name "$cluster"
 k create namespace "$ns"

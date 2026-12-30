@@ -136,6 +136,12 @@ func DeleteOwnedChild(ctx context.Context, c client.Client, reader client.Reader
 	if err := reader.Get(ctx, client.ObjectKeyFromObject(prototype), current); err != nil {
 		return client.IgnoreNotFound(err)
 	}
+	return client.IgnoreNotFound(deleteReadChild(ctx, c, app, current))
+}
+
+// Use the exact object that was read before the caller checked its target.
+// A second GET here would reopen the window for a superseding intent.
+func deleteReadChild(ctx context.Context, c client.Client, app *api.Application, current client.Object) error {
 	if err := VerifyOwned(current, app); err != nil {
 		return err
 	}
@@ -143,7 +149,7 @@ func DeleteOwnedChild(ctx context.Context, c client.Client, reader client.Reader
 	if uid == "" || rv == "" {
 		return conflict(current, "MissingIdentity")
 	}
-	return client.IgnoreNotFound(c.Delete(ctx, current, client.Preconditions{UID: &uid, ResourceVersion: &rv}))
+	return c.Delete(ctx, current, client.Preconditions{UID: &uid, ResourceVersion: &rv})
 }
 
 // VerifyControl checks the canonical protected binding without owner references.

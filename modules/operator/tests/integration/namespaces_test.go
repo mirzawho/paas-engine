@@ -127,8 +127,13 @@ func observeControl(t *testing.T, ctx context.Context, mgr ctrl.Manager, app *ap
 			t.Fatal(err)
 		}
 		deploymentKey := client.ObjectKey{Namespace: app.Namespace, Name: name}
+		serviceName, err := controller.ResourceName(app.Name, "service")
+		if err != nil {
+			t.Fatal(err)
+		}
+		serviceKey := client.ObjectKey{Namespace: app.Namespace, Name: serviceName}
 		for _, key := range recorder.keys[len(expected):] {
-			if key != expected[0] && key != expected[1] && key != deploymentKey {
+			if key != expected[0] && key != expected[1] && key != deploymentKey && key != serviceKey {
 				t.Fatalf("unexpected workload read %v", key)
 			}
 		}
@@ -294,12 +299,16 @@ func TestNamespaces(t *testing.T) {
 		}
 		expected := []client.ObjectKey{key, {Namespace: api.SystemNamespace, Name: api.ControlName(app.UID)}}
 		if app.UID == stopped.Spec.ApplicationRef.UID {
-			// A stopped control checks only its own Deployment for a drain.
+			// A stopped control checks only its own Deployment and route.
 			name, err := controller.ResourceName(app.Name, "deployment")
 			if err != nil {
 				t.Fatal(err)
 			}
-			expected = append(expected, client.ObjectKey{Namespace: app.Namespace, Name: name})
+			serviceName, err := controller.ResourceName(app.Name, "service")
+			if err != nil {
+				t.Fatal(err)
+			}
+			expected = append(expected, client.ObjectKey{Namespace: app.Namespace, Name: name}, client.ObjectKey{Namespace: app.Namespace, Name: serviceName}, key, expected[1])
 		}
 		if !slices.Equal(recorder.keys, expected) {
 			t.Fatalf("reconciliation of %v read %v, want %v", key, recorder.keys, expected)
