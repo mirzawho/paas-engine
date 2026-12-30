@@ -3,7 +3,6 @@ package controller
 import (
 	"context"
 	"errors"
-	"fmt"
 
 	api "github.com/mirzawho/paas-engine/modules/operator/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
@@ -73,10 +72,13 @@ func (r *ApplicationReconciler) applyService(ctx context.Context, app *api.Appli
 			}
 			return false, serviceFailure("ReadFailed", err)
 		}
+		if current.DeletionTimestamp != nil {
+			return false, errTargetChanged
+		}
 		if err := r.verifyTarget(ctx, app, control); err != nil {
 			return false, err
 		}
-		err = DeleteOwnedChild(ctx, r.Client, r.Reader, app, &current)
+		err = deleteReadChild(ctx, r.Client, app, &current)
 		if apierrors.IsConflict(err) || apierrors.IsNotFound(err) {
 			return false, errTargetChanged
 		}
@@ -127,5 +129,5 @@ func (r *ApplicationReconciler) applyService(ctx context.Context, app *api.Appli
 		}
 		return true, nil
 	}
-	return false, fmt.Errorf("Service: UpdateRetriesExhausted")
+	return false, &serviceError{reason: "UpdateRetriesExhausted"}
 }

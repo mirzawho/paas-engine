@@ -25,11 +25,16 @@ import (
 type serviceReadRace struct {
 	client.Reader
 	after func()
+	reads int
 }
 
 func (r *serviceReadRace) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 	err := r.Reader.Get(ctx, key, obj, opts...)
-	if _, ok := obj.(*corev1.Service); ok && r.after != nil {
+	if _, ok := obj.(*corev1.Service); !ok {
+		return err
+	}
+	r.reads++
+	if r.after != nil {
 		after := r.after
 		r.after = nil
 		after()
@@ -198,6 +203,26 @@ func TestServiceReconcile(t *testing.T) {
 	if err := c.Get(ctx, key, &svc); err != nil || svc.Spec.ClusterIP != allocated.Spec.ClusterIP {
 		t.Fatal("restart hold lost Service")
 	}
+	// A port restored after the live child read must prevent deletion. Only
+	// the verified child may be used for the conditional delete.
+	app.Spec.Port = nil
+	if err := c.Update(ctx, &app); err != nil {
+		t.Fatal(err)
+	}
+	r.Reader = &serviceReadRace{Reader: c, after: func() {
+		app.Spec.Port = &port
+		if err := c.Update(ctx, &app); err != nil {
+			t.Fatal(err)
+		}
+	}}
+	result, err = r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(&app)})
+	r.Reader = c
+	if err != nil || result.RequeueAfter <= 0 {
+		t.Fatalf("superseded removal was accepted: %v, %v", result, err)
+	}
+	if err := c.Get(ctx, key, &svc); err != nil || svc.UID != allocated.UID || svc.ResourceVersion != version {
+		t.Fatal("superseded removal changed the Service")
+	}
 	// An explicit port removal also applies while stopped. Only the route
 	// is deleted, and the workload remains at zero.
 	control.Spec.Intent = api.IntentStopped
@@ -208,8 +233,14 @@ func TestServiceReconcile(t *testing.T) {
 	if err := c.Update(ctx, &app); err != nil {
 		t.Fatal(err)
 	}
+	removal := &serviceReadRace{Reader: c}
+	r.Reader = removal
 	if err := reconcile(); err != nil {
 		t.Fatal(err)
+	}
+	r.Reader = c
+	if removal.reads != 1 {
+		t.Fatalf("expected one verified Service read before deletion, got %d", removal.reads)
 	}
 	if err := c.Get(ctx, key, &svc); !apierrors.IsNotFound(err) {
 		t.Fatal("stopped route was not removed")

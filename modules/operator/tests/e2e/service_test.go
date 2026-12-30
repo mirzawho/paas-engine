@@ -354,10 +354,16 @@ func TestInternalService(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	depName, _ := operator.ResourceName(app.GetName(), "deployment")
-	err = wait.PollUntilContextTimeout(ctx, time.Second, 5*time.Minute, true, func(ctx context.Context) (bool, error) {
+	depName, err := operator.ResourceName(app.GetName(), "deployment")
+	if err != nil {
+		t.Fatal(err)
+	}
+	drained := func(ctx context.Context) (bool, error) {
 		d, e := admin.AppsV1().Deployments(app.GetNamespace()).Get(ctx, depName, metav1.GetOptions{})
-		if e != nil || d.Spec.Replicas == nil || *d.Spec.Replicas != 0 || d.Status.Replicas != 0 || d.Status.ObservedGeneration != d.Generation {
+		if e != nil {
+			return false, e
+		}
+		if !metav1.IsControlledBy(d, app) || d.Spec.Replicas == nil || *d.Spec.Replicas != 0 || d.Status.Replicas != 0 || d.Status.ObservedGeneration != d.Generation {
 			return false, nil
 		}
 		selector := metav1.FormatLabelSelector(d.Spec.Selector)
@@ -382,6 +388,9 @@ func TestInternalService(t *testing.T) {
 			return false, nil
 		}
 		for _, slice := range slices.Items {
+			if !metav1.IsControlledBy(&slice, svc) {
+				return false, fmt.Errorf("unexpected EndpointSlice owner")
+			}
 			for _, ep := range slice.Endpoints {
 				if ep.Conditions.Ready == nil || *ep.Conditions.Ready {
 					return false, nil
@@ -389,7 +398,8 @@ func TestInternalService(t *testing.T) {
 			}
 		}
 		return true, nil
-	})
+	}
+	err = wait.PollUntilContextTimeout(ctx, time.Second, 5*time.Minute, true, drained)
 	if err != nil {
 		t.Fatalf("stop did not drain endpoints: %v", err)
 	}
@@ -397,6 +407,31 @@ func TestInternalService(t *testing.T) {
 	sameAllocation(t, svc, stopped)
 	if svc.ResourceVersion != stopped.ResourceVersion {
 		t.Fatal("stop rewrote the Service")
+	}
+	// Observe activity between the drain snapshots, including a Pod that
+	// might be created and removed before the next list.
+	pods := admin.CoreV1().Pods(app.GetNamespace())
+	options := metav1.ListOptions{LabelSelector: labels.SelectorFromSet(svc.Spec.Selector).String()}
+	empty, err := pods.List(ctx, options)
+	if err != nil || len(empty.Items) != 0 || empty.ResourceVersion == "" {
+		t.Fatal("missing empty Pod list after drain", err)
+	}
+	options.ResourceVersion = empty.ResourceVersion
+	activity, err := pods.Watch(ctx, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer activity.Stop()
+	checkDrain := func() {
+		t.Helper()
+		if ok, err := drained(ctx); err != nil || !ok {
+			t.Fatal("workload no longer drained", err)
+		}
+		select {
+		case event, open := <-activity.ResultChan():
+			t.Fatalf("unexpected Pod activity or closed watch: type=%s open=%t", event.Type, open)
+		default:
+		}
 	}
 	changed, err := writer.Resource(apps).Namespace(app.GetNamespace()).Patch(ctx, app.GetName(), types.MergePatchType, []byte(`{"spec":{"image":"paas-engine/nginx-fixture:ports","port":8080}}`), metav1.PatchOptions{})
 	if err != nil {
@@ -434,15 +469,19 @@ func TestInternalService(t *testing.T) {
 		}
 	}
 	waitServiceObservation(control)
-	sameAllocation(t, svc, waitService(t, admin, changed, 8080))
-	held, err := admin.AppsV1().Deployments(app.GetNamespace()).Get(ctx, depName, metav1.GetOptions{})
-	if err != nil || held.Spec.Replicas == nil || *held.Spec.Replicas != 0 || held.Status.Replicas != 0 {
-		t.Fatal("stopped edit activated the workload")
-	}
+	held := waitService(t, admin, changed, 8080)
+	sameAllocation(t, svc, held)
+	checkDrain()
 	runningControl, err := patchIntent(changed, control, "running")
 	if err != nil {
 		t.Fatal(err)
 	}
+	beforeRepair := waitService(t, admin, changed, 8080)
+	sameAllocation(t, held, beforeRepair)
+	if beforeRepair.ResourceVersion != held.ResourceVersion {
+		t.Fatal("start rewrote the Service")
+	}
+	checkDrain()
 	// The baseline holds zero capacity. Exercise the Service watch with a
 	// selector drift after the command, and require repair for the new pair.
 	services := admin.CoreV1().Services(app.GetNamespace())
@@ -456,10 +495,7 @@ func TestInternalService(t *testing.T) {
 	if current.Annotations["example.test/user"] != "kept" {
 		t.Fatal("selector repair lost unrelated annotation")
 	}
-	d, err := admin.AppsV1().Deployments(app.GetNamespace()).Get(ctx, depName, metav1.GetOptions{})
-	if err != nil || d.Spec.Replicas == nil || *d.Spec.Replicas != 0 {
-		t.Fatal("stopped workload reactivated")
-	}
+	checkDrain()
 	t.Logf("stop control=%s generation=%d start generation=%d edited application=%s generation=%d", control.GetUID(), control.GetGeneration(), runningControl.GetGeneration(), changed.GetUID(), changed.GetGeneration())
 	t.Log("selected=1 executed=1 nginx:latest internal responses, zero owned Pods, endpoint drain and retained allocation verified")
 }
