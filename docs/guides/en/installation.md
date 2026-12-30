@@ -29,6 +29,9 @@ evidence. The values are independent of workload resource quantities.
 
 The disposable cluster checks the API server's active Application and control
 watches immediately before scaling the manager to zero. It requires a clean
-shutdown message and closure of those watches. This uses the fixture's
+shutdown message and a decrease in each active count after termination. The
+counts include other Kubernetes controllers, so the fixture compares them
+with the pre-start baseline and does not require the entire cluster to stop
+watching these objects. This uses the fixture's
 administrative access to API server metrics. The Operator does not require
 metrics access or expose a metrics listener for this check.

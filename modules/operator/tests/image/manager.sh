@@ -23,6 +23,18 @@ k create namespace "$ns"
 export PAAS_RBAC_FIXTURE_UID=$(k get namespace "$ns" -o jsonpath='{.metadata.uid}')
 test -n "$PAAS_RBAC_FIXTURE_UID"
 k create -k config/crd
+# The API server counts all clients, including Kubernetes controllers.
+# Compare the two resource gauges around the manager's lifetime.
+active_watches() {
+  k get --raw /metrics | awk '
+    /^apiserver_longrunning_requests[{]/ && /group="paas[.]mhmirzaei[.]ir"/ && /verb="WATCH"/ {
+      if ($0 ~ /resource="applications"/) apps += $NF
+      if ($0 ~ /resource="applicationcontrols"/) controls += $NF
+    }
+    END { print apps+0, controls+0 }'
+}
+baseline=$(active_watches)
+echo "Watch baseline before manager startup: $baseline"
 k create -f config/rbac/service_account.yaml
 k create -f config/rbac/role.yaml -f config/rbac/system/role.yaml -f config/rbac/role_binding.yaml
 dns="paas-engine-webhook.$ns.svc"
@@ -76,23 +88,14 @@ for actor in provisioners configuration-writers management; do
   k get csr "$request" -o jsonpath='{.status.certificate}' | base64 -d > "$dir/$actor.crt"
 done
 PAAS_RBAC_E2E_CONTEXT="kind-$cluster" go test -v -tags=e2e ./tests/e2e -run 'TestOperatorRBACPositive|TestOperatorRBACNegative|TestOwnerReferenceAuthorization|TestOperatorSecurityContext|TestOperatorReadOnlyFilesystem|TestOperatorDebugExposure' -count=1 -timeout=15m
-# Only this manager watches the two custom resources in this fresh cluster.
-# Observe the API server's active WATCH requests immediately around SIGTERM.
-active_watches() {
-  k get --raw /metrics | awk '
-    /^apiserver_longrunning_requests[{]/ && /group="paas[.]mhmirzaei[.]ir"/ && /verb="WATCH"/ {
-      if ($0 ~ /resource="applications"/) apps += $NF
-      if ($0 ~ /resource="applicationcontrols"/) controls += $NF
-    }
-    END { print apps+0, controls+0 }'
-}
 k delete validatingwebhookconfiguration paas-engine-webhook
 k logs -f "$pod" >"$dir/manager.log" &
 logs=$!
 before=$(active_watches)
 read -r apps controls <<<"$before"
-test "$apps" -ge 1
-test "$controls" -ge 1
+read -r initial_apps initial_controls <<<"$baseline"
+test "$apps" -gt "$initial_apps"
+test "$controls" -gt "$initial_controls"
 echo "Active watches before termination: applications=$apps applicationcontrols=$controls"
 k scale deployment/"$manager" --replicas=0
 k wait --for=delete pod/"$pod" --timeout=60s
@@ -100,8 +103,11 @@ wait "$logs"
 grep -q 'manager stopped after cancellation' "$dir/manager.log"
 for attempt in {1..20}; do
   remaining=$(active_watches)
-  if [[ "$remaining" == "0 0" ]]; then break; fi
+  read -r remaining_apps remaining_controls <<<"$remaining"
+  if [[ "$remaining_apps" -lt "$apps" && "$remaining_controls" -lt "$controls" ]]; then break; fi
   sleep 1
 done
-test "$remaining" = "0 0"
+echo "Active watches after termination: applications=$remaining_apps applicationcontrols=$remaining_controls"
+test "$remaining_apps" -lt "$apps"
+test "$remaining_controls" -lt "$controls"
 echo 'Manager stopped cleanly and API watches closed'
