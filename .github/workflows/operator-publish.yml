@@ -183,6 +183,7 @@ jobs:
         run: |
           versions=$(make -s dev-versions)
           go install "$(grep '^sigs.k8s.io/kind@' <<<"$versions")"
-          export NODE_IMAGE=$(grep '^kindest/node:' <<<"$versions")
-          export BUILD_DATE=$(TZ=UTC git show -s --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ HEAD)
+          NODE_IMAGE=$(grep '^kindest/node:' <<<"$versions")
+          BUILD_DATE=$(TZ=UTC git show -s --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ HEAD)
+          export NODE_IMAGE BUILD_DATE
           bash tests/image/manager.sh

@@ -115,7 +115,8 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GIT_COMMIT"
           test "$(docker version -f '{{.Server.Arch}}')" = "$ARCH"
           test "$(go env GOARCH)" = "$ARCH"
-          export BUILD_DATE=$(TZ=UTC git show -s --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ HEAD)
+          BUILD_DATE=$(TZ=UTC git show -s --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ HEAD)
+          export BUILD_DATE
           echo "BUILD_DATE=$BUILD_DATE" >> "$GITHUB_ENV"
           grep '^FROM ' Dockerfile
           make docker-build
@@ -170,7 +171,8 @@ jobs:
         run: |
           versions=$(make -s dev-versions)
           go install "$(grep '^sigs.k8s.io/kind@' <<<"$versions")"
-          export NODE_IMAGE=$(grep '^kindest/node:' <<<"$versions")
+          NODE_IMAGE=$(grep '^kindest/node:' <<<"$versions")
+          export NODE_IMAGE
           bash tests/image/manager.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.event_name == 'pull_request'
