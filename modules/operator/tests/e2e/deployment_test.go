@@ -4,7 +4,6 @@ package e2e
 
 import (
 	"context"
-	"encoding/json"
 	"reflect"
 	"strings"
 	"testing"
@@ -127,11 +126,7 @@ func TestDeploymentLifecycle(t *testing.T) {
 				return false, e
 			}
 			for _, line := range strings.Split(string(data), "\n") {
-				var record struct {
-					Msg, Namespace, Application string
-					Generation                  int64
-				}
-				if json.Unmarshal([]byte(line), &record) == nil && record.Msg == message && record.Namespace == target.GetNamespace() && record.Application == target.GetName() && record.Generation == target.GetGeneration() {
+				if matchesReconciliation(line, target, message) {
 					return true, nil
 				}
 			}
