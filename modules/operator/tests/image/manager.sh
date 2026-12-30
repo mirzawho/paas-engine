@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run only on a fresh native CI runner. This fixture has no Application writers.
+# Run only on a fresh native CI runner. This fixture uses temporary RBAC identities.
 set -euo pipefail
 umask 077
 dir=$(mktemp -d)
@@ -20,6 +20,8 @@ k wait --for=condition=Ready node --all --timeout=90s
 k get nodes -o json | jq -e --arg arch "$ARCH" 'all(.items[]; .status.nodeInfo.architecture == $arch and .status.nodeInfo.kubeletVersion == "v1.37.0")'
 kind load docker-image "$IMAGE" --name "$cluster"
 k create namespace "$ns"
+export PAAS_RBAC_FIXTURE_UID=$(k get namespace "$ns" -o jsonpath='{.metadata.uid}')
+test -n "$PAAS_RBAC_FIXTURE_UID"
 k create -k config/crd
 k create -f config/rbac/service_account.yaml
 k create -f config/rbac/role.yaml -f config/rbac/system/role.yaml -f config/rbac/role_binding.yaml
@@ -59,6 +61,8 @@ kubectl --kubeconfig "$KUBECONFIG" --context "kind-$cluster" -n project-demo cre
 kubectl --kubeconfig "$KUBECONFIG" --context "kind-$cluster" -n project-demo create rolebinding admission-provisioner --role=admission-provisioner --group=paas-engine:provisioners
 k create role admission-provisioner --verb=create,get --resource=applicationcontrols.paas.mhmirzaei.ir
 k create rolebinding admission-provisioner --role=admission-provisioner --group=paas-engine:provisioners
+kubectl --kubeconfig "$KUBECONFIG" --context "kind-$cluster" -n project-demo create role admission-writer --verb=get,patch --resource=applications.paas.mhmirzaei.ir
+kubectl --kubeconfig "$KUBECONFIG" --context "kind-$cluster" -n project-demo create rolebinding admission-writer --role=admission-writer --group=paas-engine:configuration-writers
 PAAS_RBAC_E2E_CONTEXT="kind-$cluster" go test -tags=e2e ./tests/e2e -run 'TestOperatorRBACPositive|TestOperatorRBACNegative|TestOwnerReferenceAuthorization' -count=1 -timeout=15m
 k delete validatingwebhookconfiguration paas-engine-webhook
 k logs -f "$pod" >"$dir/manager.log" &

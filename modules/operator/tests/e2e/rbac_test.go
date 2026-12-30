@@ -42,7 +42,9 @@ var apps = schema.GroupVersionResource{Group: "paas.mhmirzaei.ir", Version: "v1a
 func clients(t *testing.T) (*kubernetes.Clientset, *kubernetes.Clientset, dynamic.Interface, dynamic.Interface) {
 	t.Helper()
 	name := os.Getenv("PAAS_RBAC_E2E_CONTEXT")
-	if !strings.HasPrefix(name, "kind-image-") || os.Getenv("KUBECONFIG") == "" {
+	run, attempt := os.Getenv("GITHUB_RUN_ID"), os.Getenv("GITHUB_RUN_ATTEMPT")
+	uid := os.Getenv("PAAS_RBAC_FIXTURE_UID")
+	if os.Getenv("GITHUB_ACTIONS") != "true" || run == "" || attempt == "" || uid == "" || name != "kind-image-"+run+"-"+attempt || os.Getenv("KUBECONFIG") == "" {
 		t.Fatal("explicit disposable image fixture context required")
 	}
 	loading := clientcmd.NewDefaultClientConfigLoadingRules()
@@ -63,6 +65,10 @@ func clients(t *testing.T) (*kubernetes.Clientset, *kubernetes.Clientset, dynami
 	admin, err := kubernetes.NewForConfig(cfg)
 	if err != nil {
 		t.Fatal("create fixture client")
+	}
+	ns, err := admin.CoreV1().Namespaces().Get(t.Context(), systemNS, metav1.GetOptions{})
+	if err != nil || string(ns.UID) != uid {
+		t.Fatal("fixture namespace UID does not match the freshly provisioned cluster")
 	}
 	token, err := admin.CoreV1().ServiceAccounts(systemNS).CreateToken(context.Background(), serviceAccount, &authenticationv1.TokenRequest{Spec: authenticationv1.TokenRequestSpec{ExpirationSeconds: ptr(int64(600))}}, metav1.CreateOptions{})
 	if err != nil {
@@ -102,7 +108,7 @@ func review(t *testing.T, operator *kubernetes.Clientset, group, resource, sub, 
 }
 
 func TestOperatorRBACPositive(t *testing.T) {
-	admin, op, _, provision := clients(t)
+	admin, op, operator, provision := clients(t)
 	if _, err := admin.CoreV1().Namespaces().Create(t.Context(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "rbac-new"}}, metav1.CreateOptions{}); err != nil {
 		t.Fatal("create new project fixture")
 	}
@@ -134,8 +140,24 @@ func TestOperatorRBACPositive(t *testing.T) {
 	if _, err := op.CoreV1().Pods("project-demo").List(context.Background(), metav1.ListOptions{}); err != nil {
 		t.Fatal("operator pod observation failed")
 	}
-	testUserRoles(t, admin)
-	testManagementAdmission(t, admin, provision)
+	controlName := testManagementAdmission(t, admin, provision)
+	controls := schema.GroupVersionResource{Group: apps.Group, Version: apps.Version, Resource: "applicationcontrols"}
+	resource := operator.Resource(controls).Namespace(systemNS)
+	stored, err := resource.Get(t.Context(), controlName, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal("operator read of control denied")
+	}
+	if _, err := resource.Patch(t.Context(), controlName, types.MergePatchType, []byte(`{"spec":{"intent":"stopped"}}`), metav1.PatchOptions{}); !apierrors.IsForbidden(err) {
+		t.Fatal("operator could patch intent")
+	}
+	if _, err := resource.Create(t.Context(), stored, metav1.CreateOptions{}); !apierrors.IsForbidden(err) {
+		t.Fatal("operator could create control")
+	}
+	if _, err := resource.Patch(t.Context(), controlName, types.MergePatchType, []byte(`{}`), metav1.PatchOptions{}, "status"); !apierrors.IsForbidden(err) {
+		t.Fatal("operator could write control status")
+	}
+	testUserRoles(t, admin, controlName)
+	testWriterAdmission(t, provision, controlName)
 	testOrphanCleanup(t, admin, provision)
 }
 
@@ -186,7 +208,7 @@ func testOrphanCleanup(t *testing.T, admin *kubernetes.Clientset, provision dyna
 	}
 }
 
-func testManagementAdmission(t *testing.T, admin *kubernetes.Clientset, provision dynamic.Interface) {
+func testManagementAdmission(t *testing.T, admin *kubernetes.Clientset, provision dynamic.Interface) string {
 	t.Helper()
 	ctx := context.Background()
 	app := createApplication(t, provision, "rbac-admission")
@@ -234,11 +256,44 @@ func testManagementAdmission(t *testing.T, admin *kubernetes.Clientset, provisio
 	if _, err := resource.Patch(ctx, name, types.MergePatchType, []byte(`{"spec":{"intent":"running"}}`), metav1.PatchOptions{}); err != nil {
 		t.Fatal("management intent admission failed")
 	}
+	return name
 }
 
 // Test-only ServiceAccounts provide distinct short-lived credentials for the
 // RBAC boundary. Admission group enforcement is a separate concern.
-func testUserRoles(t *testing.T, admin *kubernetes.Clientset) {
+func testWriterAdmission(t *testing.T, provision dynamic.Interface, controlName string) {
+	t.Helper()
+	ctx := t.Context()
+	app := createApplication(t, provision, "rbac-writer")
+	loading := clientcmd.NewDefaultClientConfigLoadingRules()
+	loading.ExplicitPath = os.Getenv("KUBECONFIG")
+	cfg, err := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(loading, &clientcmd.ConfigOverrides{CurrentContext: os.Getenv("PAAS_RBAC_E2E_CONTEXT")}).ClientConfig()
+	if err != nil {
+		t.Fatal("load fixture configuration")
+	}
+	cfg.Impersonate = rest.ImpersonationConfig{UserName: "fixture-admission-writer", Groups: []string{"paas-engine:configuration-writers"}}
+	writer, err := dynamic.NewForConfig(cfg)
+	if err != nil {
+		t.Fatal("create writer fixture")
+	}
+	if _, err := writer.Resource(apps).Namespace(app.GetNamespace()).Patch(ctx, app.GetName(), types.MergePatchType, []byte(`{"spec":{"image":"nginx:edited"}}`), metav1.PatchOptions{}); err != nil {
+		t.Fatal("writer configuration patch denied")
+	}
+	candidate := app.DeepCopy()
+	candidate.SetName("fixture-writer-create")
+	candidate.SetUID("")
+	candidate.SetResourceVersion("")
+	candidate.SetManagedFields(nil)
+	if _, err := writer.Resource(apps).Namespace(app.GetNamespace()).Create(ctx, candidate, metav1.CreateOptions{}); !apierrors.IsForbidden(err) {
+		t.Fatal("writer could create application")
+	}
+	controls := schema.GroupVersionResource{Group: apps.Group, Version: apps.Version, Resource: "applicationcontrols"}
+	if _, err := writer.Resource(controls).Namespace(systemNS).Get(ctx, controlName, metav1.GetOptions{}); !apierrors.IsForbidden(err) {
+		t.Fatal("configuration group could read control")
+	}
+}
+
+func testUserRoles(t *testing.T, admin *kubernetes.Clientset, controlName string) {
 	t.Helper()
 	ctx := context.Background()
 	loading := clientcmd.NewDefaultClientConfigLoadingRules()
@@ -251,8 +306,8 @@ func testUserRoles(t *testing.T, admin *kubernetes.Clientset) {
 		name, namespace string
 		rules           []rbacv1.PolicyRule
 	}{
-		{"fixture-writer", "project-demo", []rbacv1.PolicyRule{{APIGroups: []string{apps.Group}, Resources: []string{"applications"}, Verbs: []string{"get", "patch", "update"}}}},
-		{"fixture-manager", systemNS, []rbacv1.PolicyRule{{APIGroups: []string{apps.Group}, Resources: []string{"applicationcontrols"}, ResourceNames: []string{"fixture-control"}, Verbs: []string{"get", "patch"}}}},
+		{"fixture-writer", "project-demo", []rbacv1.PolicyRule{{APIGroups: []string{apps.Group}, Resources: []string{"applications"}, Verbs: []string{"get", "patch"}}}},
+		{"fixture-manager", systemNS, []rbacv1.PolicyRule{{APIGroups: []string{apps.Group}, Resources: []string{"applicationcontrols"}, ResourceNames: []string{controlName}, Verbs: []string{"get", "patch"}}}},
 		{"fixture-provisioner", "project-demo", []rbacv1.PolicyRule{{APIGroups: []string{apps.Group}, Resources: []string{"applications"}, Verbs: []string{"create", "get"}}}},
 	} {
 		_, err := admin.CoreV1().ServiceAccounts(identity.namespace).Create(ctx, &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: identity.name}}, metav1.CreateOptions{})
@@ -289,13 +344,63 @@ func testUserRoles(t *testing.T, admin *kubernetes.Clientset) {
 		}
 		switch identity.name {
 		case "fixture-writer":
+			review(t, user, apps.Group, apps.Resource, "", "get", identity.namespace, "", true)
+			review(t, user, apps.Group, "applicationcontrols", "", "get", systemNS, controlName, false)
+			review(t, user, apps.Group, "applicationcontrols", "", "patch", systemNS, controlName, false)
+			writer, err := dynamic.NewForConfig(userConfig)
+			if err != nil {
+				t.Fatal("create writer client")
+			}
+			controls := schema.GroupVersionResource{Group: apps.Group, Version: apps.Version, Resource: "applicationcontrols"}
+			if _, err := writer.Resource(controls).Namespace(systemNS).Get(ctx, controlName, metav1.GetOptions{}); !apierrors.IsForbidden(err) {
+				t.Fatal("writer could read protected control")
+			}
+			if _, err := writer.Resource(controls).Namespace(systemNS).Patch(ctx, controlName, types.MergePatchType, []byte(`{"spec":{"intent":"stopped"}}`), metav1.PatchOptions{}); !apierrors.IsForbidden(err) {
+				t.Fatal("writer could patch protected control")
+			}
+			app, err := writer.Resource(apps).Namespace("project-demo").Get(ctx, "rbac-admission", metav1.GetOptions{})
+			if err != nil {
+				t.Fatal("read application as writer")
+			}
+			if _, err := writer.Resource(apps).Namespace("project-demo").Update(ctx, app, metav1.UpdateOptions{}); !apierrors.IsForbidden(err) {
+				t.Fatal("writer could replace Application")
+			}
+			if err := writer.Resource(apps).Namespace("project-demo").Delete(ctx, app.GetName(), metav1.DeleteOptions{}); !apierrors.IsForbidden(err) {
+				t.Fatal("writer could delete Application")
+			}
+			if _, err := writer.Resource(apps).Namespace("project-demo").Patch(ctx, app.GetName(), types.MergePatchType, []byte(`{"status":{"observedGeneration":1}}`), metav1.PatchOptions{}, "status"); !apierrors.IsForbidden(err) {
+				t.Fatal("writer could patch status")
+			}
+			if _, err := user.AppsV1().Deployments("project-demo").Patch(ctx, "rbac-owned", types.MergePatchType, []byte(`{}`), metav1.PatchOptions{}); !apierrors.IsForbidden(err) {
+				t.Fatal("writer could patch workload")
+			}
 			review(t, user, apps.Group, apps.Resource, "", "patch", identity.namespace, "", true)
-			for _, c := range []struct{ g, r, sub, v string }{{apps.Group, apps.Resource, "", "create"}, {apps.Group, apps.Resource, "", "delete"}, {apps.Group, apps.Resource, "status", "patch"}, {apps.Group, "applicationcontrols", "", "patch"}, {"apps", "deployments", "", "patch"}} {
+			for _, c := range []struct{ g, r, sub, v string }{{apps.Group, apps.Resource, "", "create"}, {apps.Group, apps.Resource, "", "delete"}, {apps.Group, apps.Resource, "status", "patch"}, {apps.Group, "applicationcontrols", "", "patch"}, {"apps", "deployments", "", "patch"}, {apps.Group, apps.Resource, "", "update"}} {
 				review(t, user, c.g, c.r, c.sub, c.v, identity.namespace, "", false)
 			}
 		case "fixture-manager":
-			review(t, user, apps.Group, "applicationcontrols", "", "patch", identity.namespace, "fixture-control", true)
-			for _, c := range []struct{ v, name string }{{"create", ""}, {"delete", "fixture-control"}, {"get", "other-control"}, {"patch", "other-control"}} {
+			review(t, user, apps.Group, "applicationcontrols", "", "get", systemNS, controlName, true)
+			manager, err := dynamic.NewForConfig(userConfig)
+			if err != nil {
+				t.Fatal("create manager client")
+			}
+			controls := schema.GroupVersionResource{Group: apps.Group, Version: apps.Version, Resource: "applicationcontrols"}
+			protected := manager.Resource(controls).Namespace(systemNS)
+			obj, err := protected.Get(ctx, controlName, metav1.GetOptions{})
+			if err != nil {
+				t.Fatal("management read denied")
+			}
+			if _, err := protected.Get(ctx, "other-control", metav1.GetOptions{}); !apierrors.IsForbidden(err) {
+				t.Fatal("management could read unrelated control")
+			}
+			if err := protected.Delete(ctx, controlName, metav1.DeleteOptions{}); !apierrors.IsForbidden(err) {
+				t.Fatal("management could delete control")
+			}
+			if _, err := protected.Create(ctx, obj, metav1.CreateOptions{}); !apierrors.IsForbidden(err) {
+				t.Fatal("management could create control")
+			}
+			review(t, user, apps.Group, "applicationcontrols", "", "patch", identity.namespace, controlName, true)
+			for _, c := range []struct{ v, name string }{{"create", ""}, {"delete", controlName}, {"get", "other-control"}, {"patch", "other-control"}} {
 				review(t, user, apps.Group, "applicationcontrols", "", c.v, identity.namespace, c.name, false)
 			}
 		case "fixture-provisioner":
@@ -392,9 +497,12 @@ type retryError struct{}
 func (*retryError) Error() string { return "retry" }
 
 func createApplication(t *testing.T, provision dynamic.Interface, name string) *unstructured.Unstructured {
+	return createApplicationIn(t, provision, name, "project-demo")
+}
+func createApplicationIn(t *testing.T, provision dynamic.Interface, name, ns string) *unstructured.Unstructured {
 	t.Helper()
-	obj := &unstructured.Unstructured{Object: map[string]interface{}{"apiVersion": "paas.mhmirzaei.ir/v1alpha1", "kind": "Application", "metadata": map[string]interface{}{"name": name, "namespace": "project-demo"}, "spec": map[string]interface{}{"image": "nginx", "resources": map[string]interface{}{"requests": map[string]interface{}{"cpu": "100m", "memory": "64Mi"}, "limits": map[string]interface{}{"cpu": "250m", "memory": "128Mi"}}}}}
-	app, err := provision.Resource(apps).Namespace("project-demo").Create(context.Background(), obj, metav1.CreateOptions{})
+	obj := &unstructured.Unstructured{Object: map[string]interface{}{"apiVersion": "paas.mhmirzaei.ir/v1alpha1", "kind": "Application", "metadata": map[string]interface{}{"name": name, "namespace": ns}, "spec": map[string]interface{}{"image": "nginx", "resources": map[string]interface{}{"requests": map[string]interface{}{"cpu": "100m", "memory": "64Mi"}, "limits": map[string]interface{}{"cpu": "250m", "memory": "128Mi"}}}}}
+	app, err := provision.Resource(apps).Namespace(ns).Create(context.Background(), obj, metav1.CreateOptions{})
 	if err != nil {
 		t.Fatal("provision fixture Application")
 	}
@@ -402,32 +510,54 @@ func createApplication(t *testing.T, provision dynamic.Interface, name string) *
 }
 
 func TestOwnerReferenceAuthorization(t *testing.T) {
-	_, op, dyn, provision := clients(t)
+	admin, op, dyn, provision := clients(t)
+	// The separately selected test also works without relying on test order.
+	if _, err := admin.CoreV1().Namespaces().Create(t.Context(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "rbac-new"}}, metav1.CreateOptions{}); err != nil && !apierrors.IsAlreadyExists(err) {
+		t.Fatal("create namespace fixture")
+	}
+	role := &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: "new-project-provisioner"}, Rules: []rbacv1.PolicyRule{{APIGroups: []string{apps.Group}, Resources: []string{apps.Resource}, Verbs: []string{"create", "get", "delete"}}}}
+	if _, err := admin.RbacV1().Roles("rbac-new").Create(t.Context(), role, metav1.CreateOptions{}); err != nil {
+		t.Fatal("create new project role")
+	}
+	binding := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: role.Name}, RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: role.Name}, Subjects: []rbacv1.Subject{{Kind: "Group", APIGroup: rbacv1.GroupName, Name: "paas-engine:provisioners"}}}
+	if _, err := admin.RbacV1().RoleBindings("rbac-new").Create(t.Context(), binding, metav1.CreateOptions{}); err != nil {
+		t.Fatal("bind new project provisioner")
+	}
+	if err := wait.PollUntilContextTimeout(t.Context(), 200*time.Millisecond, 10*time.Second, true, func(ctx context.Context) (bool, error) {
+		_, err := provision.Resource(apps).Namespace("rbac-new").Get(ctx, "rbac-owner", metav1.GetOptions{})
+		return apierrors.IsNotFound(err), nil
+	}); err != nil {
+		t.Fatal("new project provisioner grant missing")
+	}
 	ctx := context.Background()
-	app := createApplication(t, provision, "rbac-owner")
-	ref := metav1.OwnerReference{APIVersion: "paas.mhmirzaei.ir/v1alpha1", Kind: "Application", Name: app.GetName(), UID: app.GetUID(), Controller: ptr(true), BlockOwnerDeletion: ptr(false)}
-	dep := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "rbac-owned", Namespace: "project-demo", OwnerReferences: []metav1.OwnerReference{ref}}, Spec: appsv1.DeploymentSpec{Replicas: ptr(int32(0)), Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "rbac-owned"}}, Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "rbac-owned"}}, Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "test", Image: "example.invalid/test"}}}}}}
-	blocking := dep.DeepCopy()
-	blocking.Name = "rbac-blocking"
-	blocking.OwnerReferences[0].BlockOwnerDeletion = ptr(true)
-	if _, err := op.AppsV1().Deployments("project-demo").Create(ctx, blocking, metav1.CreateOptions{DryRun: []string{metav1.DryRunAll}}); !apierrors.IsForbidden(err) {
-		t.Fatal("expected Forbidden: blocking owner-reference create")
-	}
-	if _, err := op.AppsV1().Deployments("project-demo").Create(ctx, dep, metav1.CreateOptions{}); err != nil {
-		t.Fatal("operator owner-reference create denied")
-	}
-	if err := op.AppsV1().Deployments("project-demo").Delete(ctx, dep.Name, metav1.DeleteOptions{}); err != nil {
-		t.Fatal("operator owned deployment delete denied")
-	}
-	if _, err := dyn.Resource(apps).Namespace("project-demo").Patch(ctx, app.GetName(), types.MergePatchType, []byte(`{"status":{"observedGeneration":1}}`), metav1.PatchOptions{}, "status"); err != nil {
-		t.Fatal("operator status patch denied")
-	}
-	svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "rbac-owned", Namespace: "project-demo", OwnerReferences: []metav1.OwnerReference{ref}}, Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{{Port: 8080}}}}
-	if _, err := op.CoreV1().Services("project-demo").Create(ctx, svc, metav1.CreateOptions{}); err != nil {
-		t.Fatal("operator service create denied")
-	}
-	if err := op.CoreV1().Services("project-demo").Delete(ctx, svc.Name, metav1.DeleteOptions{}); err != nil {
-		t.Fatal("operator service delete denied")
+	for _, ns := range []string{"project-demo", "rbac-new"} {
+		t.Run(ns, func(t *testing.T) {
+			app := createApplicationIn(t, provision, "rbac-owner", ns)
+			ref := metav1.OwnerReference{APIVersion: "paas.mhmirzaei.ir/v1alpha1", Kind: "Application", Name: app.GetName(), UID: app.GetUID(), Controller: ptr(true), BlockOwnerDeletion: ptr(false)}
+			dep := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "rbac-owned", Namespace: ns, OwnerReferences: []metav1.OwnerReference{ref}}, Spec: appsv1.DeploymentSpec{Replicas: ptr(int32(0)), Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "rbac-owned"}}, Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "rbac-owned"}}, Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "test", Image: "example.invalid/test"}}}}}}
+			blocking := dep.DeepCopy()
+			blocking.Name = "rbac-blocking"
+			blocking.OwnerReferences[0].BlockOwnerDeletion = ptr(true)
+			if _, err := op.AppsV1().Deployments(ns).Create(ctx, blocking, metav1.CreateOptions{DryRun: []string{metav1.DryRunAll}}); !apierrors.IsForbidden(err) {
+				t.Fatal("expected Forbidden: blocking owner-reference create")
+			}
+			if _, err := op.AppsV1().Deployments(ns).Create(ctx, dep, metav1.CreateOptions{}); err != nil {
+				t.Fatal("operator owner-reference create denied")
+			}
+			if err := op.AppsV1().Deployments(ns).Delete(ctx, dep.Name, metav1.DeleteOptions{}); err != nil {
+				t.Fatal("operator owned deployment delete denied")
+			}
+			if _, err := dyn.Resource(apps).Namespace(ns).Patch(ctx, app.GetName(), types.MergePatchType, []byte(`{"status":{"observedGeneration":1}}`), metav1.PatchOptions{}, "status"); err != nil {
+				t.Fatal("operator status patch denied")
+			}
+			svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "rbac-owned", Namespace: ns, OwnerReferences: []metav1.OwnerReference{ref}}, Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{{Port: 8080}}}}
+			if _, err := op.CoreV1().Services(ns).Create(ctx, svc, metav1.CreateOptions{}); err != nil {
+				t.Fatal("operator service create denied")
+			}
+			if err := op.CoreV1().Services(ns).Delete(ctx, svc.Name, metav1.DeleteOptions{}); err != nil {
+				t.Fatal("operator service delete denied")
+			}
+		})
 	}
 	lease, err := op.CoordinationV1().Leases(systemNS).Create(ctx, &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Name: "rbac-fixture"}}, metav1.CreateOptions{})
 	if err != nil {
