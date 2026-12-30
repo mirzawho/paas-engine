@@ -39,8 +39,23 @@ func desiredDeployment(app *api.Application) (*appsv1.Deployment, error) {
 	grace, automount := int64(30), false
 	surge, unavailable := intstr.FromInt32(1), intstr.FromInt32(0)
 	container := corev1.Container{Name: "app", Image: app.Spec.Image, ImagePullPolicy: policy, Resources: resources}
+	container.SecurityContext = &corev1.SecurityContext{Privileged: &automount, AllowPrivilegeEscalation: &automount, SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault}}
 	if app.Spec.Port != nil {
 		container.Ports = []corev1.ContainerPort{{Name: ContainerPortName, ContainerPort: *app.Spec.Port, Protocol: corev1.ProtocolTCP}}
 	}
 	return &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: app.Namespace}, Spec: appsv1.DeploymentSpec{Replicas: &one, Selector: &metav1.LabelSelector{MatchLabels: labels}, Strategy: appsv1.DeploymentStrategy{Type: appsv1.RollingUpdateDeploymentStrategyType, RollingUpdate: &appsv1.RollingUpdateDeployment{MaxSurge: &surge, MaxUnavailable: &unavailable}}, MinReadySeconds: 10, ProgressDeadlineSeconds: &deadline, RevisionHistoryLimit: &history, Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: SelectorLabels(app)}, Spec: corev1.PodSpec{AutomountServiceAccountToken: &automount, TerminationGracePeriodSeconds: &grace, Containers: []corev1.Container{container}}}}}, nil
+}
+
+// These additions are outside the fixed baseline. Reject an incompatible
+// live template rather than silently accepting a new execution boundary.
+func verifyWorkloadProfile(deployment *appsv1.Deployment) error {
+	pod := &deployment.Spec.Template.Spec
+	if len(pod.Volumes) != 0 || len(pod.InitContainers) != 0 || len(pod.EphemeralContainers) != 0 || len(pod.Containers) != 1 || pod.Containers[0].Name != "app" {
+		return conflict(deployment, "UnsupportedWorkloadProfile")
+	}
+	c := &pod.Containers[0]
+	if len(c.VolumeMounts) != 0 || len(c.VolumeDevices) != 0 || c.SecurityContext != nil && c.SecurityContext.Capabilities != nil && len(c.SecurityContext.Capabilities.Add) != 0 {
+		return conflict(deployment, "UnsupportedWorkloadProfile")
+	}
+	return nil
 }

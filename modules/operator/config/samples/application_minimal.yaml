@@ -1,5 +1,7 @@
 # Baseline schema example only. A trusted provisioner must also create the
 # protected control. Do not install the CRDs without strict admission.
+# This trusted-writer example uses the fixed workload security profile; see
+# docs/papers/yellow-paper.md for its privileges and validation limits.
 apiVersion: paas.mhmirzaei.ir/v1alpha1
 kind: Application
 metadata:

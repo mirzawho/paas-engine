@@ -144,3 +144,5 @@ test-e2e:
 	@selected=$$($(GO) test -tags=e2e ./tests/e2e -list '^TestDeploymentLifecycle$$' | grep -c '^TestDeploymentLifecycle$$'); test "$$selected" -eq 1 || { echo 'Expected exactly one selected test' >&2; exit 1; }; echo "selected=$$selected"
 	$(GO) test -v -tags=e2e ./tests/e2e -run '^TestDeploymentLifecycle$$' -count=1 -timeout=20m
 	$(GO) test -v -tags=e2e ./tests/e2e -run '^TestResources$$' -count=1 -timeout=20m
+	@selected=$$($(GO) test -tags=e2e ./tests/e2e -list '^(TestNginxSecurityCompatibility|TestWorkloadTokenNotMounted)$$' | grep -Ec '^(TestNginxSecurityCompatibility|TestWorkloadTokenNotMounted)$$'); test "$$selected" -eq 2 || { echo 'Expected exactly two security tests' >&2; exit 1; }; echo "selected=$$selected"
+	$(GO) test -v -tags=e2e ./tests/e2e -run '^(TestNginxSecurityCompatibility|TestWorkloadTokenNotMounted)$$' -count=1 -timeout=15m
