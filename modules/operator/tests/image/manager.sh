@@ -67,14 +67,13 @@ k create namespace "$ns"
 export PAAS_RBAC_FIXTURE_UID=$(k get namespace "$ns" -o jsonpath='{.metadata.uid}')
 test -n "$PAAS_RBAC_FIXTURE_UID"
 k create -k config/crd
-k create -f config/rbac/service_account.yaml
-k create -f config/rbac/role.yaml -f config/rbac/system/role.yaml -f config/rbac/role_binding.yaml
+k create -k config/rbac
 dns="paas-engine-webhook.$ns.svc"
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=$dns" -addext "subjectAltName=DNS:$dns" \
   -keyout "$dir/tls.key" -out "$dir/tls.crt" 2>"$dir/openssl.log"
 k create secret generic paas-engine-webhook-tls --from-file="$dir/tls.crt" --from-file="$dir/tls.key" --from-file="ca.crt=$dir/tls.crt"
 k create -f config/webhook/service.yaml
-k kustomize config/manager | k create --validate=false --dry-run=client -f - -o json | jq --arg image "$IMAGE" '
+k create --validate=false --dry-run=client -f config/manager/manager.yaml -o json | jq --arg image "$IMAGE" '
   .spec.template.spec.containers[0] |= (.image = $image | .imagePullPolicy = "Never")' | k create -f -
 # Wait for the Deployment to create a Pod before selecting it.
 for attempt in {1..30}; do
@@ -126,11 +125,11 @@ logs=$!
 # ResponseStarted identifies a live API request. Match its audit ID to
 # ResponseComplete after SIGTERM, excluding unrelated controller watches.
 audit_watches() {
-  k logs -n kube-system "kube-apiserver-$cluster-control-plane" | jq -Rc '
+  kubectl --kubeconfig "$KUBECONFIG" --context "kind-$cluster" -n kube-system logs "kube-apiserver-$cluster-control-plane" | jq -Rc '
     fromjson? | select(type=="object" and .verb=="watch" and
     .user.username=="system:serviceaccount:paas-engine-system:paas-engine-operator" and
     .objectRef.apiGroup=="paas.mhmirzaei.ir") |
-    {id:.auditID,resource:.objectRef.resource,stage}'
+    {id:.auditID,resource:.objectRef.resource,stage,at:.stageTimestamp}'
 }
 audit_watches > "$dir/watches"
 jq -se '
@@ -143,10 +142,14 @@ k scale deployment/"$manager" --replicas=0
 k wait --for=delete pod/"$pod" --timeout=60s
 wait "$logs"
 grep -q 'manager stopped after cancellation' "$dir/manager.log"
+signal=$(jq -Rr 'fromjson? | select(type=="object" and .msg=="manager cancellation requested") | (.signalUnixMicros / 1000000)' "$dir/manager.log")
+test -n "$signal"
 for attempt in {1..20}; do
   audit_watches > "$dir/watches"
-  if jq -se --slurpfile active "$dir/active" '
-    [ .[] | select(.stage=="ResponseComplete") | .id ] as $completed |
+  if jq -se --argjson signal "$signal" --slurpfile active "$dir/active" '
+    def epoch: capture("(?<time>[^.]+)[.](?<fraction>[0-9]+)Z") |
+      ((.time+"Z") | fromdateiso8601) + (("0."+.fraction) | tonumber);
+    [ .[] | select(.stage=="ResponseComplete" and (.at | epoch) >= $signal) | .id ] as $completed |
     ($active[0] - $completed | length) == 0' "$dir/watches" >/dev/null; then
     echo 'Manager stopped cleanly and API watches closed'
     exit 0

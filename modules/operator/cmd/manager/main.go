@@ -1,11 +1,13 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
 	"os"
 	"slices"
+	"time"
 
 	"github.com/mirzawho/paas-engine/modules/operator/internal/buildinfo"
 	"github.com/mirzawho/paas-engine/modules/operator/internal/config"
@@ -44,7 +46,19 @@ func run() int {
 		return 1
 	}
 	log.Info("starting manager", "build", buildinfo.Current(), "healthAddress", o.HealthAddress, "admissionHost", o.AdmissionHost, "admissionPort", o.AdmissionPort, "leaderElection", o.LeaderElection)
-	if err := mgr.Start(ctrl.SetupSignalHandler()); err != nil {
+	// Record the signal boundary before canceling in-flight API requests.
+	signal := ctrl.SetupSignalHandler()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		select {
+		case <-signal.Done():
+			log.Info("manager cancellation requested", "signalUnixMicros", time.Now().UnixMicro())
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	if err := mgr.Start(ctx); err != nil {
 		log.Error(err, "manager stopped with error")
 		return 1
 	}
