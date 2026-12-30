@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	appsv1 "k8s.io/api/apps/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -77,5 +78,39 @@ func TestWorkloadSecurityProfileUpdate(t *testing.T) {
 	}
 	if err := c.Get(t.Context(), client.ObjectKeyFromObject(dep), dep); err != nil || dep.ResourceVersion != rv {
 		t.Fatal("no-op changed the workload")
+	}
+
+	for _, tc := range []struct {
+		name   string
+		mutate func(*corev1.PodSpec)
+	}{
+		{"host volume", func(p *corev1.PodSpec) {
+			p.Volumes = []corev1.Volume{{Name: "external", VolumeSource: corev1.VolumeSource{HostPath: &corev1.HostPathVolumeSource{Path: "/"}}}}
+		}},
+		{"projected token", func(p *corev1.PodSpec) {
+			p.Volumes = []corev1.Volume{{Name: "external", VolumeSource: corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{Sources: []corev1.VolumeProjection{{ServiceAccountToken: &corev1.ServiceAccountTokenProjection{Path: "token"}}}}}}}
+		}},
+		{"volume mount", func(p *corev1.PodSpec) {
+			p.Containers[0].VolumeMounts = []corev1.VolumeMount{{Name: "external", MountPath: "/extra"}}
+		}},
+		{"init container", func(p *corev1.PodSpec) { p.InitContainers = []corev1.Container{{Name: "extra", Image: "nginx"}} }},
+		{"added capability", func(p *corev1.PodSpec) {
+			p.Containers[0].SecurityContext.Capabilities = &corev1.Capabilities{Add: []corev1.Capability{"NET_ADMIN"}}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			incompatible := dep.DeepCopy()
+			tc.mutate(&incompatible.Spec.Template.Spec)
+			other := fake.NewClientBuilder().WithScheme(s).WithObjects(app, control, incompatible).Build()
+			reconciler := ApplicationReconciler{Reader: other, Client: other, Protected: r.Protected}
+			var conflict *OwnershipConflict
+			if err := reconciler.reconcileDeployment(t.Context(), app, control); !errors.As(err, &conflict) || conflict.Reason != "UnsupportedWorkloadProfile" {
+				t.Fatalf("unexpected result: %v", err)
+			}
+			var after appsv1.Deployment
+			if err := other.Get(t.Context(), client.ObjectKeyFromObject(incompatible), &after); err != nil || after.ResourceVersion != incompatible.ResourceVersion {
+				t.Fatal("incompatible workload was modified")
+			}
+		})
 	}
 }

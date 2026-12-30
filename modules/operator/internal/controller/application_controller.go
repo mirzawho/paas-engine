@@ -220,6 +220,9 @@ func (r *ApplicationReconciler) reconcileDeployment(ctx context.Context, app *ap
 		if !equality.Semantic.DeepEqual(current.Spec.Selector, desired.Spec.Selector) {
 			return conflict(&current, "SelectorMismatch")
 		}
+		if err := verifyWorkloadProfile(&current); err != nil {
+			return err
+		}
 		base := current.DeepCopy()
 		current.Spec.Replicas = desired.Spec.Replicas
 		current.Spec.Strategy = desired.Spec.Strategy
