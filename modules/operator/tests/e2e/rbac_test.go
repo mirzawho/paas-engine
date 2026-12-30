@@ -501,15 +501,31 @@ func TestOwnerReferenceAuthorization(t *testing.T) {
 			app := createApplicationIn(t, provision, "rbac-owner", ns)
 			ref := metav1.OwnerReference{APIVersion: "paas.mhmirzaei.ir/v1alpha1", Kind: "Application", Name: app.GetName(), UID: app.GetUID(), Controller: ptr(true), BlockOwnerDeletion: ptr(false)}
 			dep := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "rbac-owned", Namespace: ns, OwnerReferences: []metav1.OwnerReference{ref}}, Spec: appsv1.DeploymentSpec{Replicas: ptr(int32(0)), Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "rbac-owned"}}, Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "rbac-owned"}}, Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "test", Image: "example.invalid/test"}}}}}}
+			// Verify actual authorization independently of which admission plugins
+			// the disposable server enables. The installed profile never requests a
+			// blocking owner reference and does not have finalizer permission.
+			review(t, op, apps.Group, apps.Resource, "finalizers", "update", ns, app.GetName(), false)
+			t.Log("update applications/finalizers: denied")
 			blocking := dep.DeepCopy()
 			blocking.Name = "rbac-blocking"
 			blocking.OwnerReferences[0].BlockOwnerDeletion = ptr(true)
-			if _, err := op.AppsV1().Deployments(ns).Create(ctx, blocking, metav1.CreateOptions{DryRun: []string{metav1.DryRunAll}}); !apierrors.IsForbidden(err) {
-				t.Fatal("expected Forbidden: blocking owner-reference create")
+			probe, err := op.AppsV1().Deployments(ns).Create(ctx, blocking, metav1.CreateOptions{DryRun: []string{metav1.DryRunAll}})
+			switch {
+			case apierrors.IsForbidden(err):
+				t.Log("create deployments with blocking owner: Forbidden")
+			case err == nil && len(probe.OwnerReferences) == 1 && probe.OwnerReferences[0].BlockOwnerDeletion != nil && *probe.OwnerReferences[0].BlockOwnerDeletion:
+				t.Log("create deployments with blocking owner: allowed by disposable admission on dry run")
+			case err == nil:
+				t.Log("create deployments with blocking owner: altered by disposable admission on dry run")
+			default:
+				t.Fatalf("blocking owner-reference dry run returned unexpected API result: %s", apierrors.ReasonForError(err))
 			}
-			t.Log("create deployments with blocking owner: Forbidden")
-			if _, err := op.AppsV1().Deployments(ns).Create(ctx, dep, metav1.CreateOptions{}); err != nil {
-				t.Fatal("operator owner-reference create denied")
+			created, err := op.AppsV1().Deployments(ns).Create(ctx, dep, metav1.CreateOptions{})
+			if err != nil {
+				t.Fatalf("operator owner-reference create: %s", apierrors.ReasonForError(err))
+			}
+			if len(created.OwnerReferences) != 1 || created.OwnerReferences[0].UID != app.GetUID() || created.OwnerReferences[0].Controller == nil || !*created.OwnerReferences[0].Controller || created.OwnerReferences[0].BlockOwnerDeletion == nil || *created.OwnerReferences[0].BlockOwnerDeletion {
+				t.Fatal("stored owner reference must be the nonblocking Application controller")
 			}
 			t.Log("create deployments with nonblocking owner: allowed")
 			deployments := op.AppsV1().Deployments(ns)
