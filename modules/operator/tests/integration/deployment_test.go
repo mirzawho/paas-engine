@@ -373,6 +373,8 @@ func TestDeploymentProtectedControl(t *testing.T) {
 	}
 	app.Name = "deployment-protected"
 	app.Namespace = "admission-test"
+	port := int32(80)
+	app.Spec.Port = &port
 	if err := actors.provisioner.Create(ctx, &app); err != nil {
 		t.Fatal(err)
 	}
@@ -389,6 +391,15 @@ func TestDeploymentProtectedControl(t *testing.T) {
 	}
 	if err := actors.operator.Get(ctx, key, &dep); !apierrors.IsNotFound(err) {
 		t.Fatalf("missing control: %v", err)
+	}
+	serviceName, err := operator.ResourceName(app.Name, "service")
+	if err != nil {
+		t.Fatal(err)
+	}
+	serviceKey := client.ObjectKey{Namespace: app.Namespace, Name: serviceName}
+	var service corev1.Service
+	if err := actors.admin.Get(ctx, serviceKey, &service); !apierrors.IsNotFound(err) {
+		t.Fatalf("missing control created a Service: %v", err)
 	}
 	control := &api.ApplicationControl{ObjectMeta: metav1.ObjectMeta{Name: api.ControlName(app.UID), Namespace: api.SystemNamespace}, Spec: api.ApplicationControlSpec{ApplicationRef: api.ApplicationReference{Name: app.Name, Namespace: app.Namespace, UID: app.UID}, Intent: api.IntentRunning}}
 	if err := actors.writer.Create(ctx, control); !apierrors.IsForbidden(err) {
@@ -407,6 +418,13 @@ func TestDeploymentProtectedControl(t *testing.T) {
 	if err := actors.writer.Delete(ctx, &dep); !apierrors.IsForbidden(err) {
 		t.Fatalf("configuration writer deleted workload: %v", err)
 	}
+	if err := actors.operator.Get(ctx, serviceKey, &service); err != nil || !metav1.IsControlledBy(&service, &app) {
+		t.Fatalf("missing owned Service: %v", err)
+	}
+	serviceVersion := service.ResourceVersion
+	if err := actors.writer.Delete(ctx, &service); !apierrors.IsForbidden(err) {
+		t.Fatalf("configuration writer deleted Service: %v", err)
+	}
 	if err := actors.admin.Delete(ctx, control); err != nil {
 		t.Fatal(err)
 	}
@@ -416,7 +434,10 @@ func TestDeploymentProtectedControl(t *testing.T) {
 	if err := actors.operator.Get(ctx, key, &dep); err != nil || dep.ResourceVersion != before.ResourceVersion {
 		t.Fatalf("control loss changed workload: %v", err)
 	}
-	t.Log("provisioner created bound running control; configuration writer denied control creation and workload deletion; control loss preserved capacity")
+	if err := actors.operator.Get(ctx, serviceKey, &service); err != nil || service.ResourceVersion != serviceVersion {
+		t.Fatalf("control loss changed Service: %v", err)
+	}
+	t.Log("provisioner created bound running control; configuration writer denied control creation and workload and Service deletion; control loss preserved capacity and routing")
 }
 
 // Start the production controller on an empty API server with no retries,
