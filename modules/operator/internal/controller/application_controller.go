@@ -235,6 +235,9 @@ func (r *ApplicationReconciler) reconcileDeployment(ctx context.Context, app *ap
 		if !equality.Semantic.DeepEqual(current.Spec.Selector, desired.Spec.Selector) {
 			return conflict(&current, "SelectorMismatch")
 		}
+		if err := verifyWorkloadProfile(&current); err != nil {
+			return err
+		}
 		base := current.DeepCopy()
 		current.Spec.Replicas = desired.Spec.Replicas
 		current.Spec.Strategy = desired.Spec.Strategy
@@ -247,6 +250,11 @@ func (r *ApplicationReconciler) reconcileDeployment(ctx context.Context, app *ap
 		for k, v := range desired.Spec.Template.Labels {
 			current.Spec.Template.Labels[k] = v
 		}
+		current.Spec.Template.Spec.HostNetwork = false
+		current.Spec.Template.Spec.HostPID = false
+		current.Spec.Template.Spec.HostIPC = false
+		current.Spec.Template.Spec.ServiceAccountName = desired.Spec.Template.Spec.ServiceAccountName
+		current.Spec.Template.Spec.DeprecatedServiceAccount = desired.Spec.Template.Spec.DeprecatedServiceAccount
 		current.Spec.Template.Spec.AutomountServiceAccountToken = desired.Spec.Template.Spec.AutomountServiceAccountToken
 		current.Spec.Template.Spec.TerminationGracePeriodSeconds = desired.Spec.Template.Spec.TerminationGracePeriodSeconds
 		// Preserve API defaults while projecting the managed container fields.
@@ -255,6 +263,12 @@ func (r *ApplicationReconciler) reconcileDeployment(ctx context.Context, app *ap
 		} else {
 			c, want := &current.Spec.Template.Spec.Containers[0], desired.Spec.Template.Spec.Containers[0]
 			c.Image, c.ImagePullPolicy, c.Ports = want.Image, want.ImagePullPolicy, want.Ports
+			if c.SecurityContext == nil {
+				c.SecurityContext = &corev1.SecurityContext{}
+			}
+			c.SecurityContext.Privileged = want.SecurityContext.Privileged
+			c.SecurityContext.AllowPrivilegeEscalation = want.SecurityContext.AllowPrivilegeEscalation
+			c.SecurityContext.SeccompProfile = want.SecurityContext.SeccompProfile
 			if c.Resources.Requests == nil {
 				c.Resources.Requests = corev1.ResourceList{}
 			}

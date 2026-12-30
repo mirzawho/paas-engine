@@ -173,7 +173,29 @@ func TestDeploymentAPI(t *testing.T) {
 	if len(dep.Spec.Template.Spec.Containers) != 1 || dep.Spec.Template.Spec.Containers[0].Name != "app" {
 		t.Fatal("incorrect container")
 	}
+	// API defaulting can populate the deprecated alias. Clear both account
+	// fields on an owned Deployment and require a stable second reconcile.
+	dep.Spec.Template.Spec.ServiceAccountName = "unexpected"
+	dep.Spec.Template.Spec.DeprecatedServiceAccount = "unexpected"
+	if err := c.Update(ctx, &dep); err != nil {
+		t.Fatal(err)
+	}
+	if err := reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(ctx, key, &dep); err != nil {
+		t.Fatal(err)
+	}
+	if dep.Spec.Template.Spec.ServiceAccountName != "" || dep.Spec.Template.Spec.DeprecatedServiceAccount != "" {
+		t.Fatal("named workload account survived reconciliation")
+	}
 	original := dep.DeepCopy()
+	if err := reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(ctx, key, &dep); err != nil || dep.ResourceVersion != original.ResourceVersion {
+		t.Fatal("account correction caused repeated writes")
+	}
 	app.Spec.Resources.Limits.CPU = "50m"
 	if err := c.Update(ctx, &app); err != nil {
 		t.Fatal(err)

@@ -2,6 +2,7 @@ package integration
 
 import (
 	"context"
+	"encoding/json"
 	"reflect"
 	"strings"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -101,6 +103,17 @@ func TestApplicationAdmission(t *testing.T) {
 		paths[key] = "spec"
 		cases[key] = func(o *unstructured.Unstructured) { _ = unstructured.SetNestedField(o.Object, nil, "spec", key) }
 	}
+	for key, value := range map[string]any{
+		"securityContext": map[string]any{"privileged": true}, "serviceAccountName": "powerful",
+		"hostNetwork": true, "hostPID": true, "hostIPC": true,
+		"volumes":    []any{map[string]any{"name": "host", "hostPath": map[string]any{"path": "/"}}},
+		"containers": []any{map[string]any{"name": "extra", "image": "nginx"}},
+		"ports":      []any{map[string]any{"hostPort": int64(80)}},
+		"podSpec":    map[string]any{"hostNetwork": true},
+	} {
+		paths[key] = "spec"
+		cases[key] = func(o *unstructured.Unstructured) { _ = unstructured.SetNestedField(o.Object, value, "spec", key) }
+	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
 			obj := &unstructured.Unstructured{}
@@ -111,6 +124,13 @@ func TestApplicationAdmission(t *testing.T) {
 			mutate(obj)
 			err := c.Update(ctx, obj)
 			checkInvalid(t, err, paths[name])
+			if name == "securityContext" || name == "serviceAccountName" || name == "hostNetwork" || name == "hostPID" || name == "hostIPC" || name == "volumes" || name == "containers" || name == "ports" || name == "podSpec" {
+				patch, marshalErr := json.Marshal(map[string]any{"spec": obj.Object["spec"]})
+				if marshalErr != nil {
+					t.Fatal(marshalErr)
+				}
+				checkInvalid(t, c.Patch(ctx, obj, client.RawPatch(types.MergePatchType, patch)), "spec")
+			}
 			if strings.Contains(err.Error(), "secret-invalid") {
 				t.Fatal("submitted value leaked")
 			}
