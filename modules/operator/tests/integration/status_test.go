@@ -2,6 +2,8 @@ package integration
 
 import (
 	"context"
+	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"testing"
 
 	api "github.com/mirzawho/paas-engine/modules/operator/api/v1alpha1"
@@ -178,6 +180,44 @@ func TestStatusConflict(t *testing.T) {
 	if readyApplication.Status.ObservedControl == nil || readyApplication.Status.ObservedControl.Generation != control.Generation {
 		t.Fatal("prepared Ready status lacks its control correlation")
 	}
+	// Even if Kubernetes counters still look healthy, an out-of-contract
+	// command is not the workload the Application requested.
+	drift := currentDeployment.DeepCopy()
+	drift.Spec.Template.Spec.Containers[0].Command = []string{"sleep", "3600"}
+	if err := c.Update(t.Context(), drift); err != nil {
+		t.Fatal(err)
+	}
+	drift.Status.ObservedGeneration = drift.Generation
+	if err := c.Status().Update(t.Context(), drift); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reconciler.Reconcile(t.Context(), request); err != nil {
+		t.Fatal(err)
+	}
+	var changed api.Application
+	if err := c.Get(t.Context(), request.NamespacedName, &changed); err != nil {
+		t.Fatal(err)
+	}
+	if cond := apiMeta.FindStatusCondition(changed.Status.Conditions, "Ready"); cond == nil || cond.Status != metav1.ConditionFalse || cond.Reason != "Progressing" {
+		t.Fatal("changed command was certified Ready")
+	}
+	drift.Spec.Template.Spec.Containers[0].Command = nil
+	if err := c.Update(t.Context(), drift); err != nil {
+		t.Fatal(err)
+	}
+	drift.Status.ObservedGeneration = drift.Generation
+	if err := c.Status().Update(t.Context(), drift); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reconciler.Reconcile(t.Context(), request); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(t.Context(), request.NamespacedName, &readyApplication); err != nil {
+		t.Fatal(err)
+	}
+	if cond := apiMeta.FindStatusCondition(readyApplication.Status.Conditions, "Ready"); cond == nil || cond.Status != metav1.ConditionTrue {
+		t.Fatal("restored target did not recover readiness")
+	}
 	var currentControl api.ApplicationControl
 	if err := c.Get(t.Context(), client.ObjectKeyFromObject(control), &currentControl); err != nil {
 		t.Fatal(err)
@@ -197,8 +237,8 @@ func TestStatusConflict(t *testing.T) {
 	tracing := &statusSpecRaceClient{Client: c, key: client.ObjectKeyFromObject(app)}
 	reconciler.Client = tracing
 	result, err := reconciler.Reconcile(t.Context(), request)
-	if !tracing.used {
-		t.Fatal("status race did not reach a status patch")
+	if !tracing.used || !apierrors.IsConflict(tracing.patchErr) {
+		t.Fatalf("expected a real status patch conflict, got %v", tracing.patchErr)
 	}
 	if err != nil || result.RequeueAfter == 0 {
 		t.Fatal("expected the stale status assessment to be discarded after the spec update")
@@ -206,6 +246,9 @@ func TestStatusConflict(t *testing.T) {
 	var current api.Application
 	if err := c.Get(t.Context(), client.ObjectKeyFromObject(app), &current); err != nil {
 		t.Fatal(err)
+	}
+	if !equality.Semantic.DeepEqual(current.Status, readyApplication.Status) {
+		t.Fatal("the losing patch changed the previous status or control observation")
 	}
 	if current.Generation != app.Generation+1 || current.Spec.Image != "nginx:updated" {
 		t.Fatal("concurrent spec update was not preserved")
@@ -227,8 +270,9 @@ func TestStatusConflict(t *testing.T) {
 
 type statusSpecRaceClient struct {
 	client.Client
-	key  client.ObjectKey
-	used bool
+	key      client.ObjectKey
+	used     bool
+	patchErr error
 }
 
 func (c *statusSpecRaceClient) Status() client.SubResourceWriter {
@@ -252,5 +296,6 @@ func (w *statusSpecRaceWriter) Patch(ctx context.Context, obj client.Object, pat
 			return err
 		}
 	}
-	return w.SubResourceWriter.Patch(ctx, obj, patch, opts...)
+	w.race.patchErr = w.SubResourceWriter.Patch(ctx, obj, patch, opts...)
+	return w.race.patchErr
 }

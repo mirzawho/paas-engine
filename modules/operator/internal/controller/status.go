@@ -24,7 +24,7 @@ const (
 	ownershipReason    = "OwnershipConflict"
 	applyFailureReason = "ApplyFailed"
 	dependencyReason   = "DependencyFailed"
-	podTemplateHash    = "pod-template-hash"
+	podTemplateHash    = appsv1.DefaultDeploymentUniqueLabelKey
 )
 
 type assessmentInput struct {
@@ -210,9 +210,7 @@ func (r *ApplicationReconciler) observeRunningTarget(ctx context.Context, app *a
 	if err := verifyWorkloadProfile(&deployment); err != nil {
 		return err
 	}
-	projected := deployment.DeepCopy()
-	projectDeploymentSpec(projected, desired)
-	in.deploymentSpecMatches = equality.Semantic.DeepEqual(projected.Spec, deployment.Spec) && equality.Semantic.DeepEqual(deployment.Spec.Selector, desired.Spec.Selector)
+	in.deploymentSpecMatches = matchesDeploymentTarget(&deployment, desired)
 
 	// Do not list descendants until the current Deployment is a plausible
 	// completion candidate. Progressing and failed rollouts cannot be Ready.
@@ -227,6 +225,36 @@ func (r *ApplicationReconciler) observeRunningTarget(ctx context.Context, app *a
 	}
 	in.serviceConverged, err = r.observeService(ctx, app)
 	return err
+}
+
+// Compare the entire execution spec, including fields the projection does not
+// mutate. Only the API server defaults observed on baseline Deployments are
+// equivalent to omitted fields. The builder owns the remaining fields.
+func matchesDeploymentTarget(live, desired *appsv1.Deployment) bool {
+	spec := live.Spec.DeepCopy()
+	pod := &spec.Template.Spec
+	if pod.RestartPolicy == corev1.RestartPolicyAlways {
+		pod.RestartPolicy = ""
+	}
+	if pod.DNSPolicy == corev1.DNSClusterFirst {
+		pod.DNSPolicy = ""
+	}
+	if pod.SchedulerName == corev1.DefaultSchedulerName {
+		pod.SchedulerName = ""
+	}
+	if pod.SecurityContext != nil && equality.Semantic.DeepEqual(*pod.SecurityContext, corev1.PodSecurityContext{}) {
+		pod.SecurityContext = nil
+	}
+	for i := range pod.Containers {
+		c := &pod.Containers[i]
+		if c.TerminationMessagePath == corev1.TerminationMessagePathDefault {
+			c.TerminationMessagePath = ""
+		}
+		if c.TerminationMessagePolicy == corev1.TerminationMessageReadFile {
+			c.TerminationMessagePolicy = ""
+		}
+	}
+	return equality.Semantic.DeepEqual(*spec, desired.Spec)
 }
 
 func (r *ApplicationReconciler) observeService(ctx context.Context, app *api.Application) (bool, error) {
@@ -412,7 +440,7 @@ func (r *ApplicationReconciler) writeAssessment(ctx context.Context, result asse
 			"ready", result.condition.Status, "reason", result.condition.Reason)
 		return nil
 	}
-	return fmt.Errorf("Application status update retries exhausted")
+	return errors.New("application status update retries exhausted")
 }
 
 func (r *ApplicationReconciler) assessmentStillCurrent(ctx context.Context, result assessmentResult) error {

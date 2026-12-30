@@ -5,6 +5,7 @@ package e2e
 import (
 	"context"
 	"fmt"
+	"k8s.io/apimachinery/pkg/api/equality"
 	"testing"
 	"time"
 
@@ -215,7 +216,15 @@ func readyDeploymentPod(t *testing.T, admin *kubernetes.Clientset, deployment *a
 			continue
 		}
 		deploymentRef := metav1.GetControllerOf(replicaSet)
-		if deploymentRef != nil && deploymentRef.Kind == "Deployment" && deploymentRef.APIVersion == appsv1.SchemeGroupVersion.String() && deploymentRef.Name == deployment.Name && deploymentRef.UID == deployment.UID {
+		if deploymentRef == nil || deploymentRef.Kind != "Deployment" || deploymentRef.APIVersion != appsv1.SchemeGroupVersion.String() || deploymentRef.Name != deployment.Name || deploymentRef.UID != deployment.UID || replicaSet.DeletionTimestamp != nil {
+			continue
+		}
+		// A Deployment can still own an older available ReplicaSet. The
+		// stability interval starts with the current template's Pod.
+		template := replicaSet.Spec.Template.DeepCopy()
+		delete(template.Labels, appsv1.DefaultDeploymentUniqueLabelKey)
+		if equality.Semantic.DeepEqual(*template, deployment.Spec.Template) {
+			t.Logf("current Deployment=%s ReplicaSet=%s Pod=%s", deployment.UID, replicaSet.UID, pod.UID)
 			return pod
 		}
 	}

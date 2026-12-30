@@ -29,6 +29,41 @@ func readyAssessmentInput() assessmentInput {
 	}
 }
 
+func TestReadinessRequiresExactWorkload(t *testing.T) {
+	app := &api.Application{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "project", UID: "app-uid"}, Spec: api.ApplicationSpec{
+		Image: "nginx", Resources: api.Resources{Requests: api.Quantities{CPU: "100m", Memory: "64Mi"}, Limits: api.Quantities{CPU: "250m", Memory: "128Mi"}},
+	}}
+	desired, err := desiredDeployment(app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	live := desired.DeepCopy()
+	pod := &live.Spec.Template.Spec
+	pod.RestartPolicy = corev1.RestartPolicyAlways
+	pod.DNSPolicy = corev1.DNSClusterFirst
+	pod.SchedulerName = corev1.DefaultSchedulerName
+	pod.SecurityContext = &corev1.PodSecurityContext{}
+	pod.Containers[0].TerminationMessagePath = corev1.TerminationMessagePathDefault
+	pod.Containers[0].TerminationMessagePolicy = corev1.TerminationMessageReadFile
+	if !matchesDeploymentTarget(live, desired) {
+		t.Fatal("API defaults obscured the intended target")
+	}
+	for name, change := range map[string]func(*corev1.Container){
+		"command":     func(c *corev1.Container) { c.Command = []string{"sleep", "3600"} },
+		"args":        func(c *corev1.Container) { c.Args = []string{"changed"} },
+		"environment": func(c *corev1.Container) { c.Env = []corev1.EnvVar{{Name: "OTHER"}} },
+		"liveness":    func(c *corev1.Container) { c.LivenessProbe = &corev1.Probe{} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			drift := live.DeepCopy()
+			change(&drift.Spec.Template.Spec.Containers[0])
+			if matchesDeploymentTarget(drift, desired) {
+				t.Fatal("unsupported execution change accepted as the target")
+			}
+		})
+	}
+}
+
 func TestAssessApplicationReady(t *testing.T) {
 	tests := []struct {
 		name       string
