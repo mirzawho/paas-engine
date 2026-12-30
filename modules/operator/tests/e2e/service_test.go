@@ -266,26 +266,47 @@ func TestInternalService(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Observe the protected stop through the edit before requesting a start.
-	observe, cancel := context.WithTimeout(ctx, 10*time.Second)
-	err = wait.PollUntilContextCancel(observe, 250*time.Millisecond, true, func(ctx context.Context) (bool, error) {
-		d, err := admin.AppsV1().Deployments(app.GetNamespace()).Get(ctx, depName, metav1.GetOptions{})
+	// Check the exact input pair after both the stopped edit and the start.
+	waitServiceObservation := func(target *unstructured.Unstructured) {
+		t.Helper()
+		managers, err := admin.CoreV1().Pods(systemNS).List(ctx, metav1.ListOptions{LabelSelector: "app.kubernetes.io/name=paas-engine-operator"})
+		if err != nil || len(managers.Items) != 1 {
+			t.Fatal("expected one manager")
+		}
+		err = wait.PollUntilContextTimeout(ctx, time.Second, 45*time.Second, true, func(ctx context.Context) (bool, error) {
+			data, err := admin.CoreV1().Pods(systemNS).GetLogs(managers.Items[0].Name, &corev1.PodLogOptions{TailLines: ptr(int64(300))}).DoRaw(ctx)
+			if err != nil {
+				return false, err
+			}
+			for _, line := range strings.Split(string(data), "\n") {
+				if !matchesReconciliation(line, changed, "service reconciled") {
+					continue
+				}
+				var record struct {
+					ApplicationUID    types.UID
+					ControlUID        types.UID
+					ControlGeneration int64
+				}
+				if json.Unmarshal([]byte(line), &record) == nil && record.ApplicationUID == changed.GetUID() && record.ControlUID == target.GetUID() && record.ControlGeneration == target.GetGeneration() {
+					return true, nil
+				}
+			}
+			return false, nil
+		})
 		if err != nil {
-			return false, err
+			t.Fatal("no current Service observation", err)
 		}
-		if d.Spec.Replicas == nil || *d.Spec.Replicas != 0 || d.Status.Replicas != 0 {
-			return false, fmt.Errorf("workload restarted while stopped")
-		}
-		return false, nil
-	})
-	cancel()
-	if err != context.DeadlineExceeded {
-		t.Fatalf("stopped edit observation: %v", err)
+	}
+	waitServiceObservation(control)
+	held, err := admin.AppsV1().Deployments(app.GetNamespace()).Get(ctx, depName, metav1.GetOptions{})
+	if err != nil || held.Spec.Replicas == nil || *held.Spec.Replicas != 0 || held.Status.Replicas != 0 {
+		t.Fatal("stopped edit activated the workload")
 	}
 	runningControl, err := patchIntent(control, "running")
 	if err != nil {
 		t.Fatal(err)
 	}
+	waitServiceObservation(runningControl)
 	current, err := admin.CoreV1().Services(app.GetNamespace()).Get(ctx, svc.Name, metav1.GetOptions{})
 	if err != nil || current.UID != svc.UID || current.Spec.ClusterIP != svc.Spec.ClusterIP {
 		t.Fatal("stop/start changed Service identity")

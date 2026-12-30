@@ -69,7 +69,13 @@ func (r *ApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	// Routing follows the current port even while stopped. Never make a
 	// drain depend on a successful Service write.
 	if err == nil {
-		err = r.reconcileService(ctx, &app, &control)
+		var observation serviceObservation
+		observation, err = r.reconcileService(ctx, &app, &control)
+		if err == nil && observation.required && observation.controlGeneration > 1 {
+			ctrl.LoggerFrom(ctx).Info("service reconciled", "namespace", app.Namespace, "application", app.Name,
+				"applicationUID", observation.applicationUID, "generation", observation.applicationGeneration,
+				"controlUID", observation.controlUID, "controlGeneration", observation.controlGeneration)
+		}
 	}
 	if err != nil {
 		if errors.Is(err, errTargetChanged) {

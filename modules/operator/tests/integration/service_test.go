@@ -20,6 +20,22 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
+// Move a protected input after a Service read, before the next verification.
+type serviceReadRace struct {
+	client.Reader
+	after func()
+}
+
+func (r *serviceReadRace) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	err := r.Reader.Get(ctx, key, obj, opts...)
+	if _, ok := obj.(*corev1.Service); ok && r.after != nil {
+		after := r.after
+		r.after = nil
+		after()
+	}
+	return err
+}
+
 func TestServiceReconcile(t *testing.T) {
 	_, cfg, kube := startAPI(t, "../../config/crd/bases")
 	ctx := t.Context()
@@ -139,6 +155,21 @@ func TestServiceReconcile(t *testing.T) {
 	if err := c.Get(ctx, key, &svc); err != nil || svc.ResourceVersion != version {
 		t.Fatal("unchanged Service written")
 	}
+	// A no-op over an unchanged Service is still stale if an input moved.
+	r.Reader = &serviceReadRace{Reader: c, after: func() {
+		app.Spec.Image = "nginx:stable"
+		if err := c.Update(ctx, &app); err != nil {
+			t.Fatal(err)
+		}
+	}}
+	result, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(&app)})
+	r.Reader = c
+	if err != nil || result.RequeueAfter <= 0 {
+		t.Fatalf("stale Service observation was accepted: %v, %v", result, err)
+	}
+	if err := reconcile(); err != nil {
+		t.Fatal(err)
+	}
 	control.Spec.Intent = api.IntentStopped
 	if err := c.Update(ctx, control); err != nil {
 		t.Fatal(err)
@@ -146,7 +177,7 @@ func TestServiceReconcile(t *testing.T) {
 	if err := reconcile(); err != nil {
 		t.Fatal(err)
 	}
-	app.Spec.Image = "nginx:stable"
+	app.Spec.Image = "nginx:latest"
 	if err := c.Update(ctx, &app); err != nil {
 		t.Fatal(err)
 	}
@@ -208,6 +239,28 @@ func TestServiceReconcile(t *testing.T) {
 	}
 	if err := c.Get(ctx, client.ObjectKeyFromObject(&dep), &dep); err != nil {
 		t.Fatal("workload removed")
+	}
+	// A delayed event after a port removal must still use the current spec.
+	if err := reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(ctx, key, &svc); !apierrors.IsNotFound(err) {
+		t.Fatal("stale request restored a removed Service")
+	}
+	r.Reader = &serviceReadRace{Reader: c, after: func() {
+		control.Spec.Intent = api.IntentStopped
+		if err := c.Update(ctx, control); err != nil {
+			t.Fatal(err)
+		}
+	}}
+	result, err = r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(&app)})
+	r.Reader = c
+	if err != nil || result.RequeueAfter <= 0 {
+		t.Fatalf("absent route accepted a stale control: %v, %v", result, err)
+	}
+	control.Spec.Intent = api.IntentRunning
+	if err := c.Update(ctx, control); err != nil {
+		t.Fatal(err)
 	}
 	foreign := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: app.Namespace}, Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{{Port: 80}}}}
 	if err := c.Create(ctx, foreign); err != nil {
