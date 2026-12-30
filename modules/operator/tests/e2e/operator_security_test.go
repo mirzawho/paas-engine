@@ -11,6 +11,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/kubernetes"
@@ -144,12 +145,19 @@ func TestOperatorDebugExposure(t *testing.T) {
 			t.Fatalf("%s unavailable: %v", path, err)
 		}
 	}
+	// The same proxy must reach the running health listener. A forbidden
+	// response or a transport timeout is not evidence that a port is closed.
 	for _, endpoint := range []struct {
 		port int
 		path string
 	}{{8081, "debug/pprof/"}, {8081, "metrics"}, {8080, "metrics"}, {6060, "debug/pprof/"}} {
-		if err := proxy(endpoint.port, endpoint.path); err == nil {
-			t.Fatalf("unexpected endpoint on port %d", endpoint.port)
+		err := proxy(endpoint.port, endpoint.path)
+		if endpoint.port == 8081 {
+			if !apierrors.IsNotFound(err) {
+				t.Fatalf("expected missing path on health endpoint, got %s", apierrors.ReasonForError(err))
+			}
+		} else if err == nil || !strings.Contains(err.Error(), "connection refused") {
+			t.Fatalf("expected refused connection on port %d", endpoint.port)
 		}
 	}
 }

@@ -76,10 +76,25 @@ for actor in provisioners configuration-writers management; do
   k get csr "$request" -o jsonpath='{.status.certificate}' | base64 -d > "$dir/$actor.crt"
 done
 PAAS_RBAC_E2E_CONTEXT="kind-$cluster" go test -v -tags=e2e ./tests/e2e -run 'TestOperatorRBACPositive|TestOperatorRBACNegative|TestOwnerReferenceAuthorization|TestOperatorSecurityContext|TestOperatorReadOnlyFilesystem|TestOperatorDebugExposure' -count=1 -timeout=15m
+# Only this manager watches the two custom resources in this fresh cluster.
+# Observe the API server's active WATCH requests immediately around SIGTERM.
+active_watches() {
+  k get --raw /metrics | awk '/^apiserver_longrunning_requests[{]/ && /group="paas.mhmirzaei.ir"/ && /verb="WATCH"/ { total += $NF } END { print total+0 }'
+}
 k delete validatingwebhookconfiguration paas-engine-webhook
 k logs -f "$pod" >"$dir/manager.log" &
 logs=$!
+before=$(active_watches)
+test "$before" -ge 2
+echo "Active Application and control watches before termination: $before"
 k scale deployment/"$manager" --replicas=0
 k wait --for=delete pod/"$pod" --timeout=60s
 wait "$logs"
 grep -q 'manager stopped after cancellation' "$dir/manager.log"
+for attempt in {1..20}; do
+  remaining=$(active_watches)
+  if [[ "$remaining" == 0 ]]; then break; fi
+  sleep 1
+done
+test "$remaining" = 0
+echo 'Manager stopped cleanly and API watches closed'

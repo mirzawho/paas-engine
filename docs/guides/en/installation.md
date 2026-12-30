@@ -4,7 +4,11 @@ The checked-in manager and RBAC components are inputs to a future installation
 bundle; they are not a complete installation. The manager runs as UID and GID
 65532, with a read-only root filesystem, no privilege escalation or added
 capabilities, and the runtime default seccomp profile. It uses no writable
-runtime directory. Its admission certificate Secret and the projected
+runtime directory. The only configured file path is the admission certificate
+directory. The manager reads the CA and serving files there. It exposes no
+writable path setting. The disposable fixture checks a missing certificate
+directory fails at startup and verifies the installed Pod has no writable
+mounts. Its admission certificate Secret and the projected
 ServiceAccount credentials are mounted read-only. The manager needs its own
 ServiceAccount token for Kubernetes API access; workload token policy is
 separate. Protect the admission Secret and do not copy credentials into logs or
@@ -22,3 +26,9 @@ The initial manager requests are 100m CPU and 128 MiB memory, with limits of
 the default 30-second manager shutdown timeout. These are conservative starting
 values, not capacity or availability guarantees; revise them using load-test
 evidence. The values are independent of workload resource quantities.
+
+The disposable cluster checks the API server's active Application and control
+watches immediately before scaling the manager to zero. It requires a clean
+shutdown message and closure of those watches. This uses the fixture's
+administrative access to API server metrics. The Operator does not require
+metrics access or expose a metrics listener for this check.
