@@ -208,6 +208,8 @@ func TestDeploymentAPI(t *testing.T) {
 		t.Fatalf("equivalent quantity caused a write: %v", err)
 	}
 	app.Spec.Image = "nginx:stable"
+	app.Spec.Resources.Requests.Memory = "96Mi"
+	app.Spec.Resources.Limits.Memory = "192Mi"
 	port := int32(8080)
 	app.Spec.Port = &port
 	if err := c.Update(ctx, &app); err != nil {
@@ -236,6 +238,10 @@ func TestDeploymentAPI(t *testing.T) {
 	}
 	if dep.UID != original.UID || dep.Spec.Template.Spec.Containers[0].Image != "nginx:stable" || dep.Spec.Template.Spec.Containers[0].Ports[0].Name != "app" || dep.Spec.Template.Spec.Containers[0].Ports[0].ContainerPort != port {
 		t.Fatal("update did not preserve identity or set port")
+	}
+	res := dep.Spec.Template.Spec.Containers[0].Resources
+	if res.Requests.Memory().String() != "96Mi" || res.Limits.Memory().String() != "192Mi" || res.Requests.Cpu().MilliValue() != 100 || res.Limits.Cpu().MilliValue() != 250 {
+		t.Fatal("update did not project independent resource quantities")
 	}
 	// A conflict retry must reread the control and abandon a superseded target.
 	app.Spec.Image = "nginx:1.27"

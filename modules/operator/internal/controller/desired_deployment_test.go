@@ -19,7 +19,18 @@ func TestDesiredDeployment(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			c := d.Spec.Template.Spec.Containers[0]
+			pod := d.Spec.Template.Spec
+			if len(pod.Containers) != 1 || len(pod.InitContainers) != 0 || pod.HostNetwork || pod.HostPID || pod.HostIPC || len(pod.Volumes) != 0 {
+				t.Fatal("unexpected workload exposure or container count")
+			}
+			c := pod.Containers[0]
+			if len(c.Command) != 0 || len(c.Args) != 0 || c.Resources.Requests.Memory().String() != "64Mi" || c.Resources.Limits.Memory().String() != "128Mi" {
+				t.Fatal("unexpected command or memory projection")
+			}
+			rolling := d.Spec.Strategy.RollingUpdate
+			if d.Spec.Strategy.Type != "RollingUpdate" || rolling == nil || rolling.MaxSurge.String() != "1" || rolling.MaxUnavailable.String() != "0" || *pod.TerminationGracePeriodSeconds != 30 {
+				t.Fatal("unexpected rollout policy or grace period")
+			}
 			if c.ImagePullPolicy != tc.policy || c.Name != "app" || len(c.Ports) != 0 || c.Resources.Requests.Cpu().String() != "100m" || c.Resources.Limits.Cpu().String() != "500m" {
 				t.Fatal("wrong managed container shape")
 			}
