@@ -18,6 +18,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/clientcmd"
 )
 
@@ -91,6 +92,7 @@ func checkNginxProfile(t *testing.T, variant, image string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var admitted *corev1.Pod
 	err = wait.PollUntilContextTimeout(ctx, time.Second, 5*time.Minute, true, func(ctx context.Context) (bool, error) {
 		d, e := admin.AppsV1().Deployments("project-demo").Get(ctx, depName, metav1.GetOptions{})
 		if e != nil {
@@ -117,6 +119,7 @@ func checkNginxProfile(t *testing.T, variant, image string) {
 			if e != nil || !strings.Contains(string(body), "Welcome to nginx") {
 				return false, nil
 			}
+			admitted = pod.DeepCopy()
 			t.Logf("image=%s runtimeImage=%s nginx HTTP response verified, token mount absent", image, id)
 			return true, nil
 		}
@@ -125,6 +128,7 @@ func checkNginxProfile(t *testing.T, variant, image string) {
 	if err != nil {
 		t.Fatalf("workload did not serve under security profile: %v", err)
 	}
+	checkNginxRestrictions(t, admin, admitted, variant)
 	if _, err = writer.Resource(apps).Namespace("project-demo").Patch(ctx, name, types.MergePatchType, []byte(`{"spec":{"port":81}}`), metav1.PatchOptions{}); err != nil {
 		t.Fatal("patch Application:", err)
 	}
@@ -151,5 +155,85 @@ func checkNginxProfile(t *testing.T, variant, image string) {
 	})
 	if err != nil {
 		t.Fatalf("patched workload did not converge: %v", err)
+	}
+}
+
+// Compare isolated test Pods against the exact admitted nginx image. Runtime
+// restrictions here are experiments, not additional user-facing settings.
+func checkNginxRestrictions(t *testing.T, admin *kubernetes.Clientset, baseline *corev1.Pod, variant string) {
+	t.Helper()
+	ctx := t.Context()
+	pods := admin.CoreV1().Pods(baseline.Namespace)
+	imageID := baseline.Status.ContainerStatuses[0].ImageID
+	for _, test := range []struct {
+		name     string
+		drop     []corev1.Capability
+		readOnly bool
+	}{
+		{name: "drop-all", drop: []corev1.Capability{"ALL"}},
+		{name: "drop-chown", drop: []corev1.Capability{"CHOWN"}},
+		{name: "drop-setuid", drop: []corev1.Capability{"SETUID"}},
+		{name: "drop-setgid", drop: []corev1.Capability{"SETGID"}},
+		{name: "read-only", readOnly: true},
+	} {
+		c := baseline.Spec.Containers[0].DeepCopy()
+		c.SecurityContext.ReadOnlyRootFilesystem = ptr(test.readOnly)
+		c.SecurityContext.Capabilities = &corev1.Capabilities{Drop: test.drop}
+		c.ImagePullPolicy = corev1.PullIfNotPresent
+		pod, err := pods.Create(ctx, &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: "restriction-" + variant + "-" + test.name, Namespace: baseline.Namespace},
+			Spec:       corev1.PodSpec{AutomountServiceAccountToken: ptr(false), RestartPolicy: corev1.RestartPolicyNever, Containers: []corev1.Container{*c}},
+		}, metav1.CreateOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			if err := pods.Delete(ctx, pod.Name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &pod.UID}}); err != nil {
+				t.Error(err)
+			}
+		})
+		err = wait.PollUntilContextTimeout(ctx, time.Second, time.Minute, true, func(ctx context.Context) (bool, error) {
+			current, err := pods.Get(ctx, pod.Name, metav1.GetOptions{})
+			if err != nil {
+				return false, err
+			}
+			if len(current.Status.ContainerStatuses) != 1 {
+				return false, nil
+			}
+			status := current.Status.ContainerStatuses[0]
+			if status.ImageID == "" {
+				return false, nil
+			}
+			if status.ImageID != imageID {
+				t.Fatal("restriction test used a different image")
+			}
+			if status.State.Terminated != nil {
+				data, err := pods.GetLogs(pod.Name, &corev1.PodLogOptions{TailLines: ptr(int64(30))}).DoRaw(ctx)
+				if err != nil {
+					return false, err
+				}
+				for _, reason := range []string{"Read-only file system", "Operation not permitted", "Permission denied"} {
+					if strings.Contains(string(data), reason) && status.State.Terminated.ExitCode != 0 {
+						t.Logf("nginx restriction=%s image=%s failed: %s", test.name, imageID, reason)
+						return true, nil
+					}
+				}
+				t.Fatal("restriction caused an unexplained termination")
+			}
+			if !status.Ready {
+				return false, nil
+			}
+			body, err := admin.CoreV1().RESTClient().Get().Namespace(pod.Namespace).Resource("pods").Name(pod.Name + ":80").SubResource("proxy").DoRaw(ctx)
+			if err != nil || !strings.Contains(string(body), "Welcome to nginx") {
+				return false, nil
+			}
+			t.Logf("nginx restriction=%s image=%s served HTTP", test.name, imageID)
+			return true, nil
+		})
+		if err != nil {
+			t.Fatalf("unverified restriction %s: %v", test.name, err)
+		}
 	}
 }
