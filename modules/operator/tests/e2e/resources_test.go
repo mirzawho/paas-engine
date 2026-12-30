@@ -111,6 +111,35 @@ func TestResources(t *testing.T) {
 			t.Fatal("rejected update changed workload")
 		}
 	}
+	// Block only the surge, then remove the constraint without a spec edit.
+	quotas := admin.CoreV1().ResourceQuotas(app.GetNamespace())
+	quota, err := quotas.Create(ctx, &corev1.ResourceQuota{
+		ObjectMeta: metav1.ObjectMeta{Name: "resources-surge"},
+		Spec:       corev1.ResourceQuotaSpec{Hard: corev1.ResourceList{corev1.ResourcePods: resource.MustParse("1")}},
+	}, metav1.CreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deleteQuota := func(ctx context.Context) error {
+		return quotas.Delete(ctx, quota.Name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &quota.UID}})
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := deleteQuota(ctx); err != nil && !apierrors.IsNotFound(err) {
+			t.Error(err)
+		}
+	})
+	err = wait.PollUntilContextTimeout(ctx, time.Second, time.Minute, true, func(ctx context.Context) (bool, error) {
+		q, err := quotas.Get(ctx, quota.Name, metav1.GetOptions{})
+		if err != nil {
+			return false, err
+		}
+		return q.Status.Used.Pods().Value() >= 1 && q.Status.Hard.Pods().Value() == 1, nil
+	})
+	if err != nil {
+		t.Fatal("quota not active", err)
+	}
 	// Distinct decimal and binary memory amounts must each produce a rollout.
 	previousSets := len(beforeRS.Items)
 	for _, memory := range []string{"512M", "512Mi"} {
@@ -118,6 +147,36 @@ func TestResources(t *testing.T) {
 		target, e := objects.Patch(ctx, app.GetName(), types.MergePatchType, []byte(patch), metav1.PatchOptions{})
 		if e != nil {
 			t.Fatal(e)
+		}
+		if memory == "512M" {
+			e = wait.PollUntilContextTimeout(ctx, time.Second, time.Minute, true, func(ctx context.Context) (bool, error) {
+				sets, err := admin.AppsV1().ReplicaSets(app.GetNamespace()).List(ctx, metav1.ListOptions{LabelSelector: selector})
+				if err != nil {
+					return false, err
+				}
+				for _, rs := range sets.Items {
+					if rs.Spec.Template.Spec.Containers[0].Resources.Requests.Memory().Cmp(resource.MustParse(memory)) != 0 {
+						continue
+					}
+					for _, condition := range rs.Status.Conditions {
+						if condition.Type == "ReplicaFailure" && condition.Status == corev1.ConditionTrue && condition.Reason == "FailedCreate" && strings.Contains(condition.Message, "exceeded quota") {
+							return true, nil
+						}
+					}
+				}
+				return false, nil
+			})
+			if e != nil {
+				t.Fatal("expected surge quota failure", e)
+			}
+			blocked, err := ds.Get(ctx, name, metav1.GetOptions{})
+			if err != nil || blocked.Status.AvailableReplicas != 1 {
+				t.Fatal("quota rejection changed available capacity")
+			}
+			if err := deleteQuota(ctx); err != nil {
+				t.Fatal(err)
+			}
+			t.Logf("quota blocked surge at Application generation=%d", target.GetGeneration())
 		}
 		e = wait.PollUntilContextTimeout(ctx, time.Second, 5*time.Minute, true, func(ctx context.Context) (bool, error) {
 			d, err := ds.Get(ctx, name, metav1.GetOptions{})
@@ -148,6 +207,10 @@ func TestResources(t *testing.T) {
 		sets, e := admin.AppsV1().ReplicaSets(app.GetNamespace()).List(ctx, metav1.ListOptions{LabelSelector: selector})
 		if e != nil || len(sets.Items) <= previousSets {
 			t.Fatal("memory change did not create ReplicaSet")
+		}
+		stored, err := objects.Get(ctx, app.GetName(), metav1.GetOptions{})
+		if err != nil || stored.GetGeneration() != target.GetGeneration() || !reflect.DeepEqual(stored.Object["spec"], target.Object["spec"]) {
+			t.Fatal("rollout required an unexpected configuration change")
 		}
 		previousSets = len(sets.Items)
 		t.Logf("memory=%s application generation=%d deployment generation=%d replicasets=%d", memory, target.GetGeneration(), stable.Generation, len(sets.Items))
