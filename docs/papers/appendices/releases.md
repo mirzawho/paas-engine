@@ -1,0 +1,30 @@
+# Operator candidate images
+
+[Operator image](../../../.github/workflows/operator-image.yml) tests pull requests with read-only repository access. Only the protected main push or an explicit dispatch on protected main can publish. Both require the exact checkout, current main and ancestry from the [lifecycle implementation](https://github.com/mirzawho/paas-engine/commit/91f4be0907a3bc7ed026cd688801a6fcfcf2ef2b1bbe50518a84f7bb48240b18). The repository maintainers review and pin action upgrades in a pull request before they reach that workflow.
+
+The publication job uses the run's short-lived GitHub token with package write access. The destination is `ghcr.io/mirzawho/paas-engine-operator`. Check that the package is linked to `mirzawho/paas-engine` and that the repository can write it. A new package can be private. The owner must explicitly decide any permanent change to public visibility. Public installation requires an anonymous pull on both native platforms.
+
+## Identity and evidence
+
+The [Operator Makefile](../../../modules/operator/Makefile) validates the source, version and UTC commit timestamp. The default `dev` build uses `sha-<fullsha>`. A named build uses `<buildVersion>-sha-<fullsha>`. Use a tag-compatible version of up to 59 characters starting with a letter or digit. A change to the embedded version requires a separate identity.
+
+The workflow requires product validation and both native Linux image and workload jobs. It uploads content by digest, compares registry bytes with the tested OCI index and native image configuration IDs, then checks the tag. A different digest or an ambiguous lookup fails. It verifies the tag again after creation. Runs for the same commit are serialized. Consumers must pin the verified index digest because registry tags can be changed outside this workflow.
+
+Download `image-metadata.json` from the exact successful run's `operator-image-<sha>-<attempt>` artifact. Check the source, build version, index, platform descriptors, job results and run URL. The artifact records build and registry evidence. Confirm the separate published-image jobs also passed before using the candidate. They pull anonymously and exercise the real image in fresh disposable clusters. No release is created.
+
+From a full checkout, use the downloaded metadata and a disposable native Linux Docker environment with Bash, jq, sha256sum and Buildx.
+
+```bash
+metadata=./image-metadata.json
+scripts/release/verify-image.sh \
+  --image "$(jq -er '.imageRepository + "@" + .indexDigest' "$metadata")" \
+  --commit "$(jq -er .sourceCommit "$metadata")" \
+  --version "$(jq -er .buildVersion "$metadata")"
+```
+
+## Recover an interrupted run
+
+1. Inspect the failed job and the registry readback in the run summary. A pushed digest alone does not establish a successful candidate.
+2. If the tag exists, compare its raw index digest, platform descriptors, source and version with the recorded result. Stop on a mismatch. For access errors, check package linkage, Actions permissions and visibility first.
+3. For the same protected main commit and version, dispatch the full workflow again. It checks the existing tag before reuse and reconstructs the metadata. A missing test record or artifact cannot be substituted with a guessed value. If main advanced, review the new source as a separate candidate.
+4. To exercise interrupted publication, use the same validated inputs with `simulateUploadFailure` set to true. Expect a failed run after readback and before upload. Repeat with false and verify reuse, the new artifact and both published-image jobs.
