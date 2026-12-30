@@ -386,6 +386,17 @@ func TestManager(t *testing.T) {
 		t.Fatal(err)
 	}
 	poll(func() bool { return primary.Load() > before })
+	// A status-only update on an owned Deployment must enqueue its Application.
+	before = primary.Load()
+	generation := dep.Generation
+	dep.Status.ObservedGeneration = generation
+	if err := mgr.GetClient().Status().Update(ctx, dep); err != nil {
+		t.Fatal(err)
+	}
+	if dep.Generation != generation {
+		t.Fatal("status update changed generation")
+	}
+	poll(func() bool { return primary.Load() > before })
 	if standby.Load() != 0 {
 		t.Fatal("standby reconciled before election")
 	}

@@ -4,7 +4,9 @@ package e2e
 
 import (
 	"context"
+	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -48,6 +50,13 @@ func TestDeploymentLifecycle(t *testing.T) {
 				return false, nil
 			}
 			found = d
+			if len(d.Spec.Template.Spec.Containers) != 1 {
+				return false, nil
+			}
+			resources := d.Spec.Template.Spec.Containers[0].Resources
+			if resources.Requests.Cpu().MilliValue() != 100 || resources.Limits.Cpu().MilliValue() != 250 {
+				return false, nil
+			}
 			return d.Status.ObservedGeneration >= d.Generation && d.Status.AvailableReplicas == 1 && d.Status.ReadyReplicas == 1 && d.Status.Replicas == 1 && d.Status.UpdatedReplicas == 1 && d.Spec.Template.Spec.Containers[0].Image == image, nil
 		})
 		if err != nil {
@@ -108,14 +117,38 @@ func TestDeploymentLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = writer.Resource(apps).Namespace(app.GetNamespace()).Patch(ctx, app.GetName(), types.MergePatchType, []byte(`{"spec":{"resources":{"requests":{"cpu":"0.1"}}}}`), metav1.PatchOptions{}); err != nil {
-		t.Fatal(err)
+	// A no-op needs a positive acknowledgement for each generation; a
+	// quiet Deployment alone may mean the controller has not run yet.
+	managers, err := admin.CoreV1().Pods(systemNS).List(ctx, metav1.ListOptions{LabelSelector: "app.kubernetes.io/name=paas-engine-operator"})
+	if err != nil || len(managers.Items) != 1 || managers.Items[0].Spec.Containers[0].Image != os.Getenv("OPERATOR_IMAGE") {
+		t.Fatal("cannot verify the installed operator image")
 	}
-	time.Sleep(2 * time.Second)
-	if _, err = writer.Resource(apps).Namespace(app.GetNamespace()).Patch(ctx, app.GetName(), types.MergePatchType, []byte(`{"spec":{"resources":{"requests":{"cpu":"100m"}}}}`), metav1.PatchOptions{}); err != nil {
-		t.Fatal(err)
+	for _, cpu := range []string{"0.1", "100m"} {
+		changed, err := writer.Resource(apps).Namespace(app.GetNamespace()).Patch(ctx, app.GetName(), types.MergePatchType, []byte(`{"spec":{"resources":{"requests":{"cpu":"`+cpu+`"}}}}`), metav1.PatchOptions{})
+		if err != nil {
+			t.Fatal("equivalent configuration patch denied")
+		}
+		err = wait.PollUntilContextTimeout(ctx, time.Second, 45*time.Second, true, func(ctx context.Context) (bool, error) {
+			data, e := admin.CoreV1().Pods(systemNS).GetLogs(managers.Items[0].Name, &corev1.PodLogOptions{TailLines: ptr(int64(300))}).DoRaw(ctx)
+			if e != nil {
+				return false, e
+			}
+			for _, line := range strings.Split(string(data), "\n") {
+				var record struct {
+					Msg, Namespace, Application string
+					Generation                  int64
+				}
+				if json.Unmarshal([]byte(line), &record) == nil && record.Msg == "deployment unchanged" && record.Namespace == app.GetNamespace() && record.Application == app.GetName() && record.Generation == changed.GetGeneration() {
+					return true, nil
+				}
+			}
+			return false, nil
+		})
+		if err != nil {
+			t.Fatal("no reconciliation evidence for equivalent request")
+		}
+		t.Logf("unchanged Deployment reconciled application generation=%d", changed.GetGeneration())
 	}
-	time.Sleep(2 * time.Second)
 	stable, err := deployments.Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -161,6 +194,27 @@ func TestDeploymentLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	recovered := waitAvailable("nginx:stable")
+	if recovered.Generation <= stalled.Generation {
+		t.Fatal("did not observe the recovered Deployment generation")
+	}
+	recoveredPods, err := admin.CoreV1().Pods(app.GetNamespace()).List(ctx, metav1.ListOptions{LabelSelector: metav1.FormatLabelSelector(recovered.Spec.Selector)})
+	if err != nil {
+		t.Fatal("read recovered Pods")
+	}
+	var ready int
+	for _, pod := range recoveredPods.Items {
+		if pod.DeletionTimestamp != nil || len(pod.Spec.Containers) != 1 || len(pod.Status.ContainerStatuses) != 1 || !pod.Status.ContainerStatuses[0].Ready {
+			continue
+		}
+		c := pod.Spec.Containers[0]
+		if c.Image == "nginx:stable" && c.Resources.Requests.Cpu().MilliValue() == 100 && c.Resources.Limits.Cpu().MilliValue() == 250 && pod.Status.ContainerStatuses[0].ImageID != "" {
+			ready++
+			t.Logf("recovered generation=%d pod=%s imageID=%s", recovered.Generation, pod.UID, pod.Status.ContainerStatuses[0].ImageID)
+		}
+	}
+	if ready != 1 {
+		t.Fatal("missing recovered Pod at the corrected resource target")
+	}
 	if recovered.UID != first.UID {
 		t.Fatal("recovery changed Deployment identity")
 	}

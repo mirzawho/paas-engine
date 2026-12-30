@@ -19,6 +19,28 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
+// Exercise the cross-object race after a successful write, before the
+// reconciler rechecks the input generations. No API transaction is implied.
+type deploymentWriteObserver struct {
+	client.Client
+	after func()
+}
+
+func (c deploymentWriteObserver) Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {
+	err := c.Client.Create(ctx, obj, opts...)
+	if err == nil {
+		c.after()
+	}
+	return err
+}
+func (c deploymentWriteObserver) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+	err := c.Client.Patch(ctx, obj, patch, opts...)
+	if err == nil {
+		c.after()
+	}
+	return err
+}
+
 func TestDeploymentAPI(t *testing.T) {
 	_, cfg, kube := startAPI(t, "../../config/crd/bases")
 	ctx := t.Context()
@@ -76,6 +98,37 @@ func TestDeploymentAPI(t *testing.T) {
 	if err := c.Update(ctx, control); err != nil {
 		t.Fatal(err)
 	}
+	// Objects admitted before the protected webhook can contain parseable
+	// quantities that violate the execution contract.
+	app.Spec.Resources.Requests.CPU = "1m"
+	if err := c.Update(ctx, &app); err != nil {
+		t.Fatal(err)
+	}
+	if err := reconcile(); err == nil {
+		t.Fatal("invalid stored request was accepted")
+	}
+	if err := c.Get(ctx, key, &dep); !apierrors.IsNotFound(err) {
+		t.Fatal("invalid Application activated")
+	}
+	app.Spec.Resources.Requests.CPU = "100m"
+	if err := c.Update(ctx, &app); err != nil {
+		t.Fatal(err)
+	}
+	r.Client = deploymentWriteObserver{Client: c, after: func() {
+		control.Spec.Intent = api.IntentStopped
+		if err := c.Update(ctx, control); err != nil {
+			t.Fatal(err)
+		}
+	}}
+	result, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(&app)})
+	if err != nil || result.RequeueAfter <= 0 {
+		t.Fatal("successful create did not recheck superseding control")
+	}
+	r.Client = c
+	control.Spec.Intent = api.IntentRunning
+	if err := c.Update(ctx, control); err != nil {
+		t.Fatal(err)
+	}
 	if err := reconcile(); err != nil {
 		t.Fatal(err)
 	}
@@ -89,6 +142,20 @@ func TestDeploymentAPI(t *testing.T) {
 		t.Fatal("incorrect container")
 	}
 	original := dep.DeepCopy()
+	app.Spec.Resources.Limits.CPU = "50m"
+	if err := c.Update(ctx, &app); err != nil {
+		t.Fatal(err)
+	}
+	if err := reconcile(); err == nil {
+		t.Fatal("stored request above limit accepted")
+	}
+	if err := c.Get(ctx, key, &dep); err != nil || dep.ResourceVersion != original.ResourceVersion {
+		t.Fatal("invalid update changed the workload")
+	}
+	app.Spec.Resources.Limits.CPU = "250m"
+	if err := c.Update(ctx, &app); err != nil {
+		t.Fatal(err)
+	}
 	if err := reconcile(); err != nil {
 		t.Fatal(err)
 	}
@@ -114,9 +181,24 @@ func TestDeploymentAPI(t *testing.T) {
 	if err := c.Update(ctx, &app); err != nil {
 		t.Fatal(err)
 	}
+	r.Client = deploymentWriteObserver{Client: c, after: func() {
+		app.Spec.Image = "nginx:stable"
+		// Supersede the patch with a different valid port.
+		changedPort := int32(9090)
+		app.Spec.Port = &changedPort
+		if err := c.Update(ctx, &app); err != nil {
+			t.Fatal(err)
+		}
+	}}
+	result, err = r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(&app)})
+	if err != nil || result.RequeueAfter <= 0 {
+		t.Fatal("successful patch did not recheck superseding specification")
+	}
+	r.Client = c
 	if err := reconcile(); err != nil {
 		t.Fatal(err)
 	}
+	port = 9090
 	if err := c.Get(ctx, key, &dep); err != nil {
 		t.Fatal(err)
 	}

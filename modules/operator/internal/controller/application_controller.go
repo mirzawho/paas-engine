@@ -212,7 +212,7 @@ func (r *ApplicationReconciler) reconcileDeployment(ctx context.Context, app *ap
 			}
 		}
 		if equality.Semantic.DeepEqual(base.Spec, current.Spec) {
-			log.V(1).Info("deployment unchanged")
+			log.Info("deployment unchanged", "generation", app.Generation)
 			return nil
 		}
 		if err := r.verifyTarget(ctx, app, control); err != nil {

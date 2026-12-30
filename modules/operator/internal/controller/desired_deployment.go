@@ -6,6 +6,7 @@ import (
 
 	reference "github.com/distribution/reference"
 	api "github.com/mirzawho/paas-engine/modules/operator/api/v1alpha1"
+	"github.com/mirzawho/paas-engine/modules/operator/internal/validation"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -14,6 +15,11 @@ import (
 )
 
 func desiredDeployment(app *api.Application) (*appsv1.Deployment, error) {
+	// Stored objects may predate admission. Revalidate the live execution
+	// contract before constructing a mutation, without logging submitted values.
+	if problems := validation.Application(app.Spec); len(problems) != 0 {
+		return nil, fmt.Errorf("stored Application failed validation: %s", problems[0].Field)
+	}
 	name, err := ResourceName(app.Name, "deployment")
 	if err != nil {
 		return nil, err
