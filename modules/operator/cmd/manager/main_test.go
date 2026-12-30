@@ -1,0 +1,28 @@
+package main
+
+import (
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+
+	"github.com/mirzawho/paas-engine/modules/operator/internal/buildinfo"
+)
+
+func TestManagerVersion(t *testing.T) {
+	if os.Getenv("TEST_MANAGER_VERSION") == "1" {
+		os.Args = []string{"manager", "--version"}
+		os.Exit(run())
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestManagerVersion$")
+	cmd.Env = append(os.Environ(), "TEST_MANAGER_VERSION=1", "KUBECONFIG="+filepath.Join(t.TempDir(), "absent"))
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var info buildinfo.Identity
+	if err := json.Unmarshal(out, &info); err != nil || info != buildinfo.Current() {
+		t.Fatalf("invalid version output: %v", err)
+	}
+}
