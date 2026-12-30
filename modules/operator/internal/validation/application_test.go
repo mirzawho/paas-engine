@@ -114,7 +114,7 @@ func TestProbePaths(t *testing.T) {
 	for _, tc := range []struct {
 		path  string
 		valid bool
-	}{{"/", true}, {"/health/ready", true}, {"/a%20b", true}, {"", false}, {"health", false}, {"https://example.com/", false}, {"//example.com/a", false}, {"/foo?x=y", false}, {"/foo#bar", false}, {"/%zz", false}, {"/a b", false}} {
+	}{{"/", true}, {"/health/ready", true}, {"/a%20b", true}, {"/ready%7Cok", true}, {"/ready|ok", false}, {"/x<y", false}, {"", false}, {"health", false}, {"https://example.com/", false}, {"//example.com/a", false}, {"/foo?x=y", false}, {"/foo#bar", false}, {"/%zz", false}, {"/a b", false}} {
 		t.Run(tc.path, func(t *testing.T) {
 			s := base
 			s.Probe = &api.ProbeSpec{Readiness: &api.HTTPPathProbe{Path: tc.path}}

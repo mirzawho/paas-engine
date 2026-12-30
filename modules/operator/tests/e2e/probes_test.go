@@ -5,14 +5,19 @@ package e2e
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
 	api "github.com/mirzawho/paas-engine/modules/operator/api/v1alpha1"
 	operator "github.com/mirzawho/paas-engine/modules/operator/internal/controller"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -65,9 +70,57 @@ func TestSimpleProbes(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	owned := func(d *appsv1.Deployment, p *corev1.Pod) bool {
+		t.Helper()
+		owner := metav1.GetControllerOf(d)
+		if owner == nil || owner.UID != app.GetUID() || owner.Kind != "Application" {
+			t.Fatal("wrong Deployment owner")
+		}
+		ref := metav1.GetControllerOf(p)
+		if ref == nil || ref.Kind != "ReplicaSet" {
+			return false
+		}
+		rs, err := admin.AppsV1().ReplicaSets(p.Namespace).Get(ctx, ref.Name, metav1.GetOptions{})
+		if err != nil || rs.UID != ref.UID {
+			return false
+		}
+		parent := metav1.GetControllerOf(rs)
+		return parent != nil && parent.Kind == "Deployment" && parent.UID == d.UID
+	}
+	observed := func(p *corev1.Pod, reason, message string) bool {
+		t.Helper()
+		events, err := admin.CoreV1().Events(p.Namespace).List(ctx, metav1.ListOptions{FieldSelector: "involvedObject.uid=" + string(p.UID)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, ev := range events.Items {
+			if ev.InvolvedObject.UID == p.UID && ev.Reason == reason && strings.Contains(strings.ToLower(ev.Message), message) {
+				return true
+			}
+		}
+		return false
+	}
+	noFalseReady := func() {
+		t.Helper()
+		live, err := objects.Get(ctx, app.GetName(), metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		conditions, _, err := unstructured.NestedSlice(live.Object, "status", "conditions")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, v := range conditions {
+			c, ok := v.(map[string]any)
+			if ok && c["type"] == "Ready" && c["status"] == "True" {
+				t.Fatal("false Ready during failure or drain")
+			}
+		}
+	}
 	start := time.Now()
 	var sawStartup bool
 	var readyAt time.Time
+	var initialPod types.UID
 	poll(5*time.Minute, func(ctx context.Context) (bool, error) {
 		d, e := ds.Get(ctx, name, metav1.GetOptions{})
 		if e != nil {
@@ -79,15 +132,22 @@ func TestSimpleProbes(t *testing.T) {
 			return false, e
 		}
 		for _, p := range pods.Items {
-			if len(p.Status.ContainerStatuses) == 0 {
+			if len(p.Status.ContainerStatuses) == 0 || !owned(d, &p) || p.Spec.Containers[0].Image != "paas-engine/probe-fixture:v1" {
 				continue
 			}
 			s := p.Status.ContainerStatuses[0]
-			if s.Started != nil && !*s.Started && !s.Ready {
+			if s.Started != nil && !*s.Started && !s.Ready && observed(&p, "Unhealthy", "startup probe failed") {
 				sawStartup = true
+				initialPod = p.UID
 			}
-			if s.Ready && readyAt.IsZero() {
-				readyAt = time.Now()
+			if p.UID == initialPod && s.Ready && s.Started != nil && *s.Started {
+				for _, c := range p.Status.Conditions {
+					if c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue {
+						readyAt = c.LastTransitionTime.Time
+					}
+				}
+			} else {
+				readyAt = time.Time{}
 			}
 			if s.RestartCount != 0 {
 				return false, nil
@@ -99,9 +159,10 @@ func TestSimpleProbes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d.Spec.MinReadySeconds != 10 || d.Spec.Template.Spec.Containers[0].LivenessProbe != nil || time.Since(readyAt) < 9*time.Second {
+	if d.Spec.MinReadySeconds != 10 || d.Spec.Template.Spec.Containers[0].LivenessProbe != nil || time.Since(readyAt) < 10*time.Second {
 		t.Fatal("availability interval or liveness unexpected")
 	}
+	t.Logf("startup failure then PodReady=True for Pod=%s", initialPod)
 	t.Logf("delayed startup observed; ready after %s, available after %s; Application generation=%d control UID=%s generation=%d Deployment generation=%d", readyAt.Sub(start), time.Since(start), app.GetGeneration(), control.GetUID(), control.GetGeneration(), d.Generation)
 	original := d.DeepCopy()
 	sameInput := apply(`{"spec":{"probe":{"startup":{"path":"/startup"},"readiness":{"path":"/"}}}}`)
@@ -115,8 +176,8 @@ func TestSimpleProbes(t *testing.T) {
 		t.Fatal("equivalent update changed template")
 	}
 	for _, patch := range []string{`{"spec":{"port":null}}`, `{"spec":{"probe":{"startup":{"exec":{"command":["true"]}}}}}`, `{"spec":{"probe":{"readiness":{"periodSeconds":1}}}}`} {
-		if _, err = objects.Patch(ctx, app.GetName(), types.MergePatchType, []byte(patch), metav1.PatchOptions{}); err == nil {
-			t.Fatal("invalid update accepted")
+		if _, err = objects.Patch(ctx, app.GetName(), types.MergePatchType, []byte(patch), metav1.PatchOptions{}); !apierrors.IsInvalid(err) {
+			t.Fatalf("expected invalid probe input, got %v", err)
 		}
 	}
 	after, err := objects.Get(ctx, app.GetName(), metav1.GetOptions{})
@@ -134,7 +195,9 @@ func TestSimpleProbes(t *testing.T) {
 		if e != nil {
 			return false, nil
 		}
-		if d.Spec.Template.Spec.Containers[0].ReadinessProbe.HTTPGet.Path != "/missing" {
+		noFalseReady()
+		readiness := d.Spec.Template.Spec.Containers[0].ReadinessProbe
+		if d.UID != original.UID || d.Generation <= original.Generation || d.Status.ObservedGeneration < d.Generation || readiness == nil || readiness.HTTPGet == nil || readiness.HTTPGet.Path != "/missing" {
 			return false, nil
 		}
 		pods, e := admin.CoreV1().Pods(app.GetNamespace()).List(ctx, metav1.ListOptions{LabelSelector: selector})
@@ -142,9 +205,9 @@ func TestSimpleProbes(t *testing.T) {
 			return false, e
 		}
 		for _, p := range pods.Items {
-			if p.DeletionTimestamp == nil && p.Spec.Containers[0].ReadinessProbe != nil && p.Spec.Containers[0].ReadinessProbe.HTTPGet.Path == "/missing" && len(p.Status.ContainerStatuses) > 0 {
+			if p.DeletionTimestamp == nil && owned(d, &p) && p.Spec.Containers[0].ReadinessProbe != nil && p.Spec.Containers[0].ReadinessProbe.HTTPGet.Path == "/missing" && len(p.Status.ContainerStatuses) > 0 {
 				s := p.Status.ContainerStatuses[0]
-				if s.Started != nil && *s.Started && !s.Ready && s.RestartCount == 0 && d.Status.AvailableReplicas >= 1 && d.Status.UpdatedReplicas == 1 {
+				if observed(&p, "Unhealthy", "readiness probe failed") && s.Started != nil && *s.Started && !s.Ready && s.RestartCount == 0 && d.Status.AvailableReplicas >= 1 && d.Status.UpdatedReplicas == 1 {
 					failedPod = p.UID
 					return true, nil
 				}
@@ -158,6 +221,20 @@ func TestSimpleProbes(t *testing.T) {
 		if e != nil {
 			return false, e
 		}
+		noFalseReady()
+		current, err := ds.Get(ctx, name, metav1.GetOptions{})
+		if err != nil || current.UID != original.UID || current.Status.AvailableReplicas < 1 {
+			return false, fmt.Errorf("old capacity disappeared during failed readiness")
+		}
+		oldReady := false
+		for _, p := range pods.Items {
+			if p.UID == initialPod && p.DeletionTimestamp == nil && owned(current, &p) && len(p.Status.ContainerStatuses) == 1 && p.Status.ContainerStatuses[0].Ready {
+				oldReady = true
+			}
+		}
+		if !oldReady {
+			return false, fmt.Errorf("original Pod no longer serving")
+		}
 		for _, p := range pods.Items {
 			if p.UID == failedPod && p.DeletionTimestamp == nil && len(p.Status.ContainerStatuses) > 0 {
 				status := p.Status.ContainerStatuses[0]
@@ -170,14 +247,31 @@ func TestSimpleProbes(t *testing.T) {
 		return false, nil
 	})
 	t.Logf("readiness failed without restart with old capacity retained; Application generation=%d Pod=%s", failing.GetGeneration(), failedPod)
-	recovered := apply(`{"spec":{"probe":{"readiness":{"path":"/"}}}}`)
+	recovered := apply(`{"spec":{"probe":{"readiness":{"path":"/index.html"}}}}`)
 	poll(5*time.Minute, func(ctx context.Context) (bool, error) {
 		d, e := ds.Get(ctx, name, metav1.GetOptions{})
 		if e != nil {
 			return false, nil
 		}
 		readiness := d.Spec.Template.Spec.Containers[0].ReadinessProbe
-		return readiness != nil && readiness.HTTPGet != nil && readiness.HTTPGet.Path == "/" && d.Status.ObservedGeneration >= d.Generation && d.Status.AvailableReplicas == 1 && d.Status.UpdatedReplicas == 1 && d.Status.Replicas == 1, nil
+		if d.UID != original.UID || readiness == nil || readiness.HTTPGet == nil || readiness.HTTPGet.Path != "/index.html" || d.Status.ObservedGeneration < d.Generation || d.Status.AvailableReplicas != 1 || d.Status.UpdatedReplicas != 1 || d.Status.Replicas != 1 {
+			return false, nil
+		}
+		pods, err := admin.CoreV1().Pods(app.GetNamespace()).List(ctx, metav1.ListOptions{LabelSelector: selector})
+		if err != nil {
+			return false, err
+		}
+		for _, p := range pods.Items {
+			if p.UID == initialPod || p.UID == failedPod || p.DeletionTimestamp != nil || !owned(d, &p) || len(p.Status.ContainerStatuses) != 1 || !p.Status.ContainerStatuses[0].Ready {
+				continue
+			}
+			probe := p.Spec.Containers[0].ReadinessProbe
+			if probe != nil && probe.HTTPGet != nil && probe.HTTPGet.Path == "/index.html" {
+				t.Logf("recovered Pod=%s runtimeImage=%s Deployment generation=%d", p.UID, p.Status.ContainerStatuses[0].ImageID, d.Generation)
+				return true, nil
+			}
+		}
+		return false, nil
 	})
 	t.Logf("readiness recovered Application generation=%d", recovered.GetGeneration())
 	removed := apply(`{"spec":{"probe":{"readiness":null}}}`)
@@ -187,7 +281,7 @@ func TestSimpleProbes(t *testing.T) {
 			return false, nil
 		}
 		c := d.Spec.Template.Spec.Containers[0]
-		return c.ReadinessProbe == nil && c.StartupProbe != nil, nil
+		return c.ReadinessProbe == nil && c.StartupProbe != nil && d.Status.ObservedGeneration >= d.Generation && d.Status.AvailableReplicas == 1 && d.Status.UpdatedReplicas == 1 && d.Status.Replicas == 1, nil
 	})
 	t.Logf("readiness probe removal observed Application generation=%d", removed.GetGeneration())
 	// The failure threshold is intentionally the reviewed 60*5s budget.
@@ -197,8 +291,13 @@ func TestSimpleProbes(t *testing.T) {
 		if e != nil {
 			return false, e
 		}
+		noFalseReady()
+		d, err := ds.Get(ctx, name, metav1.GetOptions{})
+		if err != nil || d.UID != original.UID || d.Status.ObservedGeneration < d.Generation {
+			return false, nil
+		}
 		for _, p := range pods.Items {
-			if p.DeletionTimestamp == nil && p.Spec.Containers[0].StartupProbe != nil && p.Spec.Containers[0].StartupProbe.HTTPGet.Path == "/missing" && len(p.Status.ContainerStatuses) > 0 && p.Status.ContainerStatuses[0].RestartCount > 0 {
+			if p.DeletionTimestamp == nil && owned(d, &p) && p.Spec.Containers[0].StartupProbe != nil && p.Spec.Containers[0].StartupProbe.HTTPGet.Path == "/missing" && len(p.Status.ContainerStatuses) > 0 && p.Status.ContainerStatuses[0].RestartCount > 0 && observed(&p, "Unhealthy", "startup probe failed") && observed(&p, "Killing", "failed startup probe") {
 				t.Logf("startup failure restarted Pod=%s count=%d", p.UID, p.Status.ContainerStatuses[0].RestartCount)
 				return true, nil
 			}
@@ -232,32 +331,52 @@ func TestSimpleProbes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	beforeStop, err := ds.Get(ctx, name, metav1.GetOptions{})
+	if err != nil || beforeStop.UID != original.UID || beforeStop.Spec.Template.Spec.TerminationGracePeriodSeconds == nil || *beforeStop.Spec.Template.Spec.TerminationGracePeriodSeconds != 30 {
+		t.Fatal("invalid drain target or grace period")
+	}
 	stopped, err := managed.Patch(ctx, control.GetName(), types.JSONPatchType, patch, metav1.PatchOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	poll(3*time.Minute, func(ctx context.Context) (bool, error) {
+		noFalseReady()
 		d, e := ds.Get(ctx, name, metav1.GetOptions{})
 		if e != nil {
 			return false, e
 		}
-		pods, e := admin.CoreV1().Pods(app.GetNamespace()).List(ctx, metav1.ListOptions{LabelSelector: selector})
-		if e != nil {
-			return false, e
+		if d.UID != beforeStop.UID || !reflect.DeepEqual(d.Spec.Template, beforeStop.Spec.Template) {
+			t.Fatal("stop changed Deployment or template identity")
 		}
-		if d.Spec.Replicas == nil || *d.Spec.Replicas != 0 || d.Status.ObservedGeneration < d.Generation || d.Status.Replicas != 0 || len(pods.Items) != 0 {
+		if d.Spec.Replicas == nil || *d.Spec.Replicas != 0 || d.Status.ObservedGeneration < d.Generation || d.Status.Replicas != 0 {
 			return false, nil
 		}
-		sets, err := admin.AppsV1().ReplicaSets(app.GetNamespace()).List(ctx, metav1.ListOptions{LabelSelector: selector})
+		sets, err := admin.AppsV1().ReplicaSets(app.GetNamespace()).List(ctx, metav1.ListOptions{})
 		if err != nil {
 			return false, err
 		}
+		ownedSets := map[types.UID]bool{}
 		for _, rs := range sets.Items {
+			ref := metav1.GetControllerOf(&rs)
+			if ref == nil || ref.Kind != "Deployment" || ref.UID != d.UID {
+				continue
+			}
+			ownedSets[rs.UID] = true
 			if rs.Spec.Replicas == nil || *rs.Spec.Replicas != 0 || rs.Status.Replicas != 0 || rs.Status.ObservedGeneration < rs.Generation {
 				return false, nil
 			}
 		}
-		return len(sets.Items) > 0, nil
+		pods, err := admin.CoreV1().Pods(app.GetNamespace()).List(ctx, metav1.ListOptions{})
+		if err != nil {
+			return false, err
+		}
+		for _, pod := range pods.Items {
+			ref := metav1.GetControllerOf(&pod)
+			if ref != nil && ownedSets[ref.UID] || pod.Labels["paas.mhmirzaei.ir/application-uid"] == string(app.GetUID()) {
+				return false, nil
+			}
+		}
+		return len(ownedSets) > 0, nil
 	})
 	stored, err := objects.Get(ctx, app.GetName(), metav1.GetOptions{})
 	if err != nil {

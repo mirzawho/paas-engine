@@ -171,6 +171,9 @@ func TestApplicationProbeAdmission(t *testing.T) {
 		"numeric path": func(o *unstructured.Unstructured) {
 			_ = unstructured.SetNestedField(o.Object, int64(12), "spec", "probe", "readiness", "path")
 		},
+		"unescaped path": func(o *unstructured.Unstructured) {
+			_ = unstructured.SetNestedField(o.Object, "/health|ready", "spec", "probe", "readiness", "path")
+		},
 		"external URL": func(o *unstructured.Unstructured) {
 			_ = unstructured.SetNestedField(o.Object, "http://example.com/", "spec", "probe", "readiness", "path")
 		},
@@ -200,8 +203,22 @@ func TestApplicationProbeAdmission(t *testing.T) {
 				t.Fatal(err)
 			}
 			change(obj)
-			if err := actors.writer.Update(ctx, obj); err == nil {
-				t.Fatal("invalid update accepted")
+			err := actors.writer.Update(ctx, obj)
+			if !apierrors.IsInvalid(err) {
+				t.Fatalf("expected invalid input, got %v", err)
+			}
+			status, ok := err.(apierrors.APIStatus)
+			if !ok || status.Status().Details == nil {
+				t.Fatal("expected field rejection")
+			}
+			var matched bool
+			for _, cause := range status.Status().Details.Causes {
+				if cause.Field == "spec" || cause.Field == "spec.port" || strings.HasPrefix(cause.Field, "spec.probe") {
+					matched = true
+				}
+			}
+			if !matched {
+				t.Fatalf("unexpected field rejection: %v", err)
 			}
 			var current api.Application
 			if err := actors.writer.Get(ctx, client.ObjectKeyFromObject(app), &current); err != nil || current.Generation != original.Generation || !reflect.DeepEqual(current.Spec, original.Spec) {
