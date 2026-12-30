@@ -4,6 +4,7 @@ package validation
 import (
 	"github.com/distribution/reference"
 	api "github.com/mirzawho/paas-engine/modules/operator/api/v1alpha1"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 )
@@ -11,8 +12,15 @@ import (
 // Application validates values after structural and raw-presence validation.
 // Errors deliberately omit submitted values and parser details.
 func Application(spec api.ApplicationSpec) field.ErrorList {
+	_, errors := ApplicationResources(spec)
+	return errors
+}
+
+// ApplicationResources validates the complete spec and returns the parsed per-container quantities.
+func ApplicationResources(spec api.ApplicationSpec) (corev1.ResourceRequirements, field.ErrorList) {
 	path := field.NewPath("spec")
 	var errors field.ErrorList
+	resources := corev1.ResourceRequirements{Requests: corev1.ResourceList{}, Limits: corev1.ResourceList{}}
 	if spec.Image == "" {
 		errors = append(errors, field.Required(path.Child("image"), "image is required"))
 	} else if _, err := reference.ParseNormalizedNamed(spec.Image); err != nil {
@@ -20,14 +28,21 @@ func Application(spec api.ApplicationSpec) field.ErrorList {
 	}
 	for _, pair := range []struct {
 		name, request, limit, floor string
+		resourceName                corev1.ResourceName
 	}{
-		{"cpu", spec.Resources.Requests.CPU, spec.Resources.Limits.CPU, "100m"},
-		{"memory", spec.Resources.Requests.Memory, spec.Resources.Limits.Memory, "64Mi"},
+		{"cpu", spec.Resources.Requests.CPU, spec.Resources.Limits.CPU, "100m", corev1.ResourceCPU},
+		{"memory", spec.Resources.Requests.Memory, spec.Resources.Limits.Memory, "64Mi", corev1.ResourceMemory},
 	} {
 		requestPath := path.Child("resources", "requests", pair.name)
 		limitPath := path.Child("resources", "limits", pair.name)
 		request, requestErr := resource.ParseQuantity(pair.request)
 		limit, limitErr := resource.ParseQuantity(pair.limit)
+		if requestErr == nil {
+			resources.Requests[pair.resourceName] = request.DeepCopy()
+		}
+		if limitErr == nil {
+			resources.Limits[pair.resourceName] = limit.DeepCopy()
+		}
 		if requestErr != nil {
 			errors = append(errors, field.Invalid(requestPath, nil, "invalid quantity"))
 		} else if request.Cmp(resource.MustParse(pair.floor)) < 0 {
@@ -44,5 +59,5 @@ func Application(spec api.ApplicationSpec) field.ErrorList {
 	if spec.Port != nil && (*spec.Port < 1 || *spec.Port > 65535) {
 		errors = append(errors, field.Invalid(path.Child("port"), nil, "port must be between 1 and 65535"))
 	}
-	return errors
+	return resources, errors
 }

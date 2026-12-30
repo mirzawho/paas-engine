@@ -66,3 +66,42 @@ func TestValidatedSpecFields(t *testing.T) {
 		}
 	}
 }
+
+func TestResources(t *testing.T) {
+	base := api.ApplicationSpec{Image: "nginx", Resources: api.Resources{Requests: api.Quantities{CPU: "100m", Memory: "64Mi"}, Limits: api.Quantities{CPU: "250m", Memory: "128Mi"}}}
+	for _, tc := range []struct {
+		name   string
+		change func(*api.ApplicationSpec)
+		path   string
+	}{
+		{"equal", func(s *api.ApplicationSpec) { s.Resources.Limits = s.Resources.Requests }, ""},
+		{"decimal memory", func(s *api.ApplicationSpec) {
+			s.Resources.Requests.Memory = "512M"
+			s.Resources.Limits.Memory = "512Mi"
+		}, ""},
+		{"binary exceeds decimal", func(s *api.ApplicationSpec) {
+			s.Resources.Requests.Memory = "512Mi"
+			s.Resources.Limits.Memory = "512M"
+		}, "spec.resources.limits.memory"},
+		{"invalid suffix", func(s *api.ApplicationSpec) { s.Resources.Requests.Memory = "512MB" }, "spec.resources.requests.memory"},
+		{"large", func(s *api.ApplicationSpec) { s.Resources.Requests.CPU = "1000000"; s.Resources.Limits.CPU = "1000001" }, ""},
+		{"missing limit", func(s *api.ApplicationSpec) { s.Resources.Limits.CPU = "" }, "spec.resources.limits.cpu"},
+		{"negative", func(s *api.ApplicationSpec) { s.Resources.Requests.CPU = "-1" }, "spec.resources.requests.cpu"},
+		{"zero", func(s *api.ApplicationSpec) { s.Resources.Requests.CPU = "0" }, "spec.resources.requests.cpu"},
+		{"cpu floor", func(s *api.ApplicationSpec) { s.Resources.Requests.CPU = "99m" }, "spec.resources.requests.cpu"},
+		{"memory floor", func(s *api.ApplicationSpec) { s.Resources.Requests.Memory = "63Mi" }, "spec.resources.requests.memory"},
+		{"equivalent", func(s *api.ApplicationSpec) { s.Resources.Requests.CPU = "0.1" }, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := base
+			tc.change(&spec)
+			_, errs := ApplicationResources(spec)
+			if tc.path == "" && len(errs) != 0 {
+				t.Fatal(errs)
+			}
+			if tc.path != "" && (len(errs) == 0 || errs[0].Field != tc.path) {
+				t.Fatalf("want %s, got %v", tc.path, errs)
+			}
+		})
+	}
+}
