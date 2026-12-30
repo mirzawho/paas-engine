@@ -229,6 +229,8 @@ Requests and limits are independent Kubernetes quantities per application contai
 
 Require both maps and all four strings. Reject missing or null values and apply no implicit defaults. Keep the former `100m` CPU and `64Mi` memory floors on requests only as a conservative starting reservation. Limits need no separate floors. This keeps the old minimum scheduled capacity and avoids relying on cluster defaults. It also excludes smaller workloads. Revisit the floors with workload evidence. Validate Kubernetes container precision and bounds against the supported server before claiming compatibility.
 
+Kubernetes quantity suffixes distinguish decimal and binary units: `512M` is 512,000,000 bytes, while `512Mi` is 536,870,912 bytes; `512MB` is invalid. These are per-container amounts, not a total quota. At the request floors, 100 replicas (or 100 one-replica applications) require at least 10 CPU and 6.25 GiB of requested memory, before Kubernetes overhead and rollout surge. These minima are not recommended capacity or an SLA; size clusters for actual workloads, other services and failure and rollout headroom. A valid request may still be denied by namespace policy or remain unschedulable, without changing the requested amount.
+
 For the full example, each replica requests 250m CPU and 128Mi memory and has limits of 500m and 256Mi. These totals exclude cluster overhead and other workloads.
 
 | Replicas | CPU requests | Memory requests | CPU limits | Memory limits |

@@ -171,7 +171,11 @@ func (r *ApplicationReconciler) stopDeployment(ctx context.Context, app *api.App
 	if err := VerifyOwned(&current, app); err != nil {
 		return err
 	}
-	if current.DeletionTimestamp != nil || current.Spec.Replicas != nil && *current.Spec.Replicas == 0 {
+	if current.DeletionTimestamp != nil {
+		return nil
+	}
+	if current.Spec.Replicas != nil && *current.Spec.Replicas == 0 {
+		ctrl.LoggerFrom(ctx).Info("deployment remains stopped", "namespace", app.Namespace, "application", app.Name, "generation", app.Generation)
 		return nil
 	}
 	base := current.DeepCopy()
