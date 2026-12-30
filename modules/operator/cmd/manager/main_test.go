@@ -1,11 +1,13 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/mirzawho/paas-engine/modules/operator/internal/buildinfo"
 )
@@ -24,5 +26,26 @@ func TestManagerVersion(t *testing.T) {
 	var info buildinfo.Identity
 	if err := json.Unmarshal(out, &info); err != nil || info != buildinfo.Current() {
 		t.Fatalf("invalid version output: %v", err)
+	}
+}
+
+func TestShutdownDoesNotWaitForEvidenceConsumer(t *testing.T) {
+	signal, stop := context.WithCancel(t.Context())
+	ctx, cancel, observed := shutdownContext(signal)
+	defer cancel()
+	stop()
+	// Do not drain the timestamp until shutdown has already started.
+	select {
+	case <-ctx.Done():
+	case <-time.After(time.Second):
+		t.Fatal("cancellation waited for an output consumer")
+	}
+	select {
+	case timestamp := <-observed:
+		if timestamp <= 0 {
+			t.Fatal("missing signal timestamp")
+		}
+	default:
+		t.Fatal("missing cancellation evidence")
 	}
 }

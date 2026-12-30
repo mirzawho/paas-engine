@@ -46,22 +46,33 @@ func run() int {
 		return 1
 	}
 	log.Info("starting manager", "build", buildinfo.Current(), "healthAddress", o.HealthAddress, "admissionHost", o.AdmissionHost, "admissionPort", o.AdmissionPort, "leaderElection", o.LeaderElection)
-	// Record the signal boundary before canceling in-flight API requests.
-	signal := ctrl.SetupSignalHandler()
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel, observed := shutdownContext(ctrl.SetupSignalHandler())
 	defer cancel()
-	go func() {
-		select {
-		case <-signal.Done():
-			log.Info("manager cancellation requested", "signalUnixMicros", time.Now().UnixMicro())
-			cancel()
-		case <-ctx.Done():
-		}
-	}()
 	if err := mgr.Start(ctx); err != nil {
 		log.Error(err, "manager stopped with error")
 		return 1
 	}
-	log.Info("manager stopped after cancellation")
+	select {
+	case at := <-observed:
+		log.Info("manager stopped after cancellation", "signalUnixMicros", at)
+	default:
+		log.Info("manager stopped after cancellation")
+	}
 	return 0
+}
+
+// Capture the signal boundary without waiting on a log sink. The buffered
+// timestamp is consumed only after the manager finishes shutting down.
+func shutdownContext(signal context.Context) (context.Context, context.CancelFunc, <-chan int64) {
+	ctx, cancel := context.WithCancel(context.Background())
+	observed := make(chan int64, 1)
+	go func() {
+		select {
+		case <-signal.Done():
+			observed <- time.Now().UnixMicro()
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	return ctx, cancel, observed
 }

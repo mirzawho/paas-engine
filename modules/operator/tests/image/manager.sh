@@ -142,7 +142,7 @@ k scale deployment/"$manager" --replicas=0
 k wait --for=delete pod/"$pod" --timeout=60s
 wait "$logs"
 grep -q 'manager stopped after cancellation' "$dir/manager.log"
-signal=$(jq -Rr 'fromjson? | select(type=="object" and .msg=="manager cancellation requested") | (.signalUnixMicros / 1000000)' "$dir/manager.log")
+signal=$(jq -Rr 'fromjson? | select(type=="object" and .msg=="manager stopped after cancellation") | (.signalUnixMicros / 1000000)' "$dir/manager.log")
 test -n "$signal"
 for attempt in {1..20}; do
   audit_watches > "$dir/watches"
