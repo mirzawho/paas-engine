@@ -62,7 +62,9 @@ kind create cluster --config "$dir/kind.yaml" --name "$cluster" --image "$NODE_I
 test "$(kubectl --kubeconfig "$KUBECONFIG" config current-context)" = "kind-$cluster"
 k wait --for=condition=Ready node --all --timeout=90s
 k get nodes -o json | jq -e --arg arch "$ARCH" 'all(.items[]; .status.nodeInfo.architecture == $arch and .status.nodeInfo.kubeletVersion == "v1.37.0")'
-kind load docker-image "$IMAGE" --name "$cluster"
+if [[ $IMAGE != ghcr.io/mirzawho/paas-engine-operator@sha256:* ]]; then
+  kind load docker-image "$IMAGE" --name "$cluster"
+fi
 # Only the disposable cluster receives this pinned nginx test image.
 # Its two listeners exercise a real named-port rollout without app commands.
 docker build --tag paas-engine/nginx-fixture:ports - <<'DOCKERFILE'
@@ -90,7 +92,8 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=$dns" -addext "subj
 k create secret generic paas-engine-webhook-tls --from-file="$dir/tls.crt" --from-file="$dir/tls.key" --from-file="ca.crt=$dir/tls.crt"
 k create -f config/webhook/service.yaml
 k create --validate=false --dry-run=client -f config/manager/manager.yaml -o json | jq --arg image "$IMAGE" '
-  .spec.template.spec.containers[0] |= (.image = $image | .imagePullPolicy = "Never")' | k create -f -
+  .spec.template.spec.containers[0] |= (.image = $image |
+    .imagePullPolicy = (if ($image | startswith("ghcr.io/mirzawho/paas-engine-operator@sha256:")) then "IfNotPresent" else "Never" end))' | k create -f -
 # Wait for the Deployment to create a Pod before selecting it.
 for attempt in {1..30}; do
   pod=$(k get pod -l app.kubernetes.io/name="$manager" -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)
@@ -111,8 +114,8 @@ verify_manager() {
     .items | select(length == 1) | .[0] |
     select(.metadata.deletionTimestamp == null and .spec.containers[0].image == $image and
       .status.containerStatuses[0].ready == true) | .metadata.name')
-  k logs "$pod" | jq -Rse --arg sha "$GIT_COMMIT" --arg arch "$ARCH" --arg date "$BUILD_DATE" \
-    'split("\n") | map(fromjson? | select(type == "object")) | any(.[]; .msg == "starting manager" and .build.gitCommit == $sha and .build.arch == $arch and .build.buildDate == $date and .build.version == "dev")'
+  k logs "$pod" | jq -Rse --arg sha "$GIT_COMMIT" --arg arch "$ARCH" --arg date "$BUILD_DATE" --arg version "$VERSION" \
+    'split("\n") | map(fromjson? | select(type == "object")) | any(.[]; .msg == "starting manager" and .build.gitCommit == $sha and .build.arch == $arch and .build.buildDate == $date and .build.version == $version)'
 }
 verify_manager
 k create namespace project-demo
@@ -145,7 +148,13 @@ for actor in provisioners configuration-writers management; do
   openssl x509 -in "$dir/$actor.crt" -noout -checkend 1800
 done
 PAAS_RBAC_E2E_CONTEXT="kind-$cluster" go test -v -tags=e2e ./tests/e2e -run 'TestOperatorRBACPositive|TestOperatorRBACNegative|TestOwnerReferenceAuthorization|TestOperatorSecurityContext|TestOperatorReadOnlyFilesystem|TestOperatorDebugExposure' -count=1 -timeout=15m
-TEST_CONTEXT="kind-$cluster" TEST_DISPOSABLE=true OPERATOR_IMAGE="$IMAGE" PAAS_RBAC_E2E_CONTEXT="kind-$cluster" make test-e2e
+export TEST_CONTEXT="kind-$cluster" TEST_DISPOSABLE=true OPERATOR_IMAGE="$IMAGE" PAAS_RBAC_E2E_CONTEXT="kind-$cluster"
+if [[ $IMAGE == ghcr.io/mirzawho/paas-engine-operator@sha256:* ]]; then
+  go test -tags=e2e ./tests/e2e -list '^TestApplicationStopStart$' | grep -Fx 'TestApplicationStopStart'
+  go test -v -tags=e2e ./tests/e2e -run '^TestApplicationStopStart$' -count=1 -timeout=15m
+else
+  make test-e2e
+fi
 # Exercise the exact published shell blocks on this disposable cluster.
 # Use a private copy of the fixture config and the existing scoped identities.
 (

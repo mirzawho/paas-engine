@@ -4,21 +4,86 @@ on:
   pull_request:
     paths:
       - .github/workflows/operator-image.yml
+      - .github/workflows/operator-publish.yml
+      - scripts/release/*-image.sh
       - modules/operator/**
       - '!modules/operator/**/*_test.go'
       - 'modules/operator/tests/e2e/**'
       - '!modules/operator/tests/integration/**'
       - '!modules/operator/tests/testdata/**'
 
+  workflow_call:
+    inputs:
+      sourceCommit:
+        required: true
+        type: string
+      buildVersion:
+        required: true
+        type: string
+
 permissions:
   contents: read
 
 concurrency:
-  group: operator-image-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  group: operator-image-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  GIT_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+  VERSION: ${{ inputs.buildVersion || 'dev' }}
 
 jobs:
+  validate:
+    name: Validate source and workflow
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify source identity and publication eligibility
+        env:
+          REQUESTED: ${{ inputs.sourceCommit }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GIT_COMMIT"
+          if [[ $GITHUB_EVENT_NAME != pull_request ]]; then
+            test "$GITHUB_REPOSITORY_ID" = 1514228696
+            test "$GITHUB_REF" = refs/heads/main
+            test "$GITHUB_REF_PROTECTED" = true
+            test "$GITHUB_SHA" = "$(git rev-parse origin/main)"
+            [[ $VERSION =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,58}$ ]]
+            [[ $GITHUB_EVENT_NAME == push || $GITHUB_EVENT_NAME == workflow_dispatch ]]
+            test "$REQUESTED" = "$GITHUB_SHA"
+            git merge-base --is-ancestor 91f4be0907a3bc7ed026cd688801a6fcfcf2ef2b1bbe50518a84f7bb48240b18 HEAD
+          fi
+      - name: Check workflow syntax
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/actionlint.tar.gz"
+          curl -fsSL --retry 2 -o "$archive" https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
+          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $archive" | sha256sum -c -
+          tar -xzf "$archive" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint" .github/workflows/operator-image.yml .github/workflows/operator-publish.yml
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: github.event_name != 'pull_request'
+        with:
+          go-version: '1.27.5'
+          cache-dependency-path: modules/operator/go.sum
+      - name: Validate trusted source
+        if: github.event_name != 'pull_request'
+        run: |
+          python3 -m pip install --disable-pip-version-check PyYAML==6.0.3
+          make check
+
   native:
+    needs: validate
     name: Native ${{ matrix.arch }} image
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
@@ -33,14 +98,12 @@ jobs:
         shell: bash
         working-directory: modules/operator
     env:
-      GIT_COMMIT: ${{ github.event.pull_request.head.sha }}
       ARCH: ${{ matrix.arch }}
       IMAGE: paas-engine/operator:dev
-      VERSION: dev
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -52,23 +115,24 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GIT_COMMIT"
           test "$(docker version -f '{{.Server.Arch}}')" = "$ARCH"
           test "$(go env GOARCH)" = "$ARCH"
-          export BUILD_DATE=$(date -u -d "@$(git show -s --format=%ct HEAD)" +%Y-%m-%dT%H:%M:%SZ)
+          BUILD_DATE=$(TZ=UTC git show -s --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ HEAD)
+          export BUILD_DATE
           echo "BUILD_DATE=$BUILD_DATE" >> "$GITHUB_ENV"
           grep '^FROM ' Dockerfile
           make docker-build
           docker image history --no-trunc "$IMAGE"
-          docker image inspect "$IMAGE" | jq -e --arg sha "$GIT_COMMIT" --arg arch "$ARCH" --arg date "$BUILD_DATE" '
+          docker image inspect "$IMAGE" | jq -e --arg sha "$GIT_COMMIT" --arg arch "$ARCH" --arg date "$BUILD_DATE" --arg version "$VERSION" '
             .[0] | .Architecture == $arch and .Os == "linux" and .Config.User == "65532:65532"
             and .Config.Entrypoint == ["/manager"]
             and (.Config.Labels | .["org.opencontainers.image.revision"] == $sha
-              and .["org.opencontainers.image.version"] == "dev"
+              and .["org.opencontainers.image.version"] == $version
               and .["org.opencontainers.image.created"] == $date
               and .["org.opencontainers.image.source"] == "https://github.com/mirzawho/paas-engine"
               and .["org.opencontainers.image.licenses"] == "Apache-2.0")'
           docker image inspect -f '{{.Id}}' "$IMAGE"
           docker run --rm --read-only --cap-drop=ALL --security-opt=no-new-privileges "$IMAGE" --version |
-            jq -e --arg sha "$GIT_COMMIT" --arg arch "$ARCH" --arg date "$BUILD_DATE" '
-              .version == "dev" and .gitCommit == $sha and .buildDate == $date
+            jq -e --arg sha "$GIT_COMMIT" --arg arch "$ARCH" --arg date "$BUILD_DATE" --arg version "$VERSION" '
+              .version == $version and .gitCommit == $sha and .buildDate == $date
               and .arch == $arch and .os == "linux" and .goVersion == "go1.27.5"'
           id=$(docker create "$IMAGE")
           docker export "$id" | tar -tf - > "$RUNNER_TEMP/files"
@@ -97,19 +161,38 @@ jobs:
             echo "${digest#sha256:}  $RUNNER_TEMP/index.json" | sha256sum -c -
           fi
           jq -e '
-            .manifests | map(select(.platform.os == "linux")) |
+            .mediaType == "application/vnd.oci.image.index.v1+json" and
+            (.manifests | length == 2 and
+            (map(.platform.os) | unique) == ["linux"] and
             (map(.platform.architecture) | sort) == ["amd64","arm64"] and
-            (map(.digest) | unique | length) == 2' "$RUNNER_TEMP/index.json"
+            (map(.digest) | unique | length) == 2)' "$RUNNER_TEMP/index.json"
           jq '.manifests[] | {platform,digest}' "$RUNNER_TEMP/index.json"
       - name: Exercise the manager in a disposable cluster
         run: |
           versions=$(make -s dev-versions)
           go install "$(grep '^sigs.k8s.io/kind@' <<<"$versions")"
-          export NODE_IMAGE=$(grep '^kindest/node:' <<<"$versions")
+          NODE_IMAGE=$(grep '^kindest/node:' <<<"$versions")
+          export NODE_IMAGE
           bash tests/image/manager.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'pull_request'
         with:
           name: operator-${{ matrix.arch }}-${{ github.event.pull_request.head.sha }}
           path: ${{ runner.temp }}/operator.tar
+          if-no-files-found: error
+          retention-days: 7
+      - name: Record tested identities
+        if: github.event_name != 'pull_request'
+        run: |
+          mkdir "$RUNNER_TEMP/native"
+          docker image inspect -f '{{.Id}}' "$IMAGE" > "$RUNNER_TEMP/native/config"
+          if [[ $ARCH == amd64 ]]; then
+            printf 'sha256:%s\n' "$(sha256sum "$RUNNER_TEMP/index.json" | cut -d' ' -f1)" > "$RUNNER_TEMP/native/index"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name != 'pull_request'
+        with:
+          name: native-${{ matrix.arch }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native
           if-no-files-found: error
           retention-days: 7

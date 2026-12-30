@@ -8,7 +8,7 @@ SCHEMA := ./tests/integration/v1alpha1
 API := ./api/v1alpha1
 CRDS := ./config/crd/bases
 
-.PHONY: generate manifests tools check test-integration render-manager build run docker-build docker-oci build-metadata
+.PHONY: generate manifests tools check test-integration render-manager build run docker-build docker-oci build-metadata print-build-metadata
 VERSION ?= dev
 ifeq ($(VERSION),dev)
 GIT_COMMIT ?= $(shell git rev-parse HEAD)
@@ -38,6 +38,9 @@ build-metadata:
 		{ echo "GIT_COMMIT and BUILD_DATE must match HEAD" >&2; exit 1; }
 	@case "$$VERSION" in ""|[!A-Za-z0-9]*|*[!A-Za-z0-9._+-]*) echo "Invalid VERSION" >&2; exit 1 ;; esac
 	@test "$${#VERSION}" -le 64 || { echo "VERSION exceeds 64 characters" >&2; exit 1; }
+
+print-build-metadata: build-metadata
+	@printf "epoch=%s\ndate=%s\n" "$$SOURCE_DATE_EPOCH" "$$BUILD_DATE"
 
 BUILD_ARGS := --build-arg SOURCE_DATE_EPOCH --build-arg VERSION --build-arg GIT_COMMIT --build-arg BUILD_DATE
 

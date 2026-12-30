@@ -18,6 +18,7 @@ Each language has its own guide. The technical papers are shared across language
 ### Technical appendices
 
 - [Dependencies and verification](papers/appendices/dependencies.md) lists pinned tools, test platforms, checksums and reproducible commands.
+- [Operator candidates](papers/appendices/releases.md) describes image identity, registry verification and recovery.
 - [ADR 0001 — Application contract](papers/appendices/adr/0001-application-contract.md) explains the API choices and alternatives.
 - [ADR 0002 — Configuration revisions](papers/appendices/adr/0002-configuration-revisions.md) explains why the design uses immutable snapshots.
 - [ADR 0003 — Schema and admission](papers/appendices/adr/0003-schema-and-admission.md) records the disposable API-server experiment and its limits.
