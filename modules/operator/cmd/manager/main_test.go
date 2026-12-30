@@ -49,3 +49,26 @@ func TestShutdownDoesNotWaitForEvidenceConsumer(t *testing.T) {
 		t.Fatal("missing cancellation evidence")
 	}
 }
+
+func TestShutdownExitWithBlockedOutput(t *testing.T) {
+	blocked := make(chan struct{})
+	defer close(blocked)
+	writing := make(chan struct{})
+	done := make(chan int, 1)
+	go func() {
+		done <- finishAfterShutdown(func() { close(writing); <-blocked }, 0)
+	}()
+	select {
+	case <-writing:
+	case <-time.After(time.Second):
+		t.Fatal("shutdown log was not attempted")
+	}
+	select {
+	case code := <-done:
+		if code != 0 {
+			t.Fatal("unexpected exit status")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("process exit blocked by log sink")
+	}
+}

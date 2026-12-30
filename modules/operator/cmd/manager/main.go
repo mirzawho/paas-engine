@@ -49,16 +49,28 @@ func run() int {
 	ctx, cancel, observed := shutdownContext(ctrl.SetupSignalHandler())
 	defer cancel()
 	if err := mgr.Start(ctx); err != nil {
-		log.Error(err, "manager stopped with error")
-		return 1
+		return finishAfterShutdown(func() { log.Error(err, "manager stopped with error") }, 1)
 	}
+	return finishAfterShutdown(func() {
+		select {
+		case at := <-observed:
+			log.Info("manager stopped after cancellation", "signalUnixMicros", at)
+		default:
+			log.Info("manager stopped after cancellation")
+		}
+	}, 0)
+}
+
+// At process exit the final log is best effort. A stuck sink must not hold
+// the process open beyond the manager's shutdown and Pod grace periods.
+func finishAfterShutdown(write func(), code int) int {
+	done := make(chan struct{})
+	go func() { defer close(done); write() }()
 	select {
-	case at := <-observed:
-		log.Info("manager stopped after cancellation", "signalUnixMicros", at)
-	default:
-		log.Info("manager stopped after cancellation")
+	case <-done:
+	case <-time.After(500 * time.Millisecond):
 	}
-	return 0
+	return code
 }
 
 // Capture the signal boundary without waiting on a log sink. The buffered
