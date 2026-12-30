@@ -17,9 +17,17 @@ trap 'rm -rf -- "$tmp"' EXIT
 
 scripts/release/verify-image.sh --image "$image" --commit "$commit" --version "$version" --registry-only > "$tmp/platforms"
 while read -r arch manifest config; do
-  test "$config" = "$(cat "$RUNNER_TEMP/native-$arch/config")"
+  expected=$(cat "$RUNNER_TEMP/native-$arch/config")
+  if [[ $config != "$expected" ]]; then
+    echo "Registry linux/$arch configuration $config differs from tested $expected" >&2
+    exit 1
+  fi
 done < "$tmp/platforms"
-test "$digest" = "$(cat "$RUNNER_TEMP/native-amd64/index")"
+expected=$(cat "$RUNNER_TEMP/native-amd64/index")
+if [[ $digest != "$expected" ]]; then
+  echo "Registry index $digest differs from tested $expected" >&2
+  exit 1
+fi
 
 check_tag() {
   test "sha256:$(sha256sum "$tmp/tag" | cut -d' ' -f1)" = "$digest" ||

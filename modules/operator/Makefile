@@ -46,10 +46,10 @@ BUILD_ARGS := --build-arg SOURCE_DATE_EPOCH --build-arg VERSION --build-arg GIT_
 
 docker-oci: build-metadata
 	@docker buildx build --platform linux/amd64,linux/arm64 --provenance=false $(BUILD_ARGS) \
-		--output "type=oci,dest=$$OCI_ARCHIVE" .
+		--output "type=oci,dest=$$OCI_ARCHIVE,rewrite-timestamp=true" .
 
 docker-build: build-metadata
-	@docker buildx build --load $(BUILD_ARGS) --tag "$$IMAGE" .
+	@docker buildx build --output type=docker,rewrite-timestamp=true $(BUILD_ARGS) --tag "$$IMAGE" .
 
 build: build-metadata
 	GOWORK=off GOFLAGS= GOENV=off $(GO) build -mod=readonly -trimpath -buildvcs=false -ldflags="-X $(BUILDINFO).version=$$VERSION -X $(BUILDINFO).gitCommit=$$GIT_COMMIT -X $(BUILDINFO).buildDate=$$BUILD_DATE" -o bin/manager ./cmd/manager
