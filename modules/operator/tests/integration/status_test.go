@@ -103,6 +103,21 @@ func TestStatusSubresource(t *testing.T) {
 	if observed.ResourceVersion != resourceVersion {
 		t.Fatal("unchanged status observation performed an API write")
 	}
+	// A previous writer may have left a condition without a correlation.
+	// Even when both shared observation fields stay unchanged, it is stale.
+	apiMeta.SetStatusCondition(&observed.Status.Conditions, metav1.Condition{Type: "Stopped", Status: metav1.ConditionTrue, ObservedGeneration: observed.Generation, Reason: "PreviouslyObserved", Message: "Prior control observation"})
+	if err := c.Status().Update(t.Context(), &observed); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reconciler.Reconcile(t.Context(), request); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(t.Context(), request.NamespacedName, &observed); err != nil {
+		t.Fatal(err)
+	}
+	if observed.Status.ObservedControl != nil || apiMeta.FindStatusCondition(observed.Status.Conditions, "Stopped") != nil {
+		t.Fatal("uncorrelated Stopped evidence survived a missing control")
+	}
 }
 
 func TestStatusConflict(t *testing.T) {

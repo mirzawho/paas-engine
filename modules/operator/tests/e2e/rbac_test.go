@@ -5,6 +5,7 @@ package e2e
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -557,13 +558,26 @@ func TestOwnerReferenceAuthorization(t *testing.T) {
 				t.Fatal("operator status patch denied")
 			}
 			resource := dyn.Resource(apps).Namespace(ns)
-			status, err := resource.Get(ctx, app.GetName(), metav1.GetOptions{}, "status")
-			if err != nil {
-				t.Fatal("operator status read failed")
+			// The live manager can publish its own missing-control observation
+			// between the authorized read and write. Retry only a confirmed
+			// version conflict, with a new read of the same instance.
+			if err := wait.PollUntilContextTimeout(t.Context(), 100*time.Millisecond, 10*time.Second, true, func(ctx context.Context) (bool, error) {
+				status, err := resource.Get(ctx, app.GetName(), metav1.GetOptions{}, "status")
+				if err != nil {
+					return false, err
+				}
+				if status.GetUID() != app.GetUID() || status.GetGeneration() != app.GetGeneration() {
+					return false, fmt.Errorf("application changed during status authorization check")
+				}
+				_, err = resource.UpdateStatus(ctx, status, metav1.UpdateOptions{})
+				if apierrors.IsConflict(err) {
+					return false, nil
+				}
+				return err == nil, err
+			}); err != nil {
+				t.Fatalf("operator status read/update: %s", apierrors.ReasonForError(err))
 			}
-			if _, err := resource.UpdateStatus(ctx, status, metav1.UpdateOptions{}); err != nil {
-				t.Fatal("operator status update failed")
-			}
+			t.Log("operator status read and update authorized")
 			for _, gvr := range []schema.GroupVersionResource{apps, {Version: "v1", Resource: "pods"}, {Version: "v1", Resource: "services"}, {Group: "apps", Version: "v1", Resource: "deployments"}, {Group: "apps", Version: "v1", Resource: "replicasets"}} {
 				verifyObservation(t, dyn, gvr, ns)
 			}

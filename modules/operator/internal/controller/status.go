@@ -410,7 +410,7 @@ func (r *ApplicationReconciler) writeAssessment(ctx context.Context, result asse
 		}
 		// A condition from an older observation cannot inherit a new
 		// control correlation. This baseline never certifies termination.
-		if base.Status.ObservedGeneration != current.Status.ObservedGeneration ||
+		if current.Status.ObservedControl == nil || base.Status.ObservedGeneration != current.Status.ObservedGeneration ||
 			!equality.Semantic.DeepEqual(base.Status.ObservedControl, current.Status.ObservedControl) {
 			apiMeta.RemoveStatusCondition(&current.Status.Conditions, "Stopped")
 		}
