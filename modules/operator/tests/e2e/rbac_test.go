@@ -271,12 +271,16 @@ func testManagementAdmission(t *testing.T, admin *kubernetes.Clientset, provisio
 	}); err != nil {
 		t.Fatal("management read grant unavailable")
 	}
+	before, err := resource.Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal("read protected metadata before denied patch")
+	}
 	if _, err := resource.Patch(ctx, name, types.MergePatchType, []byte(`{"metadata":{"labels":{"forbidden":"yes"}}}`), metav1.PatchOptions{}); !apierrors.IsForbidden(err) {
 		t.Fatal("expected admission denial: control metadata patch")
 	}
 	var current api.ApplicationControl
 	stored, err := resource.Get(ctx, name, metav1.GetOptions{})
-	if err != nil || runtime.DefaultUnstructuredConverter.FromUnstructured(stored.Object, &current) != nil || len(current.Labels) != 0 || current.Spec.Intent != api.IntentStopped {
+	if err != nil || !reflect.DeepEqual(before.Object["metadata"], stored.Object["metadata"]) || runtime.DefaultUnstructuredConverter.FromUnstructured(stored.Object, &current) != nil || len(current.Labels) != 0 || current.Spec.Intent != api.IntentStopped {
 		t.Fatal("denied patch changed control")
 	}
 	if _, err := resource.Patch(ctx, name, types.MergePatchType, []byte(`{"spec":{"intent":"running"}}`), metav1.PatchOptions{}); err != nil {
