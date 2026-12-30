@@ -225,4 +225,28 @@ func TestProbeReconcile(t *testing.T) {
 	if container.ReadinessProbe != nil || container.StartupProbe == nil || container.LivenessProbe != nil {
 		t.Fatal("probe removal changed wrong fields")
 	}
+	for _, probes := range []*api.ProbeSpec{
+		{Startup: &api.HTTPPathProbe{Path: "/start"}, Readiness: &api.HTTPPathProbe{Path: "/ready"}},
+		{Readiness: &api.HTTPPathProbe{Path: "/ready"}},
+		nil,
+	} {
+		app.Spec.Probe = probes
+		if err := r.reconcileDeployment(t.Context(), app, control); err != nil {
+			t.Fatal(err)
+		}
+		var current appsv1.Deployment
+		if err := c.Get(t.Context(), client.ObjectKeyFromObject(d), &current); err != nil {
+			t.Fatal(err)
+		}
+		want := first.Spec.Template.Spec.Containers[0].DeepCopy()
+		if probes == nil || probes.Startup == nil {
+			want.StartupProbe = nil
+		}
+		if probes == nil {
+			want.ReadinessProbe = nil
+		}
+		if current.UID != first.UID || !equality.Semantic.DeepEqual(*want, current.Spec.Template.Spec.Containers[0]) {
+			t.Fatal("probe update changed the wrong fields or Deployment identity")
+		}
+	}
 }
