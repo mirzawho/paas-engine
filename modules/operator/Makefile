@@ -143,3 +143,4 @@ test-e2e:
 	@test "$${TEST_DISPOSABLE}" = true && test -n "$${TEST_CONTEXT}" && test -n "$${OPERATOR_IMAGE}" || { echo 'TEST_DISPOSABLE=true, TEST_CONTEXT and OPERATOR_IMAGE are required' >&2; exit 1; }
 	@selected=$$($(GO) test -tags=e2e ./tests/e2e -list '^TestDeploymentLifecycle$$' | grep -c '^TestDeploymentLifecycle$$'); test "$$selected" -eq 1 || { echo 'Expected exactly one selected test' >&2; exit 1; }; echo "selected=$$selected"
 	$(GO) test -v -tags=e2e ./tests/e2e -run '^TestDeploymentLifecycle$$' -count=1 -timeout=20m
+	$(GO) test -v -tags=e2e ./tests/e2e -run '^TestResources$$' -count=1 -timeout=20m

@@ -1,9 +1,16 @@
 package controller
 
 import (
+	"context"
 	api "github.com/mirzawho/paas-engine/modules/operator/api/v1alpha1"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"testing"
 )
 
@@ -48,5 +55,81 @@ func TestDesiredDeployment(t *testing.T) {
 			}
 			app.Spec.Port = nil
 		})
+	}
+}
+
+func TestEquivalentResources(t *testing.T) {
+	app := &api.Application{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "project", UID: "uid"}, Spec: api.ApplicationSpec{Image: "nginx", Resources: api.Resources{Requests: api.Quantities{CPU: "100m", Memory: "512M"}, Limits: api.Quantities{CPU: "250m", Memory: "512Mi"}}}}
+	first, err := desiredDeployment(app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.Spec.Resources.Requests.CPU = "0.1"
+	equivalent, err := desiredDeployment(app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !equality.Semantic.DeepEqual(first.Spec.Template, equivalent.Spec.Template) {
+		t.Fatal("equivalent CPU changed template")
+	}
+	app.Spec.Resources.Requests.Memory = "512Mi"
+	changed, err := desiredDeployment(app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if equality.Semantic.DeepEqual(first.Spec.Template, changed.Spec.Template) {
+		t.Fatal("decimal and binary memory conflated")
+	}
+	r := first.Spec.Template.Spec.Containers[0].Resources
+	if r.Requests.Cpu().Cmp(*r.Limits.Cpu()) >= 0 || r.Requests.Memory().Cmp(*r.Limits.Memory()) >= 0 {
+		t.Fatal("independent requests and limits not preserved")
+	}
+}
+
+func TestResourcesReconcile(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := api.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := appsv1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	app := &api.Application{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "project", UID: "uid", Generation: 1}, Spec: api.ApplicationSpec{Image: "nginx", Resources: api.Resources{Requests: api.Quantities{CPU: "100m", Memory: "512M"}, Limits: api.Quantities{CPU: "250m", Memory: "512Mi"}}}}
+	control := &api.ApplicationControl{ObjectMeta: metav1.ObjectMeta{Name: api.ControlName(app.UID), Namespace: api.SystemNamespace, UID: "control", Generation: 1}, Spec: api.ApplicationControlSpec{ApplicationRef: api.ApplicationReference{Name: app.Name, Namespace: app.Namespace, UID: app.UID}, Intent: api.IntentRunning}}
+	deployment, err := desiredDeployment(app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := controllerutil.SetControllerReference(app, deployment, scheme); err != nil {
+		t.Fatal(err)
+	}
+	deployment.Annotations = map[string]string{"external": "retained"}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(app, control, deployment).Build()
+	r := ApplicationReconciler{Client: c, Reader: c, Protected: func(context.Context) error { return nil }}
+	var before appsv1.Deployment
+	if err := c.Get(t.Context(), client.ObjectKeyFromObject(deployment), &before); err != nil {
+		t.Fatal(err)
+	}
+	app.Spec.Resources.Requests.CPU = "0.1"
+	if err := r.reconcileDeployment(t.Context(), app, control); err != nil {
+		t.Fatal(err)
+	}
+	var same appsv1.Deployment
+	if err := c.Get(t.Context(), client.ObjectKeyFromObject(deployment), &same); err != nil {
+		t.Fatal(err)
+	}
+	if same.ResourceVersion != before.ResourceVersion {
+		t.Fatal("equivalent CPU patched deployment")
+	}
+	app.Spec.Resources.Requests.Memory = "512Mi"
+	if err := r.reconcileDeployment(t.Context(), app, control); err != nil {
+		t.Fatal(err)
+	}
+	var after appsv1.Deployment
+	if err := c.Get(t.Context(), client.ObjectKeyFromObject(deployment), &after); err != nil {
+		t.Fatal(err)
+	}
+	if after.ResourceVersion == before.ResourceVersion || equality.Semantic.DeepEqual(after.Spec.Template, before.Spec.Template) || after.Annotations["external"] != "retained" {
+		t.Fatal("resource change not patched or metadata lost")
 	}
 }
