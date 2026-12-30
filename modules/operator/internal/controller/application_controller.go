@@ -244,6 +244,7 @@ func (r *ApplicationReconciler) reconcileDeployment(ctx context.Context, app *ap
 		} else {
 			c, want := &current.Spec.Template.Spec.Containers[0], desired.Spec.Template.Spec.Containers[0]
 			c.Image, c.ImagePullPolicy, c.Ports = want.Image, want.ImagePullPolicy, want.Ports
+			c.StartupProbe, c.ReadinessProbe = want.StartupProbe, want.ReadinessProbe
 			if c.Resources.Requests == nil {
 				c.Resources.Requests = corev1.ResourceList{}
 			}

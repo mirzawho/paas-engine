@@ -37,6 +37,25 @@ type ApplicationSpec struct {
 	// +kubebuilder:validation:Minimum=1
 	// +kubebuilder:validation:Maximum=65535
 	Port *int32 `json:"port,omitempty"`
+	// +optional
+	// +nullable
+	Probe *ProbeSpec `json:"probe,omitempty"`
+}
+
+// +kubebuilder:pruning:PreserveUnknownFields
+type ProbeSpec struct {
+	// +optional
+	// +nullable
+	Startup *HTTPPathProbe `json:"startup,omitempty"`
+	// +optional
+	// +nullable
+	Readiness *HTTPPathProbe `json:"readiness,omitempty"`
+}
+
+// +kubebuilder:pruning:PreserveUnknownFields
+type HTTPPathProbe struct {
+	// +kubebuilder:validation:MinLength=1
+	Path string `json:"path"`
 }
 
 // +kubebuilder:pruning:PreserveUnknownFields

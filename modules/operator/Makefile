@@ -86,7 +86,7 @@ check:
 
 test-integration:
 	@assets="$$($(GO) run $(ENVTEST) use --index $(INDEX) -p path 1.37.0)" && \
-		KUBEBUILDER_ASSETS="$$assets" $(GO) test ./tests/integration -run '^(TestSchemaSpike|TestApplicationAPI|TestApplicationAdmission|TestManager.*|TestNamespaces.*|TestOwnership.*|TestDeployment.*)$$' -count=1 -timeout=5m
+		KUBEBUILDER_ASSETS="$$assets" $(GO) test ./tests/integration -run '^(TestSchemaSpike|TestApplicationAPI|TestApplicationAdmission|TestApplicationProbeAdmission|TestManager.*|TestNamespaces.*|TestOwnership.*|TestDeployment.*)$$' -count=1 -timeout=5m
 
 # Optional developer binaries live outside the module dependency graph.
 DEV_BIN := $(abspath ../../.tools/bin)
@@ -144,3 +144,4 @@ test-e2e:
 	@selected=$$($(GO) test -tags=e2e ./tests/e2e -list '^TestDeploymentLifecycle$$' | grep -c '^TestDeploymentLifecycle$$'); test "$$selected" -eq 1 || { echo 'Expected exactly one selected test' >&2; exit 1; }; echo "selected=$$selected"
 	$(GO) test -v -tags=e2e ./tests/e2e -run '^TestDeploymentLifecycle$$' -count=1 -timeout=20m
 	$(GO) test -v -tags=e2e ./tests/e2e -run '^TestResources$$' -count=1 -timeout=20m
+	$(GO) test -v -tags=e2e ./tests/e2e -run '^TestSimpleProbes$$' -count=1 -timeout=20m

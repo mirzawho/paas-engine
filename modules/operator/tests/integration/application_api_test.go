@@ -193,7 +193,7 @@ func TestApplicationAPI(t *testing.T) {
 		"unknown root":      `{"unavailable":true}`,
 		"unknown resources": `{"spec":{"resources":{"limits":{"extra":1}}}}`,
 		"envFrom":           `{"spec":{"envFrom":[]}}`,
-		"probe":             `{"spec":{"probe":{}}}`,
+		"raw probe":         `{"spec":{"probe":{"readiness":{"path":"/","exec":{}}}}}`,
 		"domain":            `{"spec":{"domain":"example.test"}}`,
 		"lifecycle":         `{"spec":{"state":"running"}}`,
 	} {

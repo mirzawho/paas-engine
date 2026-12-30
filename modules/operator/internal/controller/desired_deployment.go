@@ -42,5 +42,15 @@ func desiredDeployment(app *api.Application) (*appsv1.Deployment, error) {
 	if app.Spec.Port != nil {
 		container.Ports = []corev1.ContainerPort{{Name: ContainerPortName, ContainerPort: *app.Spec.Port, Protocol: corev1.ProtocolTCP}}
 	}
+	if app.Spec.Probe != nil {
+		makeProbe := func(p *api.HTTPPathProbe, failures int32) *corev1.Probe {
+			if p == nil {
+				return nil
+			}
+			return &corev1.Probe{ProbeHandler: corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: p.Path, Port: intstr.FromString(ContainerPortName), Scheme: corev1.URISchemeHTTP}}, TimeoutSeconds: 2, PeriodSeconds: 5, SuccessThreshold: 1, FailureThreshold: failures}
+		}
+		container.StartupProbe = makeProbe(app.Spec.Probe.Startup, 60)
+		container.ReadinessProbe = makeProbe(app.Spec.Probe.Readiness, 3)
+	}
 	return &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: app.Namespace}, Spec: appsv1.DeploymentSpec{Replicas: &one, Selector: &metav1.LabelSelector{MatchLabels: labels}, Strategy: appsv1.DeploymentStrategy{Type: appsv1.RollingUpdateDeploymentStrategyType, RollingUpdate: &appsv1.RollingUpdateDeployment{MaxSurge: &surge, MaxUnavailable: &unavailable}}, MinReadySeconds: 10, ProgressDeadlineSeconds: &deadline, RevisionHistoryLimit: &history, Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: SelectorLabels(app)}, Spec: corev1.PodSpec{AutomountServiceAccountToken: &automount, TerminationGracePeriodSeconds: &grace, Containers: []corev1.Container{container}}}}}, nil
 }

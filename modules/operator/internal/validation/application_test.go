@@ -52,7 +52,9 @@ func TestApplication(t *testing.T) {
 // Preservation at the CRD level alone must never silently enable a field.
 func TestValidatedSpecFields(t *testing.T) {
 	for typ, fields := range map[reflect.Type][]string{
-		reflect.TypeOf(api.ApplicationSpec{}): {"Image", "Resources", "Port"},
+		reflect.TypeOf(api.ApplicationSpec{}): {"Image", "Resources", "Port", "Probe"},
+		reflect.TypeOf(api.ProbeSpec{}):       {"Startup", "Readiness"},
+		reflect.TypeOf(api.HTTPPathProbe{}):   {"Path"},
 		reflect.TypeOf(api.Resources{}):       {"Requests", "Limits"},
 		reflect.TypeOf(api.Quantities{}):      {"CPU", "Memory"},
 	} {
@@ -103,5 +105,27 @@ func TestResources(t *testing.T) {
 				t.Fatalf("want %s, got %v", tc.path, errs)
 			}
 		})
+	}
+}
+
+func TestProbePaths(t *testing.T) {
+	port := int32(80)
+	base := api.ApplicationSpec{Image: "nginx", Port: &port, Resources: api.Resources{Requests: api.Quantities{CPU: "100m", Memory: "64Mi"}, Limits: api.Quantities{CPU: "100m", Memory: "64Mi"}}}
+	for _, tc := range []struct {
+		path  string
+		valid bool
+	}{{"/", true}, {"/health/ready", true}, {"/a%20b", true}, {"", false}, {"health", false}, {"https://example.com/", false}, {"//example.com/a", false}, {"/foo?x=y", false}, {"/foo#bar", false}, {"/%zz", false}, {"/a b", false}} {
+		t.Run(tc.path, func(t *testing.T) {
+			s := base
+			s.Probe = &api.ProbeSpec{Readiness: &api.HTTPPathProbe{Path: tc.path}}
+			if got := len(Application(s)) == 0; got != tc.valid {
+				t.Fatalf("valid=%v", got)
+			}
+		})
+	}
+	base.Probe = &api.ProbeSpec{Startup: &api.HTTPPathProbe{Path: "/"}}
+	base.Port = nil
+	if len(Application(base)) == 0 {
+		t.Fatal("missing port accepted")
 	}
 }

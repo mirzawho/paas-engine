@@ -7,6 +7,9 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/util/validation/field"
+	"net/url"
+	"strings"
+	"unicode"
 )
 
 // Application validates values after structural and raw-presence validation.
@@ -58,6 +61,25 @@ func ApplicationResources(spec api.ApplicationSpec) (corev1.ResourceRequirements
 	}
 	if spec.Port != nil && (*spec.Port < 1 || *spec.Port > 65535) {
 		errors = append(errors, field.Invalid(path.Child("port"), nil, "port must be between 1 and 65535"))
+	}
+	if spec.Probe != nil {
+		for _, item := range []struct {
+			name  string
+			probe *api.HTTPPathProbe
+		}{{"startup", spec.Probe.Startup}, {"readiness", spec.Probe.Readiness}} {
+			if item.probe == nil {
+				continue
+			}
+			p := path.Child("probe", item.name)
+			if spec.Port == nil {
+				errors = append(errors, field.Required(path.Child("port"), "HTTP probe requires port"))
+			}
+			value := item.probe.Path
+			u, err := url.ParseRequestURI(value)
+			if err != nil || !strings.HasPrefix(value, "/") || strings.HasPrefix(value, "//") || strings.ContainsAny(value, "?#\\") || strings.IndexFunc(value, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 || u == nil || u.IsAbs() || u.Host != "" || u.RawQuery != "" || u.Fragment != "" {
+				errors = append(errors, field.Invalid(p.Child("path"), nil, "absolute HTTP path required"))
+			}
+		}
 	}
 	return resources, errors
 }

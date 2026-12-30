@@ -1,0 +1,19 @@
+apiVersion: paas.mhmirzaei.ir/v1alpha1
+kind: Application
+metadata:
+  name: nginx-probes
+spec:
+  image: nginx:stable
+  port: 80
+  resources:
+    requests:
+      cpu: 100m
+      memory: 64Mi
+    limits:
+      cpu: 250m
+      memory: 128Mi
+  probe:
+    startup:
+      path: /
+    readiness:
+      path: /

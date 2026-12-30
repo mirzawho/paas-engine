@@ -63,6 +63,8 @@ test "$(kubectl --kubeconfig "$KUBECONFIG" config current-context)" = "kind-$clu
 k wait --for=condition=Ready node --all --timeout=90s
 k get nodes -o json | jq -e --arg arch "$ARCH" 'all(.items[]; .status.nodeInfo.architecture == $arch and .status.nodeInfo.kubeletVersion == "v1.37.0")'
 kind load docker-image "$IMAGE" --name "$cluster"
+docker build -t paas-engine/probe-fixture:v1 tests/e2e/probe-fixture
+kind load docker-image paas-engine/probe-fixture:v1 --name "$cluster"
 k create namespace "$ns"
 export PAAS_RBAC_FIXTURE_UID=$(k get namespace "$ns" -o jsonpath='{.metadata.uid}')
 test -n "$PAAS_RBAC_FIXTURE_UID"
