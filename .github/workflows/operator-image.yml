@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - .github/workflows/operator-image.yml
+      - .github/workflows/operator-publish.yml
       - scripts/release/*-image.sh
       - modules/operator/**
       - '!modules/operator/**/*_test.go'
@@ -11,33 +12,14 @@ on:
       - '!modules/operator/tests/integration/**'
       - '!modules/operator/tests/testdata/**'
 
-  push:
-    branches: [main]
-    paths:
-      - .github/workflows/operator-image.yml
-      - modules/operator/Dockerfile
-      - modules/operator/Makefile
-      - modules/operator/.dockerignore
-      - modules/operator/go.*
-      - modules/operator/api/**
-      - modules/operator/cmd/manager/**
-      - modules/operator/internal/**
-      - scripts/release/*-image.sh
-  workflow_dispatch:
+  workflow_call:
     inputs:
       sourceCommit:
-        description: Full commit at protected main
         required: true
         type: string
       buildVersion:
-        description: Embedded candidate version
         required: true
-        default: dev
         type: string
-      simulateUploadFailure:
-        description: Stop after verified registry readback for recovery testing
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -73,7 +55,8 @@ jobs:
             test "$GITHUB_REF_PROTECTED" = true
             test "$GITHUB_SHA" = "$(git rev-parse origin/main)"
             [[ $VERSION =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,58}$ ]]
-            [[ $GITHUB_EVENT_NAME == push || ( $GITHUB_EVENT_NAME == workflow_dispatch && $REQUESTED == "$GITHUB_SHA" ) ]]
+            [[ $GITHUB_EVENT_NAME == push || $GITHUB_EVENT_NAME == workflow_dispatch ]]
+            test "$REQUESTED" = "$GITHUB_SHA"
             git merge-base --is-ancestor 91f4be0907a3bc7ed026cd688801a6fcfcf2ef2b1bbe50518a84f7bb48240b18 HEAD
           fi
       - name: Check workflow syntax
@@ -83,7 +66,7 @@ jobs:
           curl -fsSL --retry 2 -o "$archive" https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
           echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $archive" | sha256sum -c -
           tar -xzf "$archive" -C "$RUNNER_TEMP" actionlint
-          "$RUNNER_TEMP/actionlint" .github/workflows/operator-image.yml
+          "$RUNNER_TEMP/actionlint" .github/workflows/operator-image.yml .github/workflows/operator-publish.yml
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         if: github.event_name != 'pull_request'
         with:
@@ -211,138 +194,3 @@ jobs:
           path: ${{ runner.temp }}/native
           if-no-files-found: error
           retention-days: 7
-
-  publish:
-    name: Publish verified OCI index
-    needs: [validate, native]
-    if: >-
-      github.repository_id == '1514228696' && github.ref == 'refs/heads/main' &&
-      github.ref_protected && (github.event_name == 'push' ||
-      (github.event_name == 'workflow_dispatch' && inputs.sourceCommit == github.sha))
-    permissions:
-      contents: read
-      packages: write
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    outputs:
-      image: ${{ steps.record.outputs.image }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Recheck protected source and metadata
-        id: source
-        working-directory: modules/operator
-        run: |
-          set -euo pipefail
-          test "$GIT_COMMIT" = "$(git rev-parse HEAD)"
-          test "$GIT_COMMIT" = "$(git rev-parse origin/main)"
-          git merge-base --is-ancestor 91f4be0907a3bc7ed026cd688801a6fcfcf2ef2b1bbe50518a84f7bb48240b18 HEAD
-          make -s print-build-metadata >> "$GITHUB_OUTPUT"
-          mkdir -m 700 "$RUNNER_TEMP/registry"
-          echo "DOCKER_CONFIG=$RUNNER_TEMP/registry" >> "$GITHUB_ENV"
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: native-*-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/tested
-      - name: Require both platform records
-        run: |
-          set -euo pipefail
-          for arch in amd64 arm64; do
-            mv "$RUNNER_TEMP/tested/native-$arch-$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/native-$arch"
-            grep -Ex 'sha256:[a-f0-9]{64}' "$RUNNER_TEMP/native-$arch/config"
-          done
-          grep -Ex 'sha256:[a-f0-9]{64}' "$RUNNER_TEMP/native-amd64/index"
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - name: Authenticate to GHCR
-        env:
-          TOKEN: ${{ github.token }}
-        run: printf '%s' "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-      - name: Upload content by digest without a tag
-        id: build
-        env:
-          DOCKER_BUILD_RECORD_UPLOAD: 'false'
-          DOCKER_BUILD_SUMMARY: 'false'
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: modules/operator
-          platforms: linux/amd64,linux/arm64
-          provenance: false
-          sbom: false
-          build-args: |
-            SOURCE_DATE_EPOCH=${{ steps.source.outputs.epoch }}
-            BUILD_DATE=${{ steps.source.outputs.date }}
-            GIT_COMMIT=${{ github.sha }}
-            VERSION=${{ env.VERSION }}
-          outputs: type=image,name=ghcr.io/mirzawho/paas-engine-operator,push=true,push-by-digest=true,name-canonical=true,oci-mediatypes=true
-      - name: Verify registry content and commit tag
-        id: record
-        env:
-          INDEX_DIGEST: ${{ steps.build.outputs.digest }}
-        run: scripts/release/publish-image.sh
-      - name: Inspect package linkage and visibility
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          if details=$(gh api users/mirzawho/packages/container/paas-engine-operator \
-            --jq '[.name, .repository.full_name, .visibility] | @tsv'); then
-            printf 'Package, linked repository and visibility: %s\n' "$details" | tee -a "$GITHUB_STEP_SUMMARY"
-          else
-            echo 'Package API unavailable. Verify linkage and visibility in package settings.' | tee -a "$GITHUB_STEP_SUMMARY"
-          fi
-      - name: Remove registry credentials
-        if: always()
-        run: |
-          if [[ -n ${DOCKER_CONFIG:-} && -d $DOCKER_CONFIG ]]; then docker logout ghcr.io; fi
-      - name: Exercise interrupted publication
-        if: github.event_name == 'workflow_dispatch' && inputs.simulateUploadFailure
-        run: |
-          echo 'Simulated interruption after registry readback and before metadata upload' >&2
-          exit 1
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: operator-image-${{ github.sha }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/image-metadata.json
-          if-no-files-found: error
-          retention-days: 30
-
-  published:
-    name: Published ${{ matrix.arch }} image
-    needs: publish
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {arch: amd64, runner: ubuntu-24.04}
-          - {arch: arm64, runner: ubuntu-24.04-arm}
-    env:
-      ARCH: ${{ matrix.arch }}
-      IMAGE: ${{ needs.publish.outputs.image }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: '1.27.5'
-          cache-dependency-path: modules/operator/go.sum
-      - name: Verify anonymous pull and binary identity
-        run: |
-          set -euo pipefail
-          test "$(docker version -f '{{.Server.Arch}}')" = "$ARCH"
-          scripts/release/verify-image.sh --image "$IMAGE" --commit "$GIT_COMMIT" --version "$VERSION"
-      - name: Exercise the published Operator
-        working-directory: modules/operator
-        run: |
-          versions=$(make -s dev-versions)
-          go install "$(grep '^sigs.k8s.io/kind@' <<<"$versions")"
-          export NODE_IMAGE=$(grep '^kindest/node:' <<<"$versions")
-          export BUILD_DATE=$(TZ=UTC git show -s --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ HEAD)
-          bash tests/image/manager.sh

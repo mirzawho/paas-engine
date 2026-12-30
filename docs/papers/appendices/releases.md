@@ -1,6 +1,8 @@
 # Operator candidate images
 
-[Operator image](../../../.github/workflows/operator-image.yml) tests pull requests with read-only repository access. Only the protected main push or an explicit dispatch on protected main can publish. Both require the exact checkout, current main and ancestry from the [lifecycle implementation](https://github.com/mirzawho/paas-engine/commit/91f4be0907a3bc7ed026cd688801a6fcfcf2ef2b1bbe50518a84f7bb48240b18). The repository maintainers review and pin action upgrades in a pull request before they reach that workflow.
+[Operator image](../../../.github/workflows/operator-image.yml) tests pull requests with read-only repository access. [Publish Operator candidate](../../../.github/workflows/operator-publish.yml) calls the same tests and is triggered only by a protected main push or an explicit dispatch on protected main. Both require the exact checkout, current main and ancestry from the [lifecycle implementation](https://github.com/mirzawho/paas-engine/commit/91f4be0907a3bc7ed026cd688801a6fcfcf2ef2b1bbe50518a84f7bb48240b18). The repository maintainers review and pin action upgrades in a pull request before they reach that workflow.
+
+Keep repository write access limited to trusted maintainers and accept untrusted contributions from forks with read-only tokens. A writer can change workflows on a branch and request token permissions. The default read setting alone cannot restrict a hostile repository writer. Keep fork write tokens disabled.
 
 The publication job uses the run's short-lived GitHub token with package write access. The destination is `ghcr.io/mirzawho/paas-engine-operator`. Check that the package is linked to `mirzawho/paas-engine` and that the repository can write it. A new package can be private. The owner must explicitly decide any permanent change to public visibility. Public installation requires an anonymous pull on both native platforms.
 
