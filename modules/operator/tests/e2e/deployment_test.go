@@ -102,10 +102,6 @@ func TestDeploymentLifecycle(t *testing.T) {
 	}
 	t.Logf("initial Pod=%s runtimeImage=%s", pods.Items[0].UID, pods.Items[0].Status.ContainerStatuses[0].ImageID)
 
-	if _, err := admin.AppsV1().Deployments(otherNS).Get(ctx, name, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
-		t.Fatalf("uncontrolled other namespace started: %v", err)
-	}
-
 	// Equivalent quantities generate an Application event without changing the Pod template.
 	loading := clientcmd.NewDefaultClientConfigLoadingRules()
 	loading.ExplicitPath = os.Getenv("KUBECONFIG")
@@ -123,12 +119,9 @@ func TestDeploymentLifecycle(t *testing.T) {
 	if err != nil || len(managers.Items) != 1 || managers.Items[0].Spec.Containers[0].Image != os.Getenv("OPERATOR_IMAGE") {
 		t.Fatal("cannot verify the installed operator image")
 	}
-	for _, cpu := range []string{"0.1", "100m"} {
-		changed, err := writer.Resource(apps).Namespace(app.GetNamespace()).Patch(ctx, app.GetName(), types.MergePatchType, []byte(`{"spec":{"resources":{"requests":{"cpu":"`+cpu+`"}}}}`), metav1.PatchOptions{})
-		if err != nil {
-			t.Fatal("equivalent configuration patch denied")
-		}
-		err = wait.PollUntilContextTimeout(ctx, time.Second, 45*time.Second, true, func(ctx context.Context) (bool, error) {
+	waitReconciled := func(target *unstructured.Unstructured, message string) {
+		t.Helper()
+		err := wait.PollUntilContextTimeout(ctx, time.Second, 45*time.Second, true, func(ctx context.Context) (bool, error) {
 			data, e := admin.CoreV1().Pods(systemNS).GetLogs(managers.Items[0].Name, &corev1.PodLogOptions{TailLines: ptr(int64(300))}).DoRaw(ctx)
 			if e != nil {
 				return false, e
@@ -138,15 +131,32 @@ func TestDeploymentLifecycle(t *testing.T) {
 					Msg, Namespace, Application string
 					Generation                  int64
 				}
-				if json.Unmarshal([]byte(line), &record) == nil && record.Msg == "deployment unchanged" && record.Namespace == app.GetNamespace() && record.Application == app.GetName() && record.Generation == changed.GetGeneration() {
+				if json.Unmarshal([]byte(line), &record) == nil && record.Msg == message && record.Namespace == target.GetNamespace() && record.Application == target.GetName() && record.Generation == target.GetGeneration() {
 					return true, nil
 				}
 			}
 			return false, nil
 		})
 		if err != nil {
-			t.Fatal("no reconciliation evidence for equivalent request")
+			t.Fatalf("no reconciliation evidence for %s/%s: %v", target.GetNamespace(), target.GetName(), err)
 		}
+	}
+	waitReconciled(other, "control missing")
+	uncontrolled, err := admin.AppsV1().Deployments(otherNS).List(ctx, metav1.ListOptions{})
+	if err != nil || len(uncontrolled.Items) != 0 {
+		t.Fatal("unexpected Deployment in uncontrolled namespace")
+	}
+	otherPods, err := admin.CoreV1().Pods(otherNS).List(ctx, metav1.ListOptions{})
+	if err != nil || len(otherPods.Items) != 0 {
+		t.Fatal("unexpected Pod in uncontrolled namespace")
+	}
+	t.Logf("missing control reconciled without a workload in %s", otherNS)
+	for _, cpu := range []string{"0.1", "100m"} {
+		changed, err := writer.Resource(apps).Namespace(app.GetNamespace()).Patch(ctx, app.GetName(), types.MergePatchType, []byte(`{"spec":{"resources":{"requests":{"cpu":"`+cpu+`"}}}}`), metav1.PatchOptions{})
+		if err != nil {
+			t.Fatal("equivalent configuration patch denied")
+		}
+		waitReconciled(changed, "deployment unchanged")
 		t.Logf("unchanged Deployment reconciled application generation=%d", changed.GetGeneration())
 	}
 	stable, err := deployments.Get(ctx, name, metav1.GetOptions{})

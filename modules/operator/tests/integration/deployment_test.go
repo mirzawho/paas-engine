@@ -302,6 +302,20 @@ func TestDeploymentAPI(t *testing.T) {
 	if dep.Spec.Replicas == nil || *dep.Spec.Replicas != 0 || !reflect.DeepEqual(dep.Spec.Template, original.Spec.Template) {
 		t.Fatal("stop did not preserve the template at zero")
 	}
+	if err := c.Delete(ctx, control); err != nil {
+		t.Fatal(err)
+	}
+	if err := reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	var held appsv1.Deployment
+	if err := c.Get(ctx, key, &held); err != nil || held.ResourceVersion != dep.ResourceVersion || held.Spec.Replicas == nil || *held.Spec.Replicas != 0 {
+		t.Fatal("missing control changed the drained Deployment")
+	}
+	control = &api.ApplicationControl{ObjectMeta: metav1.ObjectMeta{Name: api.ControlName(app.UID), Namespace: api.SystemNamespace}, Spec: api.ApplicationControlSpec{ApplicationRef: api.ApplicationReference{Name: app.Name, Namespace: app.Namespace, UID: app.UID}, Intent: api.IntentStopped}}
+	if err := c.Create(ctx, control); err != nil {
+		t.Fatal(err)
+	}
 	if err := c.Delete(ctx, &dep); err != nil {
 		t.Fatal(err)
 	}

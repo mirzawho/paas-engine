@@ -49,6 +49,7 @@ func (r *ApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	var control api.ApplicationControl
 	err := r.Reader.Get(ctx, types.NamespacedName{Namespace: api.SystemNamespace, Name: api.ControlName(app.UID)}, &control)
 	if apierrors.IsNotFound(err) {
+		ctrl.LoggerFrom(ctx).Info("control missing", "namespace", app.Namespace, "application", app.Name, "generation", app.Generation)
 		return ctrl.Result{}, nil
 	}
 	if err != nil {
