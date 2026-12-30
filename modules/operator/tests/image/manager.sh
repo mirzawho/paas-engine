@@ -14,7 +14,51 @@ cleanup() {
 }
 test -z "$(kind get clusters)"
 trap cleanup EXIT
-kind create cluster --name "$cluster" --image "$NODE_IMAGE" --kubeconfig "$KUBECONFIG" --wait 120s
+# Record only watch lifecycle metadata for the manager identity. Neither
+# request bodies nor credentials are needed to correlate active requests.
+cat >"$dir/audit.yaml" <<'EOF'
+apiVersion: audit.k8s.io/v1
+kind: Policy
+omitStages: ["RequestReceived"]
+rules:
+  - level: Metadata
+    users: ["system:serviceaccount:paas-engine-system:paas-engine-operator"]
+    verbs: ["watch"]
+    resources:
+      - group: paas.mhmirzaei.ir
+        resources: ["applications", "applicationcontrols"]
+  - level: None
+EOF
+cat >"$dir/kind.yaml" <<EOF
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+nodes:
+  - role: control-plane
+    extraMounts:
+      - hostPath: $dir/audit.yaml
+        containerPath: /etc/kubernetes/manager-audit.yaml
+        readOnly: true
+kubeadmConfigPatchesJSON6902:
+  - group: kubeadm.k8s.io
+    version: v1beta4
+    kind: ClusterConfiguration
+    patch: |
+      - op: add
+        path: /apiServer/extraArgs/-
+        value: {name: audit-policy-file, value: /etc/kubernetes/manager-audit.yaml}
+      - op: add
+        path: /apiServer/extraArgs/-
+        value: {name: audit-log-path, value: "-"}
+      - op: add
+        path: /apiServer/extraVolumes
+        value:
+          - name: manager-audit
+            hostPath: /etc/kubernetes/manager-audit.yaml
+            mountPath: /etc/kubernetes/manager-audit.yaml
+            readOnly: true
+            pathType: File
+EOF
+kind create cluster --config "$dir/kind.yaml" --name "$cluster" --image "$NODE_IMAGE" --kubeconfig "$KUBECONFIG" --wait 120s
 test "$(kubectl --kubeconfig "$KUBECONFIG" config current-context)" = "kind-$cluster"
 k wait --for=condition=Ready node --all --timeout=90s
 k get nodes -o json | jq -e --arg arch "$ARCH" 'all(.items[]; .status.nodeInfo.architecture == $arch and .status.nodeInfo.kubeletVersion == "v1.37.0")'
@@ -23,16 +67,14 @@ k create namespace "$ns"
 export PAAS_RBAC_FIXTURE_UID=$(k get namespace "$ns" -o jsonpath='{.metadata.uid}')
 test -n "$PAAS_RBAC_FIXTURE_UID"
 k create -k config/crd
-k create -f config/rbac/service_account.yaml
-k create -f config/rbac/role.yaml -f config/rbac/system/role.yaml -f config/rbac/role_binding.yaml
+k create -k config/rbac
 dns="paas-engine-webhook.$ns.svc"
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=$dns" -addext "subjectAltName=DNS:$dns" \
   -keyout "$dir/tls.key" -out "$dir/tls.crt" 2>"$dir/openssl.log"
 k create secret generic paas-engine-webhook-tls --from-file="$dir/tls.crt" --from-file="$dir/tls.key" --from-file="ca.crt=$dir/tls.crt"
 k create -f config/webhook/service.yaml
 k create --validate=false --dry-run=client -f config/manager/manager.yaml -o json | jq --arg image "$IMAGE" '
-  .spec.template.spec.containers[0] |= (.image = $image | .imagePullPolicy = "Never" |
-    .securityContext = {runAsNonRoot:true,runAsUser:65532,allowPrivilegeEscalation:false,readOnlyRootFilesystem:true,capabilities:{drop:["ALL"]},seccompProfile:{type:"RuntimeDefault"}})' | k create -f -
+  .spec.template.spec.containers[0] |= (.image = $image | .imagePullPolicy = "Never")' | k create -f -
 # Wait for the Deployment to create a Pod before selecting it.
 for attempt in {1..30}; do
   pod=$(k get pod -l app.kubernetes.io/name="$manager" -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)
@@ -76,11 +118,43 @@ for actor in provisioners configuration-writers management; do
   k wait --for=jsonpath='{.status.certificate}' csr/"$request" --timeout=45s
   k get csr "$request" -o jsonpath='{.status.certificate}' | base64 -d > "$dir/$actor.crt"
 done
-PAAS_RBAC_E2E_CONTEXT="kind-$cluster" go test -v -tags=e2e ./tests/e2e -run 'TestOperatorRBACPositive|TestOperatorRBACNegative|TestOwnerReferenceAuthorization' -count=1 -timeout=15m
+PAAS_RBAC_E2E_CONTEXT="kind-$cluster" go test -v -tags=e2e ./tests/e2e -run 'TestOperatorRBACPositive|TestOperatorRBACNegative|TestOwnerReferenceAuthorization|TestOperatorSecurityContext|TestOperatorReadOnlyFilesystem|TestOperatorDebugExposure' -count=1 -timeout=15m
 k delete validatingwebhookconfiguration paas-engine-webhook
 k logs -f "$pod" >"$dir/manager.log" &
 logs=$!
+# ResponseStarted identifies a live API request. Match its audit ID to
+# ResponseComplete after SIGTERM, excluding unrelated controller watches.
+audit_watches() {
+  kubectl --kubeconfig "$KUBECONFIG" --context "kind-$cluster" -n kube-system logs "kube-apiserver-$cluster-control-plane" | jq -Rc '
+    fromjson? | select(type=="object" and .verb=="watch" and
+    .user.username=="system:serviceaccount:paas-engine-system:paas-engine-operator" and
+    .objectRef.apiGroup=="paas.mhmirzaei.ir") |
+    {id:.auditID,resource:.objectRef.resource,stage,at:.stageTimestamp}'
+}
+audit_watches > "$dir/watches"
+jq -se '
+  [group_by(.id)[] | select(any(.[]; .stage=="ResponseStarted") and
+    (any(.[]; .stage=="ResponseComplete") | not)) | .[0]] |
+  select(any(.[]; .resource=="applications") and any(.[]; .resource=="applicationcontrols")) |
+  map(.id)' "$dir/watches" > "$dir/active"
+echo 'Active manager Application and control watches verified before termination'
 k scale deployment/"$manager" --replicas=0
 k wait --for=delete pod/"$pod" --timeout=60s
 wait "$logs"
 grep -q 'manager stopped after cancellation' "$dir/manager.log"
+signal=$(jq -Rr 'fromjson? | select(type=="object" and .msg=="manager stopped after cancellation") | (.signalUnixMicros / 1000000)' "$dir/manager.log")
+test -n "$signal"
+for attempt in {1..20}; do
+  audit_watches > "$dir/watches"
+  if jq -se --argjson signal "$signal" --slurpfile active "$dir/active" '
+    def epoch: capture("(?<time>[^.]+)[.](?<fraction>[0-9]+)Z") |
+      ((.time+"Z") | fromdateiso8601) + (("0."+.fraction) | tonumber);
+    [ .[] | select(.stage=="ResponseComplete" and (.at | epoch) >= $signal) | .id ] as $completed |
+    ($active[0] - $completed | length) == 0' "$dir/watches" >/dev/null; then
+    echo 'Manager stopped cleanly and API watches closed'
+    exit 0
+  fi
+  sleep 1
+done
+echo 'Manager watch completion was not observed' >&2
+exit 1

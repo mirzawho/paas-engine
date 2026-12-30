@@ -15,11 +15,29 @@ spec:
     spec:
       serviceAccountName: paas-engine-operator
       terminationGracePeriodSeconds: 40
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: manager
           # The installation bundle supplies an actual published image.
           command: ["/manager"]
           args: ["--admission-cert-dir=/var/run/paas-engine/admission"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
           ports:
             - name: admission
               containerPort: 9443

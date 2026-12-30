@@ -8,7 +8,7 @@ SCHEMA := ./tests/integration/v1alpha1
 API := ./api/v1alpha1
 CRDS := ./config/crd/bases
 
-.PHONY: generate manifests tools check test-integration build run docker-build docker-oci build-metadata
+.PHONY: generate manifests tools check test-integration render-manager build run docker-build docker-oci build-metadata
 VERSION ?= dev
 ifeq ($(VERSION),dev)
 GIT_COMMIT ?= $(shell git rev-parse HEAD)
@@ -57,6 +57,9 @@ run:
 generate:
 	$(GO) run $(CONTROLLER_GEN) object paths=$(API)
 	$(GO) run $(CONTROLLER_GEN) object crd paths=$(SCHEMA) output:crd:dir=$(SCHEMA)
+
+render-manager:
+	@$(GO) run $(KUSTOMIZE) build config/manager
 
 manifests:
 	$(GO) run $(CONTROLLER_GEN) crd paths=$(API) output:crd:dir=$(CRDS)
