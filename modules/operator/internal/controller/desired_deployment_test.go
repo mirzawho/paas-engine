@@ -190,6 +190,7 @@ func TestProbeReconcile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	d.UID = "owned-deployment"
 	if err = controllerutil.SetControllerReference(app, d, scheme); err != nil {
 		t.Fatal(err)
 	}
@@ -203,14 +204,14 @@ func TestProbeReconcile(t *testing.T) {
 	if err = c.Get(t.Context(), client.ObjectKeyFromObject(d), &first); err != nil {
 		t.Fatal(err)
 	}
-	if first.Spec.Template.Spec.Containers[0].ReadinessProbe == nil || first.Spec.Template.Spec.Containers[0].StartupProbe == nil {
+	if first.UID != d.UID || first.Spec.Template.Spec.Containers[0].ReadinessProbe == nil || first.Spec.Template.Spec.Containers[0].StartupProbe == nil {
 		t.Fatal("probe update not applied")
 	}
 	if err = r.reconcileDeployment(t.Context(), app, control); err != nil {
 		t.Fatal(err)
 	}
 	var same appsv1.Deployment
-	if err = c.Get(t.Context(), client.ObjectKeyFromObject(d), &same); err != nil || same.ResourceVersion != first.ResourceVersion {
+	if err = c.Get(t.Context(), client.ObjectKeyFromObject(d), &same); err != nil || same.UID != d.UID || same.ResourceVersion != first.ResourceVersion {
 		t.Fatal("identical probe update wrote deployment", err)
 	}
 	app.Spec.Probe.Readiness = nil
@@ -222,7 +223,7 @@ func TestProbeReconcile(t *testing.T) {
 		t.Fatal(err)
 	}
 	container := removed.Spec.Template.Spec.Containers[0]
-	if container.ReadinessProbe != nil || container.StartupProbe == nil || container.LivenessProbe != nil {
+	if removed.UID != d.UID || container.ReadinessProbe != nil || container.StartupProbe == nil || container.LivenessProbe != nil {
 		t.Fatal("probe removal changed wrong fields")
 	}
 	for _, probes := range []*api.ProbeSpec{
@@ -245,7 +246,7 @@ func TestProbeReconcile(t *testing.T) {
 		if probes == nil {
 			want.ReadinessProbe = nil
 		}
-		if current.UID != first.UID || !equality.Semantic.DeepEqual(*want, current.Spec.Template.Spec.Containers[0]) {
+		if current.UID != d.UID || !equality.Semantic.DeepEqual(*want, current.Spec.Template.Spec.Containers[0]) {
 			t.Fatal("probe update changed the wrong fields or Deployment identity")
 		}
 	}

@@ -187,13 +187,27 @@ func TestSimpleProbes(t *testing.T) {
 			if err != nil {
 				return false, err
 			}
-			// Only check the order of the known request paths and response codes.
-			firstStartup := strings.Index(string(log), `GET /startup HTTP/1.1" 200`)
-			firstReady := strings.Index(string(log), `GET /ready HTTP/1.1"`)
-			readyFailure := strings.Index(string(log), `GET /ready HTTP/1.1" 404`)
-			readySuccess := strings.Index(string(log), `GET /ready HTTP/1.1" 200`)
-			if firstStartup < 0 || firstReady <= firstStartup || readyFailure != firstReady || readySuccess <= readyFailure {
-				t.Fatal("missing ordered startup and readiness requests")
+			// The disposable image records only the URI and response code.
+			// Match a complete sequence and never print unfiltered logs.
+			var startupOK, readinessFailed, readinessOK bool
+			for _, line := range strings.Split(string(log), "\n") {
+				switch strings.TrimSpace(line) {
+				case "probe /startup 200":
+					startupOK = true
+				case "probe /ready 404":
+					if !startupOK {
+						t.Fatal("readiness ran before successful startup")
+					}
+					readinessFailed = true
+				case "probe /ready 200":
+					if !readinessFailed {
+						t.Fatal("readiness success was not preceded by a failed request")
+					}
+					readinessOK = true
+				}
+			}
+			if !startupOK || !readinessFailed || !readinessOK {
+				t.Fatalf("ordered requests missing: startup=%t readiness failure=%t readiness success=%t", startupOK, readinessFailed, readinessOK)
 			}
 			t.Logf("first readiness request followed successful startup, readiness 404 then 200, image=%s ReplicaSet=%s", pod.Status.ContainerStatuses[0].ImageID, metav1.GetControllerOf(&pod).UID)
 		}
@@ -418,7 +432,7 @@ func TestSimpleProbes(t *testing.T) {
 				if err != nil {
 					return false, err
 				}
-				if !strings.Contains(string(data), `GET /missing HTTP/1.1" 404`) {
+				if !strings.Contains(string(data), "probe /missing 404") {
 					return false, nil
 				}
 				live, err := admin.CoreV1().Pods(pod.Namespace).Get(ctx, pod.Name, metav1.GetOptions{})
