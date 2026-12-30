@@ -167,6 +167,16 @@ jobs:
             (map(.platform.architecture) | sort) == ["amd64","arm64"] and
             (map(.digest) | unique | length) == 2)' "$RUNNER_TEMP/index.json"
           jq '.manifests[] | {platform,digest}' "$RUNNER_TEMP/index.json"
+          # The OCI archive and the separately loaded native images must agree
+          # before a write-enabled job receives any build inputs.
+          for arch in amd64 arm64; do
+            descriptor=$(jq -er --arg arch "$arch" '.manifests[] | select(.platform.architecture == $arch) | .digest' "$RUNNER_TEMP/index.json")
+            [[ "$descriptor" =~ ^sha256:[0-9a-f]{64}$ ]]
+            tar -xOf "$archive" "blobs/sha256/${descriptor#sha256:}" > "$RUNNER_TEMP/manifest.json"
+            echo "${descriptor#sha256:}  $RUNNER_TEMP/manifest.json" | sha256sum -c -
+            jq -er '.config.digest | select(test("^sha256:[0-9a-f]{64}$"))' "$RUNNER_TEMP/manifest.json" > "$RUNNER_TEMP/oci-$arch"
+          done
+          test "$(cat "$RUNNER_TEMP/oci-amd64")" = "$(docker image inspect -f '{{.Id}}' "$IMAGE")"
       - name: Exercise the manager in a disposable cluster
         run: |
           versions=$(make -s dev-versions)
@@ -187,6 +197,7 @@ jobs:
           mkdir "$RUNNER_TEMP/native"
           docker image inspect -f '{{.Id}}' "$IMAGE" > "$RUNNER_TEMP/native/config"
           if [[ $ARCH == amd64 ]]; then
+            cp "$RUNNER_TEMP/oci-arm64" "$RUNNER_TEMP/native/oci-arm64"
             printf 'sha256:%s\n' "$(sha256sum "$RUNNER_TEMP/index.json" | cut -d' ' -f1)" > "$RUNNER_TEMP/native/index"
           fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

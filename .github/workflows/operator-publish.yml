@@ -95,6 +95,7 @@ jobs:
             grep -Ex 'sha256:[a-f0-9]{64}' "$RUNNER_TEMP/native-$arch/config"
           done
           grep -Ex 'sha256:[a-f0-9]{64}' "$RUNNER_TEMP/native-amd64/index"
+          cmp "$RUNNER_TEMP/native-amd64/oci-arm64" "$RUNNER_TEMP/native-arm64/config"
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Authenticate to GHCR
         env:
@@ -116,7 +117,7 @@ jobs:
             BUILD_DATE=${{ steps.source.outputs.date }}
             GIT_COMMIT=${{ github.sha }}
             VERSION=${{ env.VERSION }}
-          outputs: type=image,name=ghcr.io/mirzawho/paas-engine-operator,push=true,push-by-digest=true,name-canonical=true,oci-mediatypes=true
+          outputs: type=image,name=ghcr.io/mirzawho/paas-engine-operator,push=true,push-by-digest=true,name-canonical=true,oci-mediatypes=true,rewrite-timestamp=true
       - name: Verify registry content and commit tag
         id: record
         env:
