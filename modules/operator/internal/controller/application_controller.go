@@ -57,10 +57,15 @@ func (r *ApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	if VerifyControl(&control, &app) != nil || (control.Spec.Intent != api.IntentRunning && control.Spec.Intent != api.IntentStopped) {
 		return ctrl.Result{}, nil
 	}
-	if control.Spec.Intent != api.IntentRunning || app.DeletionTimestamp != nil || control.DeletionTimestamp != nil {
+	if app.DeletionTimestamp != nil || control.DeletionTimestamp != nil {
 		return ctrl.Result{}, nil
 	}
-	if err := r.reconcileDeployment(ctx, &app, &control); err != nil {
+	if control.Spec.Intent == api.IntentStopped {
+		err = r.stopDeployment(ctx, &app, &control)
+	} else {
+		err = r.reconcileDeployment(ctx, &app, &control)
+	}
+	if err != nil {
 		if errors.Is(err, errTargetChanged) {
 			return ctrl.Result{RequeueAfter: time.Second}, nil
 		}
@@ -133,10 +138,44 @@ func (r *ApplicationReconciler) verifyTarget(ctx context.Context, app *api.Appli
 		}
 		return err
 	}
-	if VerifyControl(&current, &live) != nil || current.UID != control.UID || current.Generation != control.Generation || current.Spec.Intent != api.IntentRunning || current.DeletionTimestamp != nil {
+	if VerifyControl(&current, &live) != nil || current.UID != control.UID || current.Generation != control.Generation || current.Spec.Intent != control.Spec.Intent || current.DeletionTimestamp != nil {
 		return errTargetChanged
 	}
 	return nil
+}
+
+// A stop superseding an in-flight create or patch must remove capacity
+// without preparing a new template. Drain observation and safe restart are
+// separate from this write. A subsequent running reconcile keeps zero at zero.
+func (r *ApplicationReconciler) stopDeployment(ctx context.Context, app *api.Application, control *api.ApplicationControl) error {
+	name, err := ResourceName(app.Name, "deployment")
+	if err != nil {
+		return err
+	}
+	var current appsv1.Deployment
+	if err := r.Reader.Get(ctx, client.ObjectKey{Namespace: app.Namespace, Name: name}, &current); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	if err := VerifyOwned(&current, app); err != nil {
+		return err
+	}
+	if current.DeletionTimestamp != nil || current.Spec.Replicas != nil && *current.Spec.Replicas == 0 {
+		return nil
+	}
+	base := current.DeepCopy()
+	zero := int32(0)
+	current.Spec.Replicas = &zero
+	if err := r.verifyTarget(ctx, app, control); err != nil {
+		return err
+	}
+	if err := r.Client.Patch(ctx, &current, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
+		if apierrors.IsConflict(err) || apierrors.IsNotFound(err) {
+			return errTargetChanged
+		}
+		return fmt.Errorf("stop deployment: %w", err)
+	}
+	ctrl.LoggerFrom(ctx).Info("deployment scaled to zero", "namespace", app.Namespace, "application", app.Name, "deployment", name)
+	return r.verifyTarget(ctx, app, control)
 }
 
 func (r *ApplicationReconciler) reconcileDeployment(ctx context.Context, app *api.Application, control *api.ApplicationControl) error {

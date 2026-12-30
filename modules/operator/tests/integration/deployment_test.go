@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"reflect"
 	"testing"
 	"time"
 
@@ -125,8 +126,34 @@ func TestDeploymentAPI(t *testing.T) {
 		t.Fatal("successful create did not recheck superseding control")
 	}
 	r.Client = c
+	if err := reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(ctx, key, &dep); err != nil || dep.Spec.Replicas == nil || *dep.Spec.Replicas != 0 {
+		t.Fatal("superseding stop left capacity active")
+	}
+	stoppedVersion := dep.ResourceVersion
+	if err := reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(ctx, key, &dep); err != nil || dep.ResourceVersion != stoppedVersion {
+		t.Fatal("repeated stop changed workload")
+	}
 	control.Spec.Intent = api.IntentRunning
 	if err := c.Update(ctx, control); err != nil {
+		t.Fatal(err)
+	}
+	if err := reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(ctx, key, &dep); err != nil {
+		t.Fatal(err)
+	}
+	if dep.Spec.Replicas == nil || *dep.Spec.Replicas != 0 || dep.ResourceVersion != stoppedVersion {
+		t.Fatal("unsafe reactivation of a drained deployment")
+	}
+	// The fixture removes this isolated API object to exercise a fresh create.
+	if err := c.Delete(ctx, &dep); err != nil {
 		t.Fatal(err)
 	}
 	if err := reconcile(); err != nil {
@@ -202,7 +229,7 @@ func TestDeploymentAPI(t *testing.T) {
 	if err := c.Get(ctx, key, &dep); err != nil {
 		t.Fatal(err)
 	}
-	if dep.UID != original.UID || dep.Spec.Template.Spec.Containers[0].Image != "nginx:stable" || dep.Spec.Template.Spec.Containers[0].Ports[0].Name != "app" {
+	if dep.UID != original.UID || dep.Spec.Template.Spec.Containers[0].Image != "nginx:stable" || dep.Spec.Template.Spec.Containers[0].Ports[0].Name != "app" || dep.Spec.Template.Spec.Containers[0].Ports[0].ContainerPort != port {
 		t.Fatal("update did not preserve identity or set port")
 	}
 	// A conflict retry must reread the control and abandon a superseded target.
@@ -261,8 +288,8 @@ func TestDeploymentAPI(t *testing.T) {
 	if err := c.Get(ctx, key, &dep); err != nil {
 		t.Fatal(err)
 	}
-	if dep.ResourceVersion != original.ResourceVersion {
-		t.Fatal("stopped changed deployment")
+	if dep.Spec.Replicas == nil || *dep.Spec.Replicas != 0 || !reflect.DeepEqual(dep.Spec.Template, original.Spec.Template) {
+		t.Fatal("stop did not preserve the template at zero")
 	}
 	if err := c.Delete(ctx, &dep); err != nil {
 		t.Fatal(err)
