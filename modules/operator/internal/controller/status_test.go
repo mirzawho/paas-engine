@@ -163,6 +163,37 @@ func TestAssessApplicationReady(t *testing.T) {
 	}
 }
 
+func TestStatusDiagnostics(t *testing.T) {
+	// Operation errors can include arbitrary provider data. Only the
+	// fixed diagnostic category and object identity belong in status.
+	providerErr := errors.New("untrusted detail")
+	for _, tc := range []struct {
+		name   string
+		err    error
+		reason string
+	}{
+		{"ownership", &OwnershipConflict{Kind: "Service", Reason: providerErr.Error()}, ownershipReason},
+		{"dependency", serviceFailure("CreateFailed", providerErr), dependencyReason},
+		{"apply", providerErr, applyFailureReason},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := readyAssessmentInput()
+			in.failureReason = statusFailureReason(tc.err)
+			cond := assessApplicationReady(in).condition
+			if cond.Status != metav1.ConditionFalse || cond.Reason != tc.reason || strings.Contains(cond.Message, providerErr.Error()) {
+				t.Fatalf("unexpected diagnostic: %#v", cond)
+			}
+		})
+	}
+	in := readyAssessmentInput()
+	in.applicationName = strings.Repeat("x", 253)
+	in.deploymentName = strings.Repeat("y", 253)
+	cond := assessApplicationReady(in).condition
+	if len([]rune(cond.Message)) != 512 {
+		t.Fatal("overlong message was not bounded")
+	}
+}
+
 func TestStatusGenerationGuard(t *testing.T) {
 	tests := []struct {
 		name       string
