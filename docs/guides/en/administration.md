@@ -1,6 +1,6 @@
 # Administrative provisioning, Stop and Start
 
-This procedure describes the accepted design for a future installation. The control schema and read-only manager exist, but there is no protected installation or workload execution yet. The [Application guide](README.md) covers configuration. The [lifecycle contract](../../papers/yellow-paper.md#application-lifecycle) defines the required execution behavior.
+This procedure describes the accepted design for a future installation. The manager can create a baseline Deployment and scale it to zero. A supported installation, verified drain and safe restart are still in development. The [Application guide](README.md) covers configuration. The [lifecycle contract](../../papers/yellow-paper.md#application-lifecycle) defines the required execution behavior.
 
 ## Provision a new instance
 

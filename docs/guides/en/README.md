@@ -2,7 +2,7 @@
 
 ## Can I install PaaS Engine?
 
-PaaS Engine is still in development. The manager reads Applications and controls. It does not run workloads yet. There is no release or supported installation. The examples below explain the intended interface. You can read them without a Kubernetes cluster.
+PaaS Engine is still in development. The manager can run a single replica with an explicit running control. Safe restart and full readiness reporting are still in development. There is no release or supported installation. The examples below explain the intended interface. You can read them without a Kubernetes cluster.
 
 ## What would I need to run an application?
 

@@ -1,6 +1,6 @@
 # Operator development dependencies
 
-The [schema experiment](adr/0003-schema-and-admission.md) uses a disposable API server and etcd. The repository also contains initial Deployment reconciliation under verified running intent. Workload behavior and a deployable Operator bundle require separate validation.
+The [schema experiment](adr/0003-schema-and-admission.md) uses a disposable API server and etcd. The repository also contains initial Deployment reconciliation under verified running intent. The native image workflow exercises the baseline Deployment in disposable Kubernetes clusters. Full lifecycle and deployable bundle validation remain separate.
 
 ## Toolchain
 
