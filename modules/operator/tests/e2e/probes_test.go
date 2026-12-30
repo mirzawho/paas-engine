@@ -82,8 +82,11 @@ func TestSimpleProbes(t *testing.T) {
 			return false
 		}
 		rs, err := admin.AppsV1().ReplicaSets(p.Namespace).Get(ctx, ref.Name, metav1.GetOptions{})
-		if err != nil || rs.UID != ref.UID {
-			return false
+		if err != nil {
+			t.Fatalf("cannot verify ReplicaSet ownership: %v", err)
+		}
+		if rs.UID != ref.UID {
+			t.Fatal("ReplicaSet identity changed")
 		}
 		parent := metav1.GetControllerOf(rs)
 		return parent != nil && parent.Kind == "Deployment" && parent.UID == d.UID
@@ -380,29 +383,46 @@ func TestSimpleProbes(t *testing.T) {
 		t.Fatal("invalid drain target or grace period")
 	}
 	noFalseReady()
-	pending, err := admin.CoreV1().Pods(app.GetNamespace()).List(ctx, metav1.ListOptions{LabelSelector: selector})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var startupBlocked bool
-	for _, p := range pending.Items {
-		if p.DeletionTimestamp == nil && owned(beforeStop, &p) && p.Spec.Containers[0].StartupProbe != nil && p.Spec.Containers[0].StartupProbe.HTTPGet.Path == "/missing" && len(p.Status.ContainerStatuses) == 1 && !p.Status.ContainerStatuses[0].Ready && p.Status.ContainerStatuses[0].RestartCount > 0 {
-			startupBlocked = true
+	// Track both live revisions and their current container instances. Read
+	// the entire namespace so a label change cannot hide an owned Pod.
+	var pending *corev1.PodList
+	var expectedExit map[types.UID]string
+	poll(45*time.Second, func(ctx context.Context) (bool, error) {
+		var err error
+		pending, err = admin.CoreV1().Pods(app.GetNamespace()).List(ctx, metav1.ListOptions{})
+		if err != nil {
+			return false, err
 		}
-	}
-	if !startupBlocked {
-		t.Fatal("missing unready restarted target before stop")
-	}
-	// Track the exact live Pods from the pre-stop resource version. A
-	// terminated status with a clean exit and fixture marker distinguishes
-	// graceful nginx shutdown from a Pod disappearing after a forced kill.
-	expectedExit := map[types.UID]bool{}
-	for _, pod := range pending.Items {
-		if pod.DeletionTimestamp == nil && owned(beforeStop, &pod) {
-			expectedExit[pod.UID] = false
+		expectedExit = map[types.UID]string{}
+		var startupBlocked, retained bool
+		for _, pod := range pending.Items {
+			if !owned(beforeStop, &pod) {
+				if pod.Labels["paas.mhmirzaei.ir/application-uid"] == string(app.GetUID()) {
+					return false, fmt.Errorf("cannot verify selected Pod owner")
+				}
+				continue
+			}
+			if pod.DeletionTimestamp != nil || len(pod.Status.ContainerStatuses) != 1 {
+				return false, nil
+			}
+			status := pod.Status.ContainerStatuses[0]
+			if status.State.Running == nil || status.ContainerID == "" {
+				return false, nil
+			}
+			expectedExit[pod.UID] = status.ContainerID
+			startup := pod.Spec.Containers[0].StartupProbe
+			if startup != nil && startup.HTTPGet != nil && startup.HTTPGet.Path == "/missing" && status.RestartCount > 0 && !status.Ready {
+				startupBlocked = true
+			}
+			if startup != nil && startup.HTTPGet != nil && startup.HTTPGet.Path == "/startup" && status.Ready {
+				retained = true
+			}
 		}
-	}
-	stream, err := admin.CoreV1().Pods(app.GetNamespace()).Watch(ctx, metav1.ListOptions{LabelSelector: selector, ResourceVersion: pending.ResourceVersion})
+		return startupBlocked && retained && len(expectedExit) == 2, nil
+	})
+	// A clean exit and fixture marker distinguish a graceful nginx shutdown
+	// from a Pod disappearing after a forced kill.
+	stream, err := admin.CoreV1().Pods(app.GetNamespace()).Watch(ctx, metav1.ListOptions{ResourceVersion: pending.ResourceVersion})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -426,18 +446,18 @@ func TestSimpleProbes(t *testing.T) {
 			if !ok || pod.DeletionTimestamp == nil || len(pod.Status.ContainerStatuses) != 1 {
 				continue
 			}
-			done, tracked := expectedExit[pod.UID]
-			if !tracked || done {
+			containerID, tracked := expectedExit[pod.UID]
+			if !tracked || containerID == "" {
 				continue
 			}
 			term := pod.Status.ContainerStatuses[0].State.Terminated
 			if term == nil {
 				continue
 			}
-			if term.ExitCode != 0 || term.Message != "nginx exited gracefully" {
+			if term.ContainerID != containerID || term.ExitCode != 0 || term.Message != "nginx exited gracefully" {
 				t.Fatal("missing fixture shutdown marker or unsuccessful exit")
 			}
-			expectedExit[pod.UID] = true
+			expectedExit[pod.UID] = ""
 			exits++
 			t.Logf("graceful exit Pod=%s code=%d", pod.UID, term.ExitCode)
 		}
