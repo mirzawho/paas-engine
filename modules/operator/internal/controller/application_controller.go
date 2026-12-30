@@ -243,6 +243,7 @@ func (r *ApplicationReconciler) reconcileDeployment(ctx context.Context, app *ap
 		current.Spec.Template.Spec.HostPID = false
 		current.Spec.Template.Spec.HostIPC = false
 		current.Spec.Template.Spec.ServiceAccountName = desired.Spec.Template.Spec.ServiceAccountName
+		current.Spec.Template.Spec.DeprecatedServiceAccount = desired.Spec.Template.Spec.DeprecatedServiceAccount
 		current.Spec.Template.Spec.AutomountServiceAccountToken = desired.Spec.Template.Spec.AutomountServiceAccountToken
 		current.Spec.Template.Spec.TerminationGracePeriodSeconds = desired.Spec.Template.Spec.TerminationGracePeriodSeconds
 		// Preserve API defaults while projecting the managed container fields.

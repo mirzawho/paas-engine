@@ -6,12 +6,14 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	api "github.com/mirzawho/paas-engine/modules/operator/api/v1alpha1"
 	operator "github.com/mirzawho/paas-engine/modules/operator/internal/controller"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -110,6 +112,23 @@ func checkNginxProfile(t *testing.T, variant, image string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	owned := func(d *appsv1.Deployment, pod *corev1.Pod) bool {
+		t.Helper()
+		owner := metav1.GetControllerOf(d)
+		if owner == nil || owner.UID != app.GetUID() || owner.Kind != "Application" || d.Spec.Template.Spec.Containers[0].Image != image || pod.Spec.Containers[0].Image != image {
+			t.Fatal("unexpected workload identity or requested image")
+		}
+		ref := metav1.GetControllerOf(pod)
+		if ref == nil || ref.Kind != "ReplicaSet" {
+			return false
+		}
+		rs, err := admin.AppsV1().ReplicaSets(pod.Namespace).Get(ctx, ref.Name, metav1.GetOptions{})
+		if err != nil || rs.UID != ref.UID || rs.Spec.Template.Spec.Containers[0].Image != image {
+			return false
+		}
+		parent := metav1.GetControllerOf(rs)
+		return parent != nil && parent.Kind == "Deployment" && parent.UID == d.UID
+	}
 	var admitted *corev1.Pod
 	err = wait.PollUntilContextTimeout(ctx, time.Second, 5*time.Minute, true, func(ctx context.Context) (bool, error) {
 		d, e := admin.AppsV1().Deployments("project-demo").Get(ctx, depName, metav1.GetOptions{})
@@ -129,6 +148,9 @@ func checkNginxProfile(t *testing.T, variant, image string) {
 				continue
 			}
 			assertWorkloadSecurity(t, pod.Spec)
+			if !owned(d, &pod) {
+				return false, nil
+			}
 			id := pod.Status.ContainerStatuses[0].ImageID
 			if id == "" {
 				return false, nil
@@ -166,6 +188,10 @@ func checkNginxProfile(t *testing.T, variant, image string) {
 		for _, pod := range pods.Items {
 			if pod.DeletionTimestamp == nil && len(pod.Status.ContainerStatuses) == 1 && pod.Status.ContainerStatuses[0].Ready && len(pod.Spec.Containers) == 1 && len(pod.Spec.Containers[0].Ports) == 1 && pod.Spec.Containers[0].Ports[0].ContainerPort == 81 {
 				assertWorkloadSecurity(t, pod.Spec)
+				if !owned(d, &pod) || pod.UID == admitted.UID || pod.Status.ContainerStatuses[0].ImageID == "" {
+					return false, nil
+				}
+				t.Logf("updated workload Pod=%s runtimeImage=%s profile verified", pod.UID, pod.Status.ContainerStatuses[0].ImageID)
 				return true, nil
 			}
 		}
@@ -199,7 +225,9 @@ func checkNginxRestrictions(t *testing.T, admin *kubernetes.Clientset, baseline 
 	} {
 		c := baseline.Spec.Containers[0].DeepCopy()
 		c.SecurityContext.ReadOnlyRootFilesystem = ptr(test.readOnly)
-		c.SecurityContext.Capabilities = &corev1.Capabilities{Drop: test.drop}
+		if len(test.drop) != 0 {
+			c.SecurityContext.Capabilities = &corev1.Capabilities{Drop: test.drop}
+		}
 		c.ImagePullPolicy = corev1.PullIfNotPresent
 		var volumes []corev1.Volume
 		for i, path := range test.writable {
@@ -229,6 +257,14 @@ func checkNginxRestrictions(t *testing.T, admin *kubernetes.Clientset, baseline 
 			if len(current.Status.ContainerStatuses) != 1 {
 				return false, nil
 			}
+			if current.UID != pod.UID || len(current.Spec.Containers) != 1 {
+				t.Fatal("unexpected restriction Pod identity")
+			}
+			container := current.Spec.Containers[0]
+			security := container.SecurityContext
+			if container.Image != c.Image || security == nil || security.ReadOnlyRootFilesystem == nil || *security.ReadOnlyRootFilesystem != test.readOnly || !reflect.DeepEqual(security.Capabilities, c.SecurityContext.Capabilities) || !reflect.DeepEqual(container.VolumeMounts, c.VolumeMounts) || len(current.Spec.Volumes) != len(volumes) {
+				t.Fatal("restriction profile changed during admission")
+			}
 			status := current.Status.ContainerStatuses[0]
 			if status.ImageID == "" {
 				return false, nil
@@ -241,11 +277,17 @@ func checkNginxRestrictions(t *testing.T, admin *kubernetes.Clientset, baseline 
 				if err != nil {
 					return false, err
 				}
-				for _, reason := range []string{"Read-only file system", "Operation not permitted", "Permission denied"} {
-					if strings.Contains(string(data), reason) && status.State.Terminated.ExitCode != 0 {
+				for _, line := range strings.Split(string(data), "\n") {
+					if !strings.Contains(line, "[emerg]") || status.State.Terminated.ExitCode == 0 {
+						continue
+					}
+					for _, reason := range []string{"Read-only file system", "Operation not permitted", "Permission denied"} {
+						if !strings.Contains(line, reason) {
+							continue
+						}
 						path := "other"
 						for _, candidate := range []string{"/var/cache/nginx", "/var/run/nginx.pid", "/run/nginx.pid", "/etc/nginx/conf.d"} {
-							if strings.Contains(string(data), candidate) {
+							if strings.Contains(line, candidate) {
 								path = candidate
 								break
 							}
