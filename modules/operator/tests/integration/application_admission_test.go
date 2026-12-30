@@ -191,6 +191,9 @@ func TestApplicationProbeAdmission(t *testing.T) {
 		"numeric path": func(o *unstructured.Unstructured) {
 			_ = unstructured.SetNestedField(o.Object, int64(12), "spec", "probe", "readiness", "path")
 		},
+		"raw brackets": func(o *unstructured.Unstructured) {
+			_ = unstructured.SetNestedField(o.Object, "/health[ready]", "spec", "probe", "readiness", "path")
+		},
 		"unescaped path": func(o *unstructured.Unstructured) {
 			_ = unstructured.SetNestedField(o.Object, "/health|ready", "spec", "probe", "readiness", "path")
 		},
@@ -245,6 +248,10 @@ func TestApplicationProbeAdmission(t *testing.T) {
 				t.Fatal("invalid update changed stored spec", err)
 			}
 		})
+	}
+	app.Spec.Probe.Readiness.Path = "/health%5Bready%5D"
+	if err := actors.writer.Update(ctx, app); err != nil {
+		t.Fatal("escaped path rejected", err)
 	}
 	app.Spec.Probe = nil
 	app.Spec.Port = nil

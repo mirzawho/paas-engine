@@ -76,7 +76,7 @@ func ApplicationResources(spec api.ApplicationSpec) (corev1.ResourceRequirements
 			}
 			value := item.probe.Path
 			u, err := url.ParseRequestURI(value)
-			if err != nil || !strings.HasPrefix(value, "/") || strings.HasPrefix(value, "//") || strings.ContainsAny(value, "?#\\") || strings.IndexFunc(value, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 || u == nil || u.IsAbs() || u.Host != "" || u.RawQuery != "" || u.Fragment != "" || u.EscapedPath() != value {
+			if err != nil || !strings.HasPrefix(value, "/") || strings.HasPrefix(value, "//") || strings.ContainsAny(value, "?#[]\\") || strings.IndexFunc(value, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 || u == nil || u.IsAbs() || u.Host != "" || u.RawQuery != "" || u.Fragment != "" || u.EscapedPath() != value {
 				errors = append(errors, field.Invalid(p.Child("path"), nil, "absolute HTTP path required"))
 			}
 		}
