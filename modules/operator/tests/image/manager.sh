@@ -14,7 +14,51 @@ cleanup() {
 }
 test -z "$(kind get clusters)"
 trap cleanup EXIT
-kind create cluster --name "$cluster" --image "$NODE_IMAGE" --kubeconfig "$KUBECONFIG" --wait 120s
+# Record only watch lifecycle metadata for the manager identity. Neither
+# request bodies nor credentials are needed to correlate active requests.
+cat >"$dir/audit.yaml" <<'EOF'
+apiVersion: audit.k8s.io/v1
+kind: Policy
+omitStages: ["RequestReceived"]
+rules:
+  - level: Metadata
+    users: ["system:serviceaccount:paas-engine-system:paas-engine-operator"]
+    verbs: ["watch"]
+    resources:
+      - group: paas.mhmirzaei.ir
+        resources: ["applications", "applicationcontrols"]
+  - level: None
+EOF
+cat >"$dir/kind.yaml" <<EOF
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+nodes:
+  - role: control-plane
+    extraMounts:
+      - hostPath: $dir/audit.yaml
+        containerPath: /etc/kubernetes/manager-audit.yaml
+        readOnly: true
+kubeadmConfigPatchesJSON6902:
+  - group: kubeadm.k8s.io
+    version: v1beta4
+    kind: ClusterConfiguration
+    patch: |
+      - op: add
+        path: /apiServer/extraArgs/-
+        value: {name: audit-policy-file, value: /etc/kubernetes/manager-audit.yaml}
+      - op: add
+        path: /apiServer/extraArgs/-
+        value: {name: audit-log-path, value: "-"}
+      - op: add
+        path: /apiServer/extraVolumes
+        value:
+          - name: manager-audit
+            hostPath: /etc/kubernetes/manager-audit.yaml
+            mountPath: /etc/kubernetes/manager-audit.yaml
+            readOnly: true
+            pathType: File
+EOF
+kind create cluster --config "$dir/kind.yaml" --name "$cluster" --image "$NODE_IMAGE" --kubeconfig "$KUBECONFIG" --wait 120s
 test "$(kubectl --kubeconfig "$KUBECONFIG" config current-context)" = "kind-$cluster"
 k wait --for=condition=Ready node --all --timeout=90s
 k get nodes -o json | jq -e --arg arch "$ARCH" 'all(.items[]; .status.nodeInfo.architecture == $arch and .status.nodeInfo.kubeletVersion == "v1.37.0")'
@@ -23,18 +67,6 @@ k create namespace "$ns"
 export PAAS_RBAC_FIXTURE_UID=$(k get namespace "$ns" -o jsonpath='{.metadata.uid}')
 test -n "$PAAS_RBAC_FIXTURE_UID"
 k create -k config/crd
-# The API server counts all clients, including Kubernetes controllers.
-# Compare the two resource gauges around the manager's lifetime.
-active_watches() {
-  k get --raw /metrics | awk '
-    /^apiserver_longrunning_requests[{]/ && /group="paas[.]mhmirzaei[.]ir"/ && /verb="WATCH"/ {
-      if ($0 ~ /resource="applications"/) apps += $NF
-      if ($0 ~ /resource="applicationcontrols"/) controls += $NF
-    }
-    END { print apps+0, controls+0 }'
-}
-baseline=$(active_watches)
-echo "Watch baseline before manager startup: $baseline"
 k create -f config/rbac/service_account.yaml
 k create -f config/rbac/role.yaml -f config/rbac/system/role.yaml -f config/rbac/role_binding.yaml
 dns="paas-engine-webhook.$ns.svc"
@@ -91,23 +123,35 @@ PAAS_RBAC_E2E_CONTEXT="kind-$cluster" go test -v -tags=e2e ./tests/e2e -run 'Tes
 k delete validatingwebhookconfiguration paas-engine-webhook
 k logs -f "$pod" >"$dir/manager.log" &
 logs=$!
-before=$(active_watches)
-read -r apps controls <<<"$before"
-read -r initial_apps initial_controls <<<"$baseline"
-test "$apps" -gt "$initial_apps"
-test "$controls" -gt "$initial_controls"
-echo "Active watches before termination: applications=$apps applicationcontrols=$controls"
+# ResponseStarted identifies a live API request. Match its audit ID to
+# ResponseComplete after SIGTERM, excluding unrelated controller watches.
+audit_watches() {
+  k logs -n kube-system "kube-apiserver-$cluster-control-plane" | jq -Rc '
+    fromjson? | select(type=="object" and .verb=="watch" and
+    .user.username=="system:serviceaccount:paas-engine-system:paas-engine-operator" and
+    .objectRef.apiGroup=="paas.mhmirzaei.ir") |
+    {id:.auditID,resource:.objectRef.resource,stage}'
+}
+audit_watches > "$dir/watches"
+jq -se '
+  [group_by(.id)[] | select(any(.[]; .stage=="ResponseStarted") and
+    (any(.[]; .stage=="ResponseComplete") | not)) | .[0]] |
+  select(any(.[]; .resource=="applications") and any(.[]; .resource=="applicationcontrols")) |
+  map(.id)' "$dir/watches" > "$dir/active"
+echo 'Active manager Application and control watches verified before termination'
 k scale deployment/"$manager" --replicas=0
 k wait --for=delete pod/"$pod" --timeout=60s
 wait "$logs"
 grep -q 'manager stopped after cancellation' "$dir/manager.log"
 for attempt in {1..20}; do
-  remaining=$(active_watches)
-  read -r remaining_apps remaining_controls <<<"$remaining"
-  if [[ "$remaining_apps" -lt "$apps" && "$remaining_controls" -lt "$controls" ]]; then break; fi
+  audit_watches > "$dir/watches"
+  if jq -se --slurpfile active "$dir/active" '
+    [ .[] | select(.stage=="ResponseComplete") | .id ] as $completed |
+    ($active[0] - $completed | length) == 0' "$dir/watches" >/dev/null; then
+    echo 'Manager stopped cleanly and API watches closed'
+    exit 0
+  fi
   sleep 1
 done
-echo "Active watches after termination: applications=$remaining_apps applicationcontrols=$remaining_controls"
-test "$remaining_apps" -lt "$apps"
-test "$remaining_controls" -lt "$controls"
-echo 'Manager stopped cleanly and API watches closed'
+echo 'Manager watch completion was not observed' >&2
+exit 1

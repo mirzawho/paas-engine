@@ -27,11 +27,9 @@ the default 30-second manager shutdown timeout. These are conservative starting
 values, not capacity or availability guarantees; revise them using load-test
 evidence. The values are independent of workload resource quantities.
 
-The disposable cluster checks the API server's active Application and control
-watches immediately before scaling the manager to zero. It requires a clean
-shutdown message and a decrease in each active count after termination. The
-counts include other Kubernetes controllers, so the fixture compares them
-with the pre-start baseline and does not require the entire cluster to stop
-watching these objects. This uses the fixture's
-administrative access to API server metrics. The Operator does not require
-metrics access or expose a metrics listener for this check.
+The disposable cluster records only watch audit metadata for the Operator
+ServiceAccount. It verifies active Application and control requests immediately
+before scaling the manager to zero. The same request IDs must complete after
+shutdown, and the manager must emit its clean shutdown record. This uses
+administrative access to the disposable API server log. The manager does not
+require audit or metrics access. The fixture discards its temporary files.
