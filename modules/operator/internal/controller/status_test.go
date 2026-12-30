@@ -286,6 +286,60 @@ func TestUnreadableControlInvalidatesStatus(t *testing.T) {
 	}
 }
 
+func TestDeletingDeploymentInvalidatesCompletion(t *testing.T) {
+	for _, intent := range []api.Intent{api.IntentStopped, api.IntentRunning} {
+		t.Run(string(intent), func(t *testing.T) {
+			scheme := runtime.NewScheme()
+			for _, register := range []func(*runtime.Scheme) error{api.AddToScheme, appsv1.AddToScheme} {
+				if err := register(scheme); err != nil {
+					t.Fatal(err)
+				}
+			}
+			in := readyAssessmentInput()
+			in.controlIntent = intent
+			in.drain.complete = true
+			previous := assessApplicationReady(in)
+			app := &api.Application{
+				ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "project", UID: in.applicationUID, Generation: in.applicationGeneration},
+				Spec: api.ApplicationSpec{Image: "nginx", Resources: api.Resources{
+					Requests: api.Quantities{CPU: "100m", Memory: "64Mi"}, Limits: api.Quantities{CPU: "250m", Memory: "128Mi"},
+				}},
+				Status: api.ApplicationStatus{ObservedGeneration: in.applicationGeneration,
+					ObservedControl: &api.ControlObservation{UID: in.controlUID, Generation: in.controlGeneration},
+					Conditions:      []metav1.Condition{previous.condition, previous.stopped}},
+			}
+			control := &api.ApplicationControl{
+				ObjectMeta: metav1.ObjectMeta{Name: api.ControlName(app.UID), Namespace: api.SystemNamespace, UID: in.controlUID, Generation: in.controlGeneration},
+				Spec:       api.ApplicationControlSpec{ApplicationRef: api.ApplicationReference{Name: app.Name, Namespace: app.Namespace, UID: app.UID}, Intent: intent},
+			}
+			dep, err := desiredDeployment(app)
+			if err != nil {
+				t.Fatal(err)
+			}
+			now := metav1.Now()
+			dep.UID = in.deploymentUID
+			dep.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(app, api.GroupVersion.WithKind("Application"))}
+			dep.DeletionTimestamp = &now
+			dep.Finalizers = []string{"test.example/hold"}
+			c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&api.Application{}).WithObjects(app, control, dep).Build()
+			r := ApplicationReconciler{Client: c, Reader: c, Protected: func(context.Context) error { return nil }}
+			key := client.ObjectKeyFromObject(app)
+			result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: key})
+			if err == nil && result.RequeueAfter == 0 {
+				t.Fatal("deletion must be reassessed")
+			}
+			var live api.Application
+			if err := c.Get(t.Context(), key, &live); err != nil {
+				t.Fatal(err)
+			}
+			if !apiMeta.IsStatusConditionFalse(live.Status.Conditions, "Ready") || apiMeta.IsStatusConditionTrue(live.Status.Conditions, "Stopped") ||
+				(intent == api.IntentStopped && !apiMeta.IsStatusConditionPresentAndEqual(live.Status.Conditions, "Stopped", metav1.ConditionUnknown)) {
+				t.Fatal("deleting Deployment retained completion evidence", live.Status.Conditions)
+			}
+		})
+	}
+}
+
 func TestStatusGenerationGuard(t *testing.T) {
 	tests := []struct {
 		name       string

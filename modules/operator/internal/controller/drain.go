@@ -28,7 +28,10 @@ func (r *ApplicationReconciler) observeDrain(ctx context.Context, app *api.Appli
 		if err := VerifyOwned(deployment, app); err != nil {
 			return out, err
 		}
-		if deployment.UID == "" || deployment.DeletionTimestamp != nil {
+		if deployment.DeletionTimestamp != nil {
+			return out, errDeletingDeployment
+		}
+		if deployment.UID == "" {
 			return out, errTargetChanged
 		}
 		if replicaCount(deployment.Spec.Replicas) != 0 || deployment.Status.Replicas != 0 ||

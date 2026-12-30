@@ -126,6 +126,10 @@ func (r *ApplicationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 // errTargetChanged requests a fresh evaluation when either protected input changes.
 var errTargetChanged = errors.New("workload target changed")
 
+// Deletion invalidates workload evidence even when both protected inputs
+// remain current. Publish the incomplete observation before retrying.
+var errDeletingDeployment = errors.New("owned Deployment is being deleted")
+
 func (r *ApplicationReconciler) verifyTarget(ctx context.Context, app *api.Application, control *api.ApplicationControl) error {
 	if err := r.Protected(ctx); err != nil {
 		return errTargetChanged
@@ -168,7 +172,7 @@ func (r *ApplicationReconciler) stopDeployment(ctx context.Context, app *api.App
 		return err
 	}
 	if current.DeletionTimestamp != nil {
-		return errTargetChanged
+		return errDeletingDeployment
 	}
 	if current.Spec.Replicas != nil && *current.Spec.Replicas == 0 {
 		ctrl.LoggerFrom(ctx).Info("deployment remains stopped", "namespace", app.Namespace, "application", app.Name, "generation", app.Generation)
@@ -226,7 +230,7 @@ func (r *ApplicationReconciler) reconcileDeployment(ctx context.Context, app *ap
 			return err
 		}
 		if current.DeletionTimestamp != nil {
-			return errTargetChanged
+			return errDeletingDeployment
 		}
 		if !equality.Semantic.DeepEqual(current.Spec.Selector, desired.Spec.Selector) {
 			return conflict(&current, "SelectorMismatch")

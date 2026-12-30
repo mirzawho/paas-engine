@@ -74,7 +74,7 @@ kind load docker-image paas-engine/nginx-fixture:ports --name "$cluster"
 docker build --tag paas-engine/drain-fixture:v1 - <<'DOCKERFILE'
 FROM nginx@sha256:3365b0811db5367912f2591c660ec6b4ec3795f3a9e02f675104d1bd25bbb652
 STOPSIGNAL SIGTERM
-ENTRYPOINT ["/bin/sh", "-c", "nginx -g 'daemon off;' & server=$!; trap 'sleep 8; kill -QUIT $server; wait $server; exit 0' TERM QUIT; wait $server"]
+ENTRYPOINT ["/bin/sh", "-ec", "nginx -g 'daemon off;' & server=$!; trap 'trap - TERM QUIT; sleep 8; kill -QUIT $server; wait $server; printf %s graceful-nginx-exit > /dev/termination-log; exit 0' TERM QUIT; wait $server"]
 DOCKERFILE
 kind load docker-image paas-engine/drain-fixture:v1 --name "$cluster"
 docker build -t paas-engine/probe-fixture:v1 tests/e2e/probe-fixture
@@ -146,6 +146,64 @@ for actor in provisioners configuration-writers management; do
 done
 PAAS_RBAC_E2E_CONTEXT="kind-$cluster" go test -v -tags=e2e ./tests/e2e -run 'TestOperatorRBACPositive|TestOperatorRBACNegative|TestOwnerReferenceAuthorization|TestOperatorSecurityContext|TestOperatorReadOnlyFilesystem|TestOperatorDebugExposure' -count=1 -timeout=15m
 TEST_CONTEXT="kind-$cluster" TEST_DISPOSABLE=true OPERATOR_IMAGE="$IMAGE" PAAS_RBAC_E2E_CONTEXT="kind-$cluster" make test-e2e
+# Exercise the exact published shell blocks on this disposable cluster.
+# Use a private copy of the fixture config and the existing scoped identities.
+(
+  guide=../../docs/guides/en/administration.md
+  awk '/^\x60\x60\x60sh$/ { ++block; inside=1; next }
+       /^\x60\x60\x60$/ { inside=0; next }
+       inside { print > (dir "/step-" block) }
+       END { if (block != 4 || inside) exit 1 }' dir="$dir" "$guide"
+  cp config/samples/application_minimal.yaml "$dir/application.yaml"
+  cp "$KUBECONFIG" "$dir/administration-config"
+  export KUBECONFIG="$dir/administration-config"
+  cd "$dir"
+  for actor in provisioners configuration-writers management; do
+    kubectl --kubeconfig "$KUBECONFIG" config set-credentials "$actor" \
+      --client-certificate="$dir/$actor.crt" --client-key="$dir/$actor.key" >/dev/null
+    kubectl --kubeconfig "$KUBECONFIG" config set-context "$actor" --cluster="kind-$cluster" --user="$actor" >/dev/null
+  done
+  PROVISION_CONTEXT=provisioners OBSERVE_CONTEXT=configuration-writers MANAGE_CONTEXT=management
+  APP_NAMESPACE=project-demo APP_NAME=web INITIAL_INTENT=stopped
+  source ./step-1
+  k create role fixture-guide --verb=get,patch --resource=applicationcontrols.paas.mhmirzaei.ir --resource-name="$CONTROL_NAME"
+  k create rolebinding fixture-guide --role=fixture-guide --group=paas-engine:management
+  verify_guide() {
+    local generation=$1 ready=$2 stopped=$3 result
+    for attempt in {1..60}; do
+      result=$(source ./step-4)
+      if jq -e --argjson generation "$generation" --arg uid "$control_uid" --arg ready "$ready" --arg stopped "$stopped" '
+        .generation as $appGen | $appGen == .observedGeneration and
+        .observedControl == {uid:$uid, generation:$generation} and
+        any(.conditions[]; .type == "Ready" and .observedGeneration == $appGen and .status == $ready) and
+        any(.conditions[]; .type == "Stopped" and .observedGeneration == $appGen and .status == $stopped)
+      ' <<<"$result" >/dev/null; then
+        echo "Administration guide: $result"
+        return
+      fi
+      sleep 1
+    done
+    return 1
+  }
+  control_uid=$(jq -er '.metadata.uid' <<<"$created_control")
+  verify_guide 1 False True
+  for intent in running stopped stopped; do
+    source ./step-2
+    source ./step-3
+    generation=$(jq -er '.metadata.generation' <<<"$result")
+    if [[ $intent == running ]]; then
+      test "$generation" = 2
+      verify_guide "$generation" True False
+    else
+      test "$generation" = 3
+      verify_guide "$generation" False True
+    fi
+  done
+  kubectl --context "$PROVISION_CONTEXT" -n "$APP_NAMESPACE" delete "$app" "$APP_NAME" --timeout=30s
+  k delete rolebinding fixture-guide
+  k delete role fixture-guide
+  echo 'Administration guide: provisioning, Start, Stop and repeated Stop passed'
+)
 # Lifecycle tests restart the manager. Verify the replacement before
 # correlating shutdown with the live watches.
 k rollout status deployment/"$manager" --timeout=120s

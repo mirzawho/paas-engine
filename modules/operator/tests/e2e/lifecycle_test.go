@@ -26,6 +26,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
+	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/clientcmd"
@@ -446,6 +447,87 @@ func verifyDrain(t *testing.T, admin *kubernetes.Clientset, app *unstructured.Un
 	t.Logf("drained deployment=%s generation=%d replicaSets=%d ownedPods=0 service=%s", d.UID, d.Generation, len(owned), service.UID)
 }
 
+// Observe the exact running container's exit and subsequent Pod creations.
+// Starting the watch from a pre-stop list catches transient revisions that
+// could otherwise disappear before a post-restart list or Ready check.
+func watchDrain(t *testing.T, admin *kubernetes.Clientset, app *unstructured.Unstructured, old *corev1.Pod) func(*appsv1.Deployment) {
+	t.Helper()
+	before := rolloutPods(t, admin, app)
+	if before.ResourceVersion == "" || len(old.Status.ContainerStatuses) != 1 || old.Status.ContainerStatuses[0].ContainerID == "" {
+		t.Fatal("missing pre-stop workload identity")
+	}
+	remaining := map[types.UID]bool{}
+	for _, pod := range before.Items {
+		remaining[pod.UID] = true
+	}
+	if !remaining[old.UID] {
+		t.Fatal("expected current Pod in the pre-stop list")
+	}
+	stream, err := admin.CoreV1().Pods(app.GetNamespace()).Watch(t.Context(), metav1.ListOptions{
+		LabelSelector:   labels.Set{"paas.mhmirzaei.ir/application-uid": string(app.GetUID())}.String(),
+		ResourceVersion: before.ResourceVersion,
+	})
+	if err != nil {
+		t.Fatal("watch before stop", err)
+	}
+	t.Cleanup(stream.Stop)
+	return func(resumed *appsv1.Deployment) {
+		t.Helper()
+		defer stream.Stop()
+		want := map[types.UID]bool{}
+		if resumed != nil {
+			for _, pod := range rolloutPods(t, admin, app).Items {
+				want[pod.UID] = true
+			}
+			if len(want) != int(*resumed.Spec.Replicas) {
+				t.Fatal("unexpected resumed Pod count")
+			}
+		}
+		timer := time.NewTimer(45 * time.Second)
+		defer timer.Stop()
+		graceful := false
+		for len(remaining) != 0 || len(want) != 0 {
+			select {
+			case <-timer.C:
+				t.Fatal("missing drain or resumption events")
+			case event, ok := <-stream.ResultChan():
+				if !ok || event.Type == watch.Error {
+					t.Fatal("Pod watch ended before the transition was observed")
+				}
+				pod, ok := event.Object.(*corev1.Pod)
+				if !ok {
+					t.Fatal("unexpected Pod watch object")
+				}
+				if pod.UID == old.UID && pod.DeletionTimestamp != nil && len(pod.Status.ContainerStatuses) == 1 {
+					if term := pod.Status.ContainerStatuses[0].State.Terminated; term != nil {
+						if term.ContainerID != old.Status.ContainerStatuses[0].ContainerID || term.ExitCode != 0 || term.Message != "graceful-nginx-exit" {
+							t.Fatal("missing graceful nginx exit marker or successful exit")
+						}
+						graceful = true
+					}
+				}
+				switch event.Type {
+				case watch.Deleted:
+					delete(remaining, pod.UID)
+				case watch.Added:
+					if len(remaining) != 0 || !want[pod.UID] || len(pod.Spec.Containers) != 1 {
+						t.Fatalf("premature or stale Pod activation uid=%s oldRemaining=%d", pod.UID, len(remaining))
+					}
+					got, target := pod.Spec.Containers[0], resumed.Spec.Template.Spec.Containers[0]
+					if got.Image != target.Image || !equality.Semantic.DeepEqual(got.Resources, target.Resources) {
+						t.Fatal("Pod activated with obsolete image or resources")
+					}
+					delete(want, pod.UID)
+				}
+			}
+		}
+		if !graceful {
+			t.Fatal("missing graceful shutdown evidence for the original container")
+		}
+		t.Logf("graceful nginx exit Pod=%s code=0 and drain observed", old.UID)
+	}
+}
+
 func TestApplicationStopStart(t *testing.T) {
 	deploymentFixture(t)
 	admin, _, _, provision := clients(t)
@@ -556,31 +638,74 @@ func TestApplicationStopStart(t *testing.T) {
 		t.Fatal("repeated start changed the Deployment")
 	}
 
-	// Fail a new revision while the prior Pod still serves. A subsequent
-	// stop must drain both revisions, then a newer start must honor that drain.
-	const badImage = "nginx@sha256:0000000000000000000000000000000000000000000000000000000000000000"
-	app = patchConfiguration(t, objects, app, `{"spec":{"image":"`+badImage+`"}}`)
-	waitLifecycle(t, objects, app, control, "False", "False")
-	err = wait.PollUntilContextTimeout(ctx, time.Second, time.Minute, true, func(context.Context) (bool, error) {
-		for _, pod := range rolloutPods(t, admin, app).Items {
-			if pod.Spec.Containers[0].Image != badImage || len(pod.Status.ContainerStatuses) != 1 {
-				continue
-			}
-			waiting := pod.Status.ContainerStatuses[0].State.Waiting
-			if waiting != nil && (waiting.Reason == "ErrImagePull" || waiting.Reason == "ImagePullBackOff") {
-				t.Logf("failing target pod=%s reason=%s", pod.UID, waiting.Reason)
-				return true, nil
-			}
+	// Complete both a healthy stop and a stop during an interrupted pull.
+	// Each explicit start must reuse the identity and recover the same route.
+	stopAndResume := func() {
+		t.Helper()
+		before := currentDeployment(t, admin, app)
+		observeExit := watchDrain(t, admin, app, old)
+		control = requestIntent(t, objects, management, app, control, "stopped")
+		waitLifecycle(t, objects, app, control, "False", "True")
+		verifyDrain(t, admin, app, service)
+		observeExit(nil)
+		held := currentDeployment(t, admin, app)
+		if held.UID != before.UID || !equality.Semantic.DeepEqual(held.Spec.Template, before.Spec.Template) {
+			t.Fatal("stop changed the Deployment or its template")
 		}
-		return false, nil
-	})
-	if err != nil {
-		t.Fatal("missing pull failure", err)
+		if held.Spec.Template.Spec.Containers[0].Image != "paas-engine/drain-fixture:v1" {
+			app = patchConfiguration(t, objects, app, `{"spec":{"image":"paas-engine/drain-fixture:v1"}}`)
+			waitLifecycle(t, objects, app, control, "False", "True")
+			verifyDrain(t, admin, app, service)
+		}
+		control = requestIntent(t, objects, management, app, control, "running")
+		resumed := verifyRunning(t, admin, objects, app, control, 1)
+		if resumed.UID != initial.UID {
+			t.Fatal("resumption changed the Deployment identity")
+		}
+		sameAllocation(t, service, waitService(t, admin, app, 80))
+		waitEndpoints(t, admin, app, service, 80)
+		next := readyDeploymentPod(t, admin, resumed)
+		if next.UID == old.UID {
+			t.Fatal("start reused a terminated Pod")
+		}
+		old = next
 	}
-	waitLifecycle(t, objects, app, control, "False", "False", "ImagePullFailed")
-	if d := currentDeployment(t, admin, app); d.UID != initial.UID || d.Status.AvailableReplicas != 1 || d.Spec.Template.Spec.Containers[0].Image != badImage {
-		t.Fatal("failed rollout lost capacity or rolled back")
+	stopAndResume()
+	t.Log("healthy stop and resumption verified")
+
+	// Fail a new revision while the prior Pod still serves. Complete the
+	// first stop, then supersede the second stop during graceful termination.
+	const badImage = "nginx@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+	failPull := func() {
+		t.Helper()
+		app = patchConfiguration(t, objects, app, `{"spec":{"image":"`+badImage+`"}}`)
+		waitLifecycle(t, objects, app, control, "False", "False")
+		err = wait.PollUntilContextTimeout(ctx, time.Second, time.Minute, true, func(context.Context) (bool, error) {
+			for _, pod := range rolloutPods(t, admin, app).Items {
+				if pod.Spec.Containers[0].Image != badImage || len(pod.Status.ContainerStatuses) != 1 {
+					continue
+				}
+				waiting := pod.Status.ContainerStatuses[0].State.Waiting
+				if waiting != nil && (waiting.Reason == "ErrImagePull" || waiting.Reason == "ImagePullBackOff") {
+					t.Logf("failing target pod=%s reason=%s", pod.UID, waiting.Reason)
+					return true, nil
+				}
+			}
+			return false, nil
+		})
+		if err != nil {
+			t.Fatal("missing pull failure", err)
+		}
+		waitLifecycle(t, objects, app, control, "False", "False", "ImagePullFailed")
+		if d := currentDeployment(t, admin, app); d.UID != initial.UID || d.Status.AvailableReplicas != 1 || d.Spec.Template.Spec.Containers[0].Image != badImage {
+			t.Fatal("failed rollout lost capacity or rolled back")
+		}
 	}
+	failPull()
+	stopAndResume()
+	t.Log("complete drain of the pull-failing rollout verified")
+	failPull()
+	observeResume := watchDrain(t, admin, app, old)
 	control = requestIntent(t, objects, management, app, control, "stopped")
 	err = wait.PollUntilContextTimeout(ctx, 100*time.Millisecond, time.Minute, true, func(ctx context.Context) (bool, error) {
 		p, err := pods.Get(ctx, old.Name, metav1.GetOptions{})
@@ -605,6 +730,7 @@ func TestApplicationStopStart(t *testing.T) {
 	waitLifecycle(t, objects, app, control, "False", "False")
 	restartManager(t, admin)
 	resumed := verifyRunning(t, admin, objects, app, control, 2)
+	observeResume(resumed)
 	if resumed.UID != initial.UID {
 		t.Fatal("start replaced the Deployment")
 	}

@@ -259,7 +259,10 @@ func (r *ApplicationReconciler) observeRunningTarget(ctx context.Context, app *a
 	} else if err != nil {
 		return fmt.Errorf("read current Deployment: %w", err)
 	}
-	if deployment.DeletionTimestamp != nil || deployment.UID == "" {
+	if deployment.DeletionTimestamp != nil {
+		return errDeletingDeployment
+	}
+	if deployment.UID == "" {
 		return errTargetChanged
 	}
 	in.deploymentPresent = true
