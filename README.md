@@ -2,7 +2,7 @@
 
 PaaS Engine is a Kubernetes Application Operator under development. It aims to make running an existing container image on Kubernetes simpler, with a small Application API for resources, configuration and optional networking.
 
-**Current status.** This repository contains the baseline Go APIs and generated CRDs, design documents, contract fixtures and integration tests. The manager starts admission and reads objects. It does not yet execute workloads. There is no supported installation, container image or release yet.
+**Current status.** This repository contains the baseline Go APIs and generated CRDs, design documents, contract fixtures and integration tests. The manager serves admission and reconciles a single-replica Deployment when a protected control requests running. CI builds test images. A supported installation and release are still in development.
 
 The planned Alpha separates Kubernetes execution from project provisioning, commercial decisions and protected lifecycle requests. The [administrative guide](docs/guides/en/administration.md) describes the administrative procedure for the planned Operator.
 

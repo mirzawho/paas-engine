@@ -86,7 +86,7 @@ check:
 
 test-integration:
 	@assets="$$($(GO) run $(ENVTEST) use --index $(INDEX) -p path 1.37.0)" && \
-		KUBEBUILDER_ASSETS="$$assets" $(GO) test ./tests/integration -run '^(TestSchemaSpike|TestApplicationAPI|TestApplicationAdmission|TestManager.*|TestNamespaces.*|TestOwnership.*)$$' -count=1 -timeout=5m
+		KUBEBUILDER_ASSETS="$$assets" $(GO) test ./tests/integration -run '^(TestSchemaSpike|TestApplicationAPI|TestApplicationAdmission|TestManager.*|TestNamespaces.*|TestOwnership.*|TestDeployment.*)$$' -count=1 -timeout=5m
 
 # Optional developer binaries live outside the module dependency graph.
 DEV_BIN := $(abspath ../../.tools/bin)
@@ -137,3 +137,9 @@ dev-tools:
 test-namespaces:
 	@assets="$$($(GO) run $(ENVTEST) use --index $(INDEX) -p path 1.37.0)" && \
 		KUBEBUILDER_ASSETS="$$assets" $(GO) test ./tests/integration -run '^TestNamespaces' -count=1 -timeout=2m
+
+.PHONY: test-e2e
+test-e2e:
+	@test "$${TEST_DISPOSABLE}" = true && test -n "$${TEST_CONTEXT}" && test -n "$${OPERATOR_IMAGE}" || { echo 'TEST_DISPOSABLE=true, TEST_CONTEXT and OPERATOR_IMAGE are required' >&2; exit 1; }
+	@selected=$$($(GO) test -tags=e2e ./tests/e2e -list '^TestDeploymentLifecycle$$' | grep -c '^TestDeploymentLifecycle$$'); test "$$selected" -eq 1 || { echo 'Expected exactly one selected test' >&2; exit 1; }; echo "selected=$$selected"
+	$(GO) test -v -tags=e2e ./tests/e2e -run '^TestDeploymentLifecycle$$' -count=1 -timeout=20m

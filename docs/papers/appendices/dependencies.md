@@ -1,6 +1,6 @@
 # Operator development dependencies
 
-The [schema experiment](adr/0003-schema-and-admission.md) uses a disposable API server and etcd. The repository also contains a read-only manager skeleton; it does not yet execute workloads or constitute a deployable Operator bundle.
+The [schema experiment](adr/0003-schema-and-admission.md) uses a disposable API server and etcd. The repository also contains initial Deployment reconciliation under verified running intent. The native image workflow exercises the baseline Deployment in disposable Kubernetes clusters. Full lifecycle and deployable bundle validation remain separate.
 
 ## Toolchain
 
@@ -60,6 +60,17 @@ make test-integration
 ```
 
 For the full local and CI checks run `make check` at the repository root. See [Contributing](../../../CONTRIBUTING.md) for documentation prerequisites. Run `make -C modules/operator check` to run the Go checks alone.
+
+### Disposable Deployment fixture
+
+The [native image workflow](../../../.github/workflows/operator-image.yml) runs the [manager fixture](../../../modules/operator/tests/image/manager.sh) on a fresh runner. It creates a disposable kind cluster, installs the generated CRDs, RBAC, TLS and protected registration, loads the current image and issues short-lived test identities. From modules/operator it runs the following command inside that fixture.
+
+```sh
+TEST_CONTEXT="kind-$cluster" TEST_DISPOSABLE=true OPERATOR_IMAGE="$IMAGE" \
+  PAAS_RBAC_E2E_CONTEXT="kind-$cluster" make test-e2e
+```
+
+The fixture also supplies the isolated kubeconfig, the system namespace UID in `PAAS_RBAC_FIXTURE_UID`, the native CI run and attempt identifiers, and the loaded image name in `IMAGE`. The test verifies the cluster endpoint, CA, namespace identity and installed image. It rejects a missing fixture or a mismatched context before writing. Use the complete disposable workflow. The command alone does not provision a cluster or authorize a current context.
 
 ## Integrity and updates
 

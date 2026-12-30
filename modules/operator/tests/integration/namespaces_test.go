@@ -93,7 +93,7 @@ func observeControl(t *testing.T, ctx context.Context, mgr ctrl.Manager, app *ap
 			t.Fatal("unexpected control identity or intent")
 		}
 		recorder := &recordingReader{Reader: mgr.GetAPIReader()}
-		reconciler := controller.ApplicationReconciler{Reader: recorder, Protected: func(context.Context) error { return nil }}
+		reconciler := controller.ApplicationReconciler{Client: mgr.GetClient(), Reader: recorder, Protected: func(context.Context) error { return nil }}
 		queue := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[ctrl.Request]())
 		defer queue.ShutDown()
 		switch change {
@@ -119,8 +119,18 @@ func observeControl(t *testing.T, ctx context.Context, mgr ctrl.Manager, app *ap
 			t.Fatal(err)
 		}
 		expected := []client.ObjectKey{req.NamespacedName, client.ObjectKeyFromObject(c)}
-		if !slices.Equal(recorder.keys, expected) {
+		if len(recorder.keys) < len(expected) || !slices.Equal(recorder.keys[:len(expected)], expected) {
 			t.Fatalf("unexpected control reconciliation reads %v", recorder.keys)
+		}
+		name, err := controller.ResourceName(app.Name, "deployment")
+		if err != nil {
+			t.Fatal(err)
+		}
+		deploymentKey := client.ObjectKey{Namespace: app.Namespace, Name: name}
+		for _, key := range recorder.keys[len(expected):] {
+			if key != expected[0] && key != expected[1] && key != deploymentKey {
+				t.Fatalf("unexpected workload read %v", key)
+			}
 		}
 	}
 }
@@ -283,6 +293,14 @@ func TestNamespaces(t *testing.T) {
 			t.Fatal(err)
 		}
 		expected := []client.ObjectKey{key, {Namespace: api.SystemNamespace, Name: api.ControlName(app.UID)}}
+		if app.UID == stopped.Spec.ApplicationRef.UID {
+			// A stopped control checks only its own Deployment for a drain.
+			name, err := controller.ResourceName(app.Name, "deployment")
+			if err != nil {
+				t.Fatal(err)
+			}
+			expected = append(expected, client.ObjectKey{Namespace: app.Namespace, Name: name})
+		}
 		if !slices.Equal(recorder.keys, expected) {
 			t.Fatalf("reconciliation of %v read %v, want %v", key, recorder.keys, expected)
 		}
@@ -414,7 +432,7 @@ func TestNamespaces(t *testing.T) {
 		t.Fatalf("stopped intent after restart: %v", err)
 	}
 	// A control deletion must schedule the same live instance. Administrative
-	// fixture writes stay separate from the manager's read-only behavior.
+	// fixture writes stay separate from the manager's workload behavior.
 	deleted := observeControl(t, ctx, mgr, a, "delete")
 	beforeDelete := controlCount(a)
 	if err := fixture.Delete(ctx, stopped); err != nil {
