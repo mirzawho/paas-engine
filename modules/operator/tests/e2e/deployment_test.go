@@ -5,7 +5,6 @@ package e2e
 import (
 	"context"
 	"reflect"
-	"strings"
 	"testing"
 	"time"
 
@@ -112,30 +111,7 @@ func TestDeploymentLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A no-op needs a positive acknowledgement for each generation; a
-	// quiet Deployment alone may mean the controller has not run yet.
-	managers, err := admin.CoreV1().Pods(systemNS).List(ctx, metav1.ListOptions{LabelSelector: "app.kubernetes.io/name=paas-engine-operator"})
-	if err != nil || len(managers.Items) != 1 || managers.Items[0].Spec.Containers[0].Image != os.Getenv("OPERATOR_IMAGE") {
-		t.Fatal("cannot verify the installed operator image")
-	}
-	waitReconciled := func(target *unstructured.Unstructured, message string) {
-		t.Helper()
-		err := wait.PollUntilContextTimeout(ctx, time.Second, 45*time.Second, true, func(ctx context.Context) (bool, error) {
-			data, e := admin.CoreV1().Pods(systemNS).GetLogs(managers.Items[0].Name, &corev1.PodLogOptions{TailLines: ptr(int64(300))}).DoRaw(ctx)
-			if e != nil {
-				return false, e
-			}
-			for _, line := range strings.Split(string(data), "\n") {
-				if matchesReconciliation(line, target, message) {
-					return true, nil
-				}
-			}
-			return false, nil
-		})
-		if err != nil {
-			t.Fatalf("no reconciliation evidence for %s/%s: %v", target.GetNamespace(), target.GetName(), err)
-		}
-	}
+	waitReconciled := reconciliationObserver(t, admin)
 	waitReconciled(other, "control missing")
 	uncontrolled, err := admin.AppsV1().Deployments(otherNS).List(ctx, metav1.ListOptions{})
 	if err != nil || len(uncontrolled.Items) != 0 {
