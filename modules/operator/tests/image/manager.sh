@@ -116,16 +116,19 @@ kubectl --kubeconfig "$KUBECONFIG" --context "kind-$cluster" -n project-demo cre
 kubectl --kubeconfig "$KUBECONFIG" --context "kind-$cluster" -n project-demo create rolebinding admission-writer --role=admission-writer --group=paas-engine:configuration-writers
 # Only this freshly created cluster issues short-lived, group-bound test identities.
 # Kubernetes ServiceAccount tokens cannot carry the custom admission groups.
+# The native job is capped at 30 minutes. Include the startup-probe
+# failure budget and allow for signer backdating, then verify the result.
 for actor in provisioners configuration-writers management; do
   request="fixture-$actor"
   openssl req -new -newkey rsa:2048 -nodes -subj "/CN=$request/O=paas-engine:$actor" \
     -keyout "$dir/$actor.key" -out "$dir/$actor.csr" 2>"$dir/openssl.log"
   jq -n --arg name "$request" --arg request "$(base64 -w0 "$dir/$actor.csr")" '
     {apiVersion:"certificates.k8s.io/v1",kind:"CertificateSigningRequest",metadata:{name:$name},
-     spec:{request:$request,signerName:"kubernetes.io/kube-apiserver-client",expirationSeconds:600,usages:["client auth"]}}' | k create -f -
+     spec:{request:$request,signerName:"kubernetes.io/kube-apiserver-client",expirationSeconds:2400,usages:["client auth"]}}' | k create -f -
   k certificate approve "$request"
   k wait --for=jsonpath='{.status.certificate}' csr/"$request" --timeout=45s
   k get csr "$request" -o jsonpath='{.status.certificate}' | base64 -d > "$dir/$actor.crt"
+  openssl x509 -in "$dir/$actor.crt" -noout -checkend 1800
 done
 PAAS_RBAC_E2E_CONTEXT="kind-$cluster" go test -v -tags=e2e ./tests/e2e -run 'TestOperatorRBACPositive|TestOperatorRBACNegative|TestOwnerReferenceAuthorization|TestOperatorSecurityContext|TestOperatorReadOnlyFilesystem|TestOperatorDebugExposure' -count=1 -timeout=15m
 TEST_CONTEXT="kind-$cluster" TEST_DISPOSABLE=true OPERATOR_IMAGE="$IMAGE" PAAS_RBAC_E2E_CONTEXT="kind-$cluster" make test-e2e

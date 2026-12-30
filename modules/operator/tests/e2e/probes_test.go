@@ -411,7 +411,23 @@ func TestSimpleProbes(t *testing.T) {
 			}
 			expectedExit[pod.UID] = status.ContainerID
 			startup := pod.Spec.Containers[0].StartupProbe
-			if startup != nil && startup.HTTPGet != nil && startup.HTTPGet.Path == "/missing" && status.RestartCount > 0 && !status.Ready {
+			if startup != nil && startup.HTTPGet != nil && startup.HTTPGet.Path == "/missing" && status.RestartCount > 0 && status.Started != nil && !*status.Started && !status.Ready {
+				// Current container logs exclude previous instances. Recheck
+				// the ID after reading to reject evidence from a later restart.
+				data, err := admin.CoreV1().Pods(pod.Namespace).GetLogs(pod.Name, &corev1.PodLogOptions{TailLines: ptr(int64(30))}).DoRaw(ctx)
+				if err != nil {
+					return false, err
+				}
+				if !strings.Contains(string(data), `GET /missing HTTP/1.1" 404`) {
+					return false, nil
+				}
+				live, err := admin.CoreV1().Pods(pod.Namespace).Get(ctx, pod.Name, metav1.GetOptions{})
+				if err != nil {
+					return false, err
+				}
+				if live.UID != pod.UID || len(live.Status.ContainerStatuses) != 1 || live.Status.ContainerStatuses[0].ContainerID != status.ContainerID || live.Status.ContainerStatuses[0].Ready || live.DeletionTimestamp != nil {
+					return false, nil
+				}
 				startupBlocked = true
 			}
 			if startup != nil && startup.HTTPGet != nil && startup.HTTPGet.Path == "/startup" && status.Ready {
@@ -420,6 +436,7 @@ func TestSimpleProbes(t *testing.T) {
 		}
 		return startupBlocked && retained && len(expectedExit) == 2, nil
 	})
+	t.Log("current restarted container returned startup HTTP 404 before stop")
 	// A clean exit and fixture marker distinguish a graceful nginx shutdown
 	// from a Pod disappearing after a forced kill.
 	stream, err := admin.CoreV1().Pods(app.GetNamespace()).Watch(ctx, metav1.ListOptions{ResourceVersion: pending.ResourceVersion})
