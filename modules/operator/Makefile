@@ -60,6 +60,8 @@ generate:
 
 manifests:
 	$(GO) run $(CONTROLLER_GEN) crd paths=$(API) output:crd:dir=$(CRDS)
+	$(GO) run $(CONTROLLER_GEN) rbac:roleName=paas-engine-operator paths=./internal/controller output:rbac:dir=./config/rbac
+	$(GO) run $(CONTROLLER_GEN) rbac:roleName=paas-engine-operator-system paths=./internal/rbac output:rbac:dir=./config/rbac/system
 
 tools:
 	$(GO) run $(CONTROLLER_GEN) --version
@@ -74,7 +76,7 @@ check:
 	$(GO) test ./api/v1alpha1 ./internal/buildinfo ./cmd/manager -count=1
 	$(GO) test ./internal/validation ./internal/webhook ./internal/config ./internal/controller ./internal/manager -count=1
 	$(MAKE) generate manifests
-	git diff --exit-code -- $(SCHEMA) $(API)/zz_generated.deepcopy.go $(CRDS)
+	git diff --exit-code -- $(SCHEMA) $(API)/zz_generated.deepcopy.go $(CRDS) config/rbac/role.yaml config/rbac/system/role.yaml
 	$(GO) run $(KUSTOMIZE) build config/crd >/dev/null
 	$(GO) run $(KUSTOMIZE) build config/webhook >/dev/null
 	$(MAKE) test-integration

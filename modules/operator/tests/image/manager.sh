@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run only on a fresh native CI runner. This fixture has no Application writers.
+# Run only on a fresh native CI runner. This fixture uses temporary RBAC identities.
 set -euo pipefail
 umask 077
 dir=$(mktemp -d)
@@ -20,17 +20,11 @@ k wait --for=condition=Ready node --all --timeout=90s
 k get nodes -o json | jq -e --arg arch "$ARCH" 'all(.items[]; .status.nodeInfo.architecture == $arch and .status.nodeInfo.kubeletVersion == "v1.37.0")'
 kind load docker-image "$IMAGE" --name "$cluster"
 k create namespace "$ns"
+export PAAS_RBAC_FIXTURE_UID=$(k get namespace "$ns" -o jsonpath='{.metadata.uid}')
+test -n "$PAAS_RBAC_FIXTURE_UID"
 k create -k config/crd
-k create serviceaccount "$manager"
-k create clusterrole fixture --verb=get,list,watch --resource=applications.paas.mhmirzaei.ir,deployments.apps
-k create clusterrolebinding fixture --clusterrole=fixture --serviceaccount="$ns:$manager"
-k create clusterrole registration --verb=get --resource=validatingwebhookconfigurations.admissionregistration.k8s.io --resource-name=paas-engine-webhook
-k create clusterrolebinding registration --clusterrole=registration --serviceaccount="$ns:$manager"
-k create role controls --verb=get,list,watch --resource=applicationcontrols.paas.mhmirzaei.ir
-k create role leases --verb=get,create,update --resource=leases.coordination.k8s.io
-for role in controls leases; do
-  k create rolebinding "$role" --role="$role" --serviceaccount="$ns:$manager"
-done
+k create -f config/rbac/service_account.yaml
+k create -f config/rbac/role.yaml -f config/rbac/system/role.yaml -f config/rbac/role_binding.yaml
 dns="paas-engine-webhook.$ns.svc"
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=$dns" -addext "subjectAltName=DNS:$dns" \
   -keyout "$dir/tls.key" -out "$dir/tls.crt" 2>"$dir/openssl.log"
@@ -62,6 +56,27 @@ if kubectl --kubeconfig "$KUBECONFIG" --context "kind-$cluster" -n project-demo 
   exit 1
 fi
 grep -q 'writer role required' "$dir/denial"
+# Scope the provisioner to test objects. Admission still checks its group.
+kubectl --kubeconfig "$KUBECONFIG" --context "kind-$cluster" -n project-demo create role admission-provisioner --verb=create,get,delete --resource=applications.paas.mhmirzaei.ir
+kubectl --kubeconfig "$KUBECONFIG" --context "kind-$cluster" -n project-demo create rolebinding admission-provisioner --role=admission-provisioner --group=paas-engine:provisioners
+k create role admission-provisioner --verb=create,get --resource=applicationcontrols.paas.mhmirzaei.ir
+k create rolebinding admission-provisioner --role=admission-provisioner --group=paas-engine:provisioners
+kubectl --kubeconfig "$KUBECONFIG" --context "kind-$cluster" -n project-demo create role admission-writer --verb=get,patch --resource=applications.paas.mhmirzaei.ir
+kubectl --kubeconfig "$KUBECONFIG" --context "kind-$cluster" -n project-demo create rolebinding admission-writer --role=admission-writer --group=paas-engine:configuration-writers
+# Only this freshly created cluster issues short-lived, group-bound test identities.
+# Kubernetes ServiceAccount tokens cannot carry the custom admission groups.
+for actor in provisioners configuration-writers management; do
+  request="fixture-$actor"
+  openssl req -new -newkey rsa:2048 -nodes -subj "/CN=$request/O=paas-engine:$actor" \
+    -keyout "$dir/$actor.key" -out "$dir/$actor.csr" 2>"$dir/openssl.log"
+  jq -n --arg name "$request" --arg request "$(base64 -w0 "$dir/$actor.csr")" '
+    {apiVersion:"certificates.k8s.io/v1",kind:"CertificateSigningRequest",metadata:{name:$name},
+     spec:{request:$request,signerName:"kubernetes.io/kube-apiserver-client",expirationSeconds:600,usages:["client auth"]}}' | k create -f -
+  k certificate approve "$request"
+  k wait --for=jsonpath='{.status.certificate}' csr/"$request" --timeout=45s
+  k get csr "$request" -o jsonpath='{.status.certificate}' | base64 -d > "$dir/$actor.crt"
+done
+PAAS_RBAC_E2E_CONTEXT="kind-$cluster" go test -v -tags=e2e ./tests/e2e -run 'TestOperatorRBACPositive|TestOperatorRBACNegative|TestOwnerReferenceAuthorization' -count=1 -timeout=15m
 k delete validatingwebhookconfiguration paas-engine-webhook
 k logs -f "$pod" >"$dir/manager.log" &
 logs=$!

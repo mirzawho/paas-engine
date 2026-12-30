@@ -19,6 +19,8 @@ The Kubernetes modules, controller-runtime, controller-gen and setup-envtest req
 
 The [module](../../../modules/operator/go.mod) and [checksums](../../../modules/operator/go.sum) pin the test graph. The selected Kubernetes modules in the v0.37 family resolve to v0.37.4. The separately versioned network proxy client and utility libraries have their own versions. The [Makefile](../../../modules/operator/Makefile) pins tool commands separately from the module graph.
 
+The HTTP baseline needs no cert-manager or monitoring API access. Later certificate or monitoring integrations must add only their reviewed permissions and corresponding authorization tests; merely including a library does not grant API access.
+
 The test server uses Kubernetes **1.37.0**. The [pinned release index](https://raw.githubusercontent.com/kubernetes-sigs/controller-tools/9fc0e5d79909a49a48698ca4fd58cc144afb195b/envtest-releases.yaml) provides that version for Darwin arm64 and Linux amd64. It has no 1.37.4 archive. Client module versions do not establish server compatibility. The local run used Darwin arm64, kube-apiserver v1.37.0 and etcd 3.7.0. No distribution or 1.37.4 compatibility claim follows from this test.
 
 ## Optional developer tools

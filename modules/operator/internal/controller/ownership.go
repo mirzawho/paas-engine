@@ -89,7 +89,7 @@ func EnsureOwnedChild(ctx context.Context, c client.Client, reader client.Reader
 			if len(desired.GetOwnerReferences()) != 0 {
 				return conflict(desired, "ControllerAlreadyPresent")
 			}
-			if err := controllerutil.SetControllerReference(app, desired, scheme); err != nil {
+			if err := controllerutil.SetControllerReference(app, desired, scheme, controllerutil.WithBlockOwnerDeletion(false)); err != nil {
 				return err
 			}
 			if err := mutate(desired); err != nil {
