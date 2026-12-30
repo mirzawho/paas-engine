@@ -22,6 +22,9 @@ func TestApplication(t *testing.T) {
 		{"minimum", func(*api.ApplicationSpec) {}, ""},
 		{"equivalent cpu", func(s *api.ApplicationSpec) { s.Resources.Requests.CPU = "0.1" }, ""},
 		{"maximum port", func(s *api.ApplicationSpec) { s.Port = &port }, ""},
+		{"maximum replicas", func(s *api.ApplicationSpec) { n := int32(2147483647); s.Replicas = &n }, ""},
+		{"zero replicas", func(s *api.ApplicationSpec) { n := int32(0); s.Replicas = &n }, "spec.replicas"},
+		{"negative replicas", func(s *api.ApplicationSpec) { n := int32(-1); s.Replicas = &n }, "spec.replicas"},
 		{"cpu below minimum", func(s *api.ApplicationSpec) { s.Resources.Requests.CPU = "99m" }, "spec.resources.requests.cpu"},
 		{"memory below minimum", func(s *api.ApplicationSpec) { s.Resources.Requests.Memory = "63Mi" }, "spec.resources.requests.memory"},
 		{"invalid quantity", func(s *api.ApplicationSpec) { s.Resources.Requests.Memory = "secret-invalid-suffix" }, "spec.resources.requests.memory"},
@@ -52,7 +55,7 @@ func TestApplication(t *testing.T) {
 // Preservation at the CRD level alone must never silently enable a field.
 func TestValidatedSpecFields(t *testing.T) {
 	for typ, fields := range map[reflect.Type][]string{
-		reflect.TypeOf(api.ApplicationSpec{}): {"Image", "Resources", "Port", "Probe"},
+		reflect.TypeOf(api.ApplicationSpec{}): {"Image", "Resources", "Replicas", "Port", "Probe"},
 		reflect.TypeOf(api.ProbeSpec{}):       {"Startup", "Readiness"},
 		reflect.TypeOf(api.HTTPPathProbe{}):   {"Path"},
 		reflect.TypeOf(api.Resources{}):       {"Requests", "Limits"},

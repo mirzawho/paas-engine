@@ -33,6 +33,12 @@ type ApplicationSpec struct {
 	// +kubebuilder:validation:MinLength=1
 	Image     string    `json:"image"`
 	Resources Resources `json:"resources"`
+	// Replicas is the requested running count. Omission selects one replica.
+	// +optional
+	// +nullable
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=2147483647
+	Replicas *int32 `json:"replicas,omitempty"`
 	// +optional
 	// +nullable
 	// +kubebuilder:validation:Minimum=1

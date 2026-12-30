@@ -101,7 +101,16 @@ func TestApplicationAdmission(t *testing.T) {
 	}
 	paths["null probe"] = "spec.probe"
 	cases["null probe"] = func(o *unstructured.Unstructured) { _ = unstructured.SetNestedField(o.Object, nil, "spec", "probe") }
-	for _, key := range []string{"enabled", "paused", "suspend", "suspended", "running", "stopped", "replicas", "strategy", "registrySecret", "domain", "envFrom"} {
+	for name, value := range map[string]any{
+		"null": nil, "zero": int64(0), "negative": int64(-1), "fractional": 1.5,
+		"string": "3", "boolean": true, "overflow": int64(2147483648),
+	} {
+		paths[name+" replicas"] = "spec.replicas"
+		cases[name+" replicas"] = func(o *unstructured.Unstructured) {
+			_ = unstructured.SetNestedField(o.Object, value, "spec", "replicas")
+		}
+	}
+	for _, key := range []string{"enabled", "paused", "suspend", "suspended", "running", "stopped", "strategy", "registrySecret", "domain", "envFrom"} {
 		paths[key] = "spec"
 		cases[key] = func(o *unstructured.Unstructured) { _ = unstructured.SetNestedField(o.Object, nil, "spec", key) }
 	}
@@ -157,8 +166,14 @@ func TestApplicationAdmission(t *testing.T) {
 		t.Fatal(err)
 	}
 	app.Spec.Image = "nginx:stable"
+	replicas := int32(2147483647)
+	app.Spec.Replicas = &replicas
 	if err := c.Update(ctx, app); err != nil {
 		t.Fatal(err)
+	}
+	var stored api.Application
+	if err := c.Get(ctx, client.ObjectKeyFromObject(app), &stored); err != nil || stored.Spec.Replicas == nil || *stored.Spec.Replicas != replicas {
+		t.Fatal("maximum replica count was not stored", err)
 	}
 	if app.Status.ObservedGeneration != original.Generation || app.Generation != original.Generation+1 {
 		t.Fatal("configuration update changed status or failed to advance generation")

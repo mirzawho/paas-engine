@@ -47,33 +47,18 @@ func (r *ApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	}
 	var control api.ApplicationControl
 	err := r.Reader.Get(ctx, types.NamespacedName{Namespace: api.SystemNamespace, Name: api.ControlName(app.UID)}, &control)
-	if apierrors.IsNotFound(err) {
-		ctrl.LoggerFrom(ctx).Info("control missing", "namespace", app.Namespace, "application", app.Name, "generation", app.Generation)
-		statusErr := r.observeApplication(ctx, &app, nil, false, false, nil)
-		if errors.Is(statusErr, errTargetChanged) {
-			return ctrl.Result{RequeueAfter: time.Second}, nil
-		}
-		return ctrl.Result{}, statusErr
-	}
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-	if VerifyControl(&control, &app) != nil || (control.Spec.Intent != api.IntentRunning && control.Spec.Intent != api.IntentStopped) {
-		statusErr := r.observeApplication(ctx, &app, &control, true, false, nil)
-		if errors.Is(statusErr, errTargetChanged) {
-			return ctrl.Result{RequeueAfter: time.Second}, nil
-		}
-		return ctrl.Result{}, statusErr
-	}
 	if app.DeletionTimestamp != nil {
 		return ctrl.Result{}, nil
 	}
-	if control.DeletionTimestamp != nil {
-		statusErr := r.observeApplication(ctx, &app, &control, true, false, nil)
-		if errors.Is(statusErr, errTargetChanged) {
-			return ctrl.Result{RequeueAfter: time.Second}, nil
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			ctrl.LoggerFrom(ctx).Info("control missing", "namespace", app.Namespace, "application", app.Name, "generation", app.Generation)
+			return r.observeApplication(ctx, &app, nil, false, false, nil)
 		}
-		return ctrl.Result{}, statusErr
+		return r.observeApplication(ctx, &app, nil, false, false, errors.New("protected control unavailable"))
+	}
+	if VerifyControl(&control, &app) != nil || (control.Spec.Intent != api.IntentRunning && control.Spec.Intent != api.IntentStopped) || control.DeletionTimestamp != nil {
+		return r.observeApplication(ctx, &app, &control, true, false, nil)
 	}
 	if control.Spec.Intent == api.IntentStopped {
 		err = r.stopDeployment(ctx, &app, &control)
@@ -92,25 +77,10 @@ func (r *ApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 				"required", observation.required)
 		}
 	}
-	if err != nil {
-		if errors.Is(err, errTargetChanged) {
-			return ctrl.Result{RequeueAfter: time.Second}, nil
-		}
-		statusErr := r.observeApplication(ctx, &app, &control, true, true, err)
-		if statusErr != nil {
-			if errors.Is(statusErr, errTargetChanged) {
-				return ctrl.Result{RequeueAfter: time.Second}, nil
-			}
-			return ctrl.Result{}, statusErr
-		}
-		return ctrl.Result{}, err
-	}
-	if err := r.observeApplication(ctx, &app, &control, true, true, nil); errors.Is(err, errTargetChanged) {
+	if errors.Is(err, errTargetChanged) {
 		return ctrl.Result{RequeueAfter: time.Second}, nil
-	} else if err != nil {
-		return ctrl.Result{}, err
 	}
-	return ctrl.Result{}, nil
+	return r.observeApplication(ctx, &app, &control, true, true, err)
 }
 
 // controlRequests treats events as hints and never binds an old control to a
@@ -184,8 +154,7 @@ func (r *ApplicationReconciler) verifyTarget(ctx context.Context, app *api.Appli
 }
 
 // A stop superseding an in-flight create or patch must remove capacity
-// without preparing a new template. Drain observation and safe restart are
-// separate from this write. A subsequent running reconcile keeps zero at zero.
+// without preparing a new template or resolving workload dependencies.
 func (r *ApplicationReconciler) stopDeployment(ctx context.Context, app *api.Application, control *api.ApplicationControl) error {
 	name, err := ResourceName(app.Name, "deployment")
 	if err != nil {
@@ -199,7 +168,7 @@ func (r *ApplicationReconciler) stopDeployment(ctx context.Context, app *api.App
 		return err
 	}
 	if current.DeletionTimestamp != nil {
-		return nil
+		return errTargetChanged
 	}
 	if current.Spec.Replicas != nil && *current.Spec.Replicas == 0 {
 		ctrl.LoggerFrom(ctx).Info("deployment remains stopped", "namespace", app.Namespace, "application", app.Name, "generation", app.Generation)
@@ -231,6 +200,10 @@ func (r *ApplicationReconciler) reconcileDeployment(ctx context.Context, app *ap
 		var current appsv1.Deployment
 		err := r.Reader.Get(ctx, client.ObjectKeyFromObject(desired), &current)
 		if apierrors.IsNotFound(err) {
+			drain, err := r.observeDrain(ctx, app, nil)
+			if err != nil || !drain.complete {
+				return err
+			}
 			if err := controllerutil.SetControllerReference(app, desired, r.Client.Scheme(), controllerutil.WithBlockOwnerDeletion(false)); err != nil {
 				return err
 			}
@@ -255,10 +228,6 @@ func (r *ApplicationReconciler) reconcileDeployment(ctx context.Context, app *ap
 		if current.DeletionTimestamp != nil {
 			return errTargetChanged
 		}
-		// Starting a previously drained workload needs the full lifecycle protocol.
-		if current.Spec.Replicas != nil && *current.Spec.Replicas == 0 {
-			return nil
-		}
 		if !equality.Semantic.DeepEqual(current.Spec.Selector, desired.Spec.Selector) {
 			return conflict(&current, "SelectorMismatch")
 		}
@@ -266,7 +235,25 @@ func (r *ApplicationReconciler) reconcileDeployment(ctx context.Context, app *ap
 			return err
 		}
 		base := current.DeepCopy()
-		projectDeploymentSpec(&current, desired)
+		if replicaCount(current.Spec.Replicas) == 0 {
+			// A running command can arrive while a previous stop is still
+			// draining. First stage the latest template at zero, then let
+			// Kubernetes observe it and create the matching ReplicaSet.
+			drain, err := r.observeDrain(ctx, app, &current)
+			if err != nil || !drain.complete {
+				return err
+			}
+			atZero := desired.DeepCopy()
+			atZero.Spec.Replicas = base.Spec.Replicas
+			if !matchesDeploymentTarget(&current, atZero) {
+				projectDeploymentSpec(&current, atZero)
+			} else if drain.targetObserved {
+				// Only the count may change after the zero target is verified.
+				current.Spec.Replicas = desired.Spec.Replicas
+			}
+		} else {
+			projectDeploymentSpec(&current, desired)
+		}
 		if equality.Semantic.DeepEqual(base.Spec, current.Spec) {
 			log.Info("deployment unchanged", "generation", app.Generation)
 			return nil

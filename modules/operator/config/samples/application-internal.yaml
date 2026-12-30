@@ -5,6 +5,7 @@ metadata:
   namespace: project-demo
 spec:
   image: nginx:latest
+  replicas: 2
   port: 80
   resources:
     requests:

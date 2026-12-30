@@ -438,6 +438,9 @@ func TestDeploymentProtectedControl(t *testing.T) {
 	if err := actors.writer.Delete(ctx, &dep); !apierrors.IsForbidden(err) {
 		t.Fatalf("configuration writer deleted workload: %v", err)
 	}
+	if err := actors.writer.Patch(ctx, dep.DeepCopy(), client.RawPatch(types.MergePatchType, []byte(`{"spec":{"replicas":3}}`))); !apierrors.IsForbidden(err) {
+		t.Fatalf("configuration writer scaled the Deployment: %v", err)
+	}
 	if err := actors.operator.Get(ctx, serviceKey, &service); err != nil || !metav1.IsControlledBy(&service, &app) {
 		t.Fatalf("missing owned Service: %v", err)
 	}
@@ -446,6 +449,12 @@ func TestDeploymentProtectedControl(t *testing.T) {
 		t.Fatalf("configuration writer deleted Service: %v", err)
 	}
 	if err := actors.admin.Delete(ctx, control); err != nil {
+		t.Fatal(err)
+	}
+	// A configuration edit during control loss cannot increase live capacity.
+	three := int32(3)
+	app.Spec.Replicas = &three
+	if err := actors.writer.Update(ctx, &app); err != nil {
 		t.Fatal(err)
 	}
 	if err := reconcile(); err != nil {
@@ -459,6 +468,9 @@ func TestDeploymentProtectedControl(t *testing.T) {
 	}
 	if app.Status.ObservedControl != nil || apiMeta.FindStatusCondition(app.Status.Conditions, "Ready") == nil || apiMeta.FindStatusCondition(app.Status.Conditions, "Ready").Status != metav1.ConditionFalse {
 		t.Fatal("control loss retained usable readiness evidence")
+	}
+	if app.Spec.Replicas == nil || *app.Spec.Replicas != three || dep.Spec.Replicas == nil || *dep.Spec.Replicas != 1 {
+		t.Fatal("control loss changed requested or running capacity")
 	}
 	t.Log("provisioner created bound running control; configuration writer denied control creation and workload and Service deletion; control loss preserved capacity and routing")
 }

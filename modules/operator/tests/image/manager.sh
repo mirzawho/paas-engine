@@ -70,6 +70,13 @@ FROM nginx@sha256:3365b0811db5367912f2591c660ec6b4ec3795f3a9e02f675104d1bd25bbb6
 RUN printf '%s\n' 'server { listen 8080; location / { return 200 "old-port"; } }' 'server { listen 9090; location / { return 200 "new-port"; } }' > /etc/nginx/conf.d/default.conf
 DOCKERFILE
 kind load docker-image paas-engine/nginx-fixture:ports --name "$cluster"
+# Leave an observable graceful termination window for a Start during drain.
+docker build --tag paas-engine/drain-fixture:v1 - <<'DOCKERFILE'
+FROM nginx@sha256:3365b0811db5367912f2591c660ec6b4ec3795f3a9e02f675104d1bd25bbb652
+STOPSIGNAL SIGTERM
+ENTRYPOINT ["/bin/sh", "-c", "nginx -g 'daemon off;' & server=$!; trap 'sleep 8; kill -QUIT $server; wait $server; exit 0' TERM QUIT; wait $server"]
+DOCKERFILE
+kind load docker-image paas-engine/drain-fixture:v1 --name "$cluster"
 docker build -t paas-engine/probe-fixture:v1 tests/e2e/probe-fixture
 kind load docker-image paas-engine/probe-fixture:v1 --name "$cluster"
 k create namespace "$ns"
@@ -99,8 +106,15 @@ curl --silent --show-error --retry 20 --retry-connrefused --retry-delay 1 --max-
 kill "$forward"
 go run ./tests/image "$dir/tls.crt" | k create -f -
 k rollout status deployment/"$manager" --timeout=120s
-k logs "$pod" | jq -Rse --arg sha "$GIT_COMMIT" --arg arch "$ARCH" --arg date "$BUILD_DATE" \
-  'split("\n") | map(fromjson? | select(type == "object")) | any(.[]; .msg == "starting manager" and .build.gitCommit == $sha and .build.arch == $arch and .build.buildDate == $date and .build.version == "dev")'
+verify_manager() {
+  pod=$(k get pods -l app.kubernetes.io/name="$manager" -o json | jq -er --arg image "$IMAGE" '
+    .items | select(length == 1) | .[0] |
+    select(.metadata.deletionTimestamp == null and .spec.containers[0].image == $image and
+      .status.containerStatuses[0].ready == true) | .metadata.name')
+  k logs "$pod" | jq -Rse --arg sha "$GIT_COMMIT" --arg arch "$ARCH" --arg date "$BUILD_DATE" \
+    'split("\n") | map(fromjson? | select(type == "object")) | any(.[]; .msg == "starting manager" and .build.gitCommit == $sha and .build.arch == $arch and .build.buildDate == $date and .build.version == "dev")'
+}
+verify_manager
 k create namespace project-demo
 if kubectl --kubeconfig "$KUBECONFIG" --context "kind-$cluster" -n project-demo create --dry-run=server -f config/samples/application_minimal.yaml 2>"$dir/denial"; then
   echo 'Expected admission to reject a user without the provisioner role' >&2
@@ -132,6 +146,10 @@ for actor in provisioners configuration-writers management; do
 done
 PAAS_RBAC_E2E_CONTEXT="kind-$cluster" go test -v -tags=e2e ./tests/e2e -run 'TestOperatorRBACPositive|TestOperatorRBACNegative|TestOwnerReferenceAuthorization|TestOperatorSecurityContext|TestOperatorReadOnlyFilesystem|TestOperatorDebugExposure' -count=1 -timeout=15m
 TEST_CONTEXT="kind-$cluster" TEST_DISPOSABLE=true OPERATOR_IMAGE="$IMAGE" PAAS_RBAC_E2E_CONTEXT="kind-$cluster" make test-e2e
+# Lifecycle tests restart the manager. Verify the replacement before
+# correlating shutdown with the live watches.
+k rollout status deployment/"$manager" --timeout=120s
+verify_manager
 k delete validatingwebhookconfiguration paas-engine-webhook
 k logs -f "$pod" >"$dir/manager.log" &
 logs=$!

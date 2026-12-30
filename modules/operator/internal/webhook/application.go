@@ -93,8 +93,10 @@ func validateApplication(req admission.Request) admission.Response {
 	if err := json.Unmarshal(req.Object.Raw, &raw); err != nil {
 		return admission.Denied("invalid application")
 	}
-	if string(raw.Spec["port"]) == "null" {
-		return invalid(req, field.ErrorList{field.Invalid(field.NewPath("spec", "port"), nil, "explicit null is not permitted")})
+	for _, name := range []string{"port", "replicas"} {
+		if string(raw.Spec[name]) == "null" {
+			return invalid(req, field.ErrorList{field.Invalid(field.NewPath("spec", name), nil, "explicit null is not permitted")})
+		}
 	}
 	if p, ok := raw.Spec["probe"]; ok {
 		if string(p) == "null" {

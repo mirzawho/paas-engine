@@ -52,8 +52,10 @@ func checkBaseline(req admission.Request) string {
 	if err := json.Unmarshal(req.Object.Raw, &raw); err != nil {
 		return "invalid spec"
 	}
-	if string(raw.Spec["port"]) == "null" {
-		return "explicit null port at admission"
+	for _, name := range []string{"port", "replicas"} {
+		if string(raw.Spec[name]) == "null" {
+			return "explicit null " + name + " at admission"
+		}
 	}
 	return ""
 }
@@ -107,7 +109,7 @@ func TestApplicationAPI(t *testing.T) {
 	if err := yaml.UnmarshalStrict(data, &app); err != nil {
 		t.Fatal(err)
 	}
-	if app.Spec.Port != nil || app.Spec.Image != "nginx" || app.GroupVersionKind() != api.GroupVersion.WithKind("Application") {
+	if app.Spec.Replicas != nil || app.Spec.Port != nil || app.Spec.Image != "nginx" || app.GroupVersionKind() != api.GroupVersion.WithKind("Application") {
 		t.Fatal("unexpected baseline sample")
 	}
 	other := app.DeepCopy()
@@ -124,8 +126,8 @@ func TestApplicationAPI(t *testing.T) {
 	if err := c.List(ctx, &list, client.InNamespace(app.Namespace)); err != nil {
 		t.Fatal(err)
 	}
-	if len(list.Items) != 1 || list.Items[0].UID != app.UID || list.Items[0].Spec.Port != nil {
-		t.Fatal("namespace or omitted port lost")
+	if len(list.Items) != 1 || list.Items[0].UID != app.UID || list.Items[0].Spec.Port != nil || list.Items[0].Spec.Replicas != nil {
+		t.Fatal("namespace or omitted fields lost")
 	}
 	stream, err := c.Watch(ctx, &api.ApplicationList{}, client.InNamespace(app.Namespace), &client.ListOptions{Raw: &metav1.ListOptions{ResourceVersion: list.ResourceVersion}})
 	if err != nil {
@@ -134,13 +136,16 @@ func TestApplicationAPI(t *testing.T) {
 	defer stream.Stop()
 	port := int32(80)
 	app.Spec.Port = &port
+	replicas := int32(3)
+	app.Spec.Replicas = &replicas
 	if err := c.Update(ctx, &app); err != nil {
 		t.Fatal(err)
 	}
 	select {
 	case event := <-stream.ResultChan():
 		observed, ok := event.Object.(*api.Application)
-		if event.Type != watch.Modified || !ok || observed.UID != app.UID || observed.Generation != 2 || observed.Spec.Port == nil || *observed.Spec.Port != port {
+		if event.Type != watch.Modified || !ok || observed.UID != app.UID || observed.Generation != 2 || observed.Spec.Port == nil || *observed.Spec.Port != port ||
+			observed.Spec.Replicas == nil || *observed.Spec.Replicas != replicas {
 			t.Fatal("unexpected Application watch event")
 		}
 	case <-ctx.Done():

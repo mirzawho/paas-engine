@@ -2,7 +2,7 @@
 
 ## Can I install PaaS Engine?
 
-PaaS Engine is still in development. The manager can run a single replica with an explicit running control. The [internal web example](../../../modules/operator/config/samples/application-internal.yaml) declares port 80 for nginx. A provisioner must also create its protected control. The Service uses the named container port and is reachable inside the cluster. An application must actually listen on its declared port. The baseline reports readiness for the current Application and control revisions after the Deployment and required Service converge. Verified stopping and safe restart remain in development. There is no release or supported installation. The examples below explain the intended interface. You can read them without a Kubernetes cluster.
+PaaS Engine is still in development. The manager runs the requested positive replica count with an explicit running control. The [internal web example](../../../modules/operator/config/samples/application-internal.yaml) declares port 80 for nginx. A provisioner must also create its protected control. The Service uses the named container port and is reachable inside the cluster. An application must actually listen on its declared port. The baseline reports readiness for the current Application and control revisions after the Deployment and required Service converge. The manager confirms a stop after observing a full drain. A later start prepares the latest template at zero before restoring capacity. There is no release or supported installation. The examples below explain the intended interface. You can read them without a Kubernetes cluster.
 
 ## What would I need to run an application?
 
@@ -49,7 +49,7 @@ For the [probe sample](../../../modules/operator/config/samples/application_prob
 
 ## How many copies would run?
 
-Omitting `replicas` would request one copy. To request three copies when running, use this `spec` in the web example above.
+Omitting `replicas` requests one copy. To request three copies when running, use this `spec` in the web example above.
 
 ```yaml
 spec:
@@ -63,10 +63,9 @@ spec:
       cpu: "500m"
       memory: "256Mi"
   port: 80
-  strategy: rolling
 ```
 
-Three copies request 750m CPU and 384 MiB of memory. Their combined limits are 1.5 CPUs and 768 MiB. Four copies request 1 CPU and 512 MiB with limits of 2 CPUs and 1 GiB. The initial design requires at least one copy. A request for zero would be rejected.
+Three copies request 750m CPU and 384 MiB of memory. Their combined limits are 1.5 CPUs and 768 MiB. Four copies request 1 CPU and 512 MiB with limits of 2 CPUs and 1 GiB. The minimum is one copy. Use the protected control to stop the workload.
 
 A rolling image update can need room for a fourth copy while the first three serve traffic. If your application cannot run two versions together, the `replace` strategy would stop the old version first. Expect downtime. Changing the strategy alone would leave a settled workload running. Publishing a new image under the same tag would leave running Pods unchanged. To select a specific image, update the reference to a digest.
 
@@ -78,7 +77,7 @@ Use inline `env` for ordinary values such as a log level. For credentials, refer
 
 ## What happens if an administrator stops my application?
 
-The manifest still describes the capacity needed when running. You could change the image or request four copies while stopped. Saving or reapplying those settings would leave the workload stopped. An authorized start would use the latest configuration. Temporary Pod files may disappear.
+The manifest still describes the capacity needed when running. You can change the image or request four copies while stopped. Saving or reapplying those settings leaves the workload stopped. An authorized start uses the latest configuration. Temporary Pod files may disappear.
 
 See the separate [administrative procedure](administration.md) for access requirements and status checks.
 

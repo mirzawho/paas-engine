@@ -348,6 +348,18 @@ func checkWriterBoundaries(t *testing.T, ctx context.Context, actors admissionCl
 		t.Fatal("expected new instance")
 	}
 	denied("control for replaced application", patch(actors.manager, `{"spec":{"intent":"stopped"}}`))
+	fresh := &api.ApplicationControl{
+		ObjectMeta: metav1.ObjectMeta{Name: api.ControlName(replacement.UID), Namespace: api.SystemNamespace},
+		Spec: api.ApplicationControlSpec{ApplicationRef: api.ApplicationReference{
+			Namespace: replacement.Namespace, Name: replacement.Name, UID: replacement.UID,
+		}, Intent: api.IntentStopped},
+	}
+	if err := actors.provisioner.Create(ctx, fresh); err != nil {
+		t.Fatal(err)
+	}
+	if fresh.Name == control.Name || fresh.UID == control.UID || fresh.Spec.ApplicationRef.UID != replacement.UID {
+		t.Fatal("replacement reused a previous control binding")
+	}
 	actors.stop()
 	if err := wait.PollUntilContextTimeout(ctx, 100*time.Millisecond, 5*time.Second, true, func(ctx context.Context) (bool, error) {
 		err := patch(actors.manager, `{"spec":{"intent":"stopped"}}`)

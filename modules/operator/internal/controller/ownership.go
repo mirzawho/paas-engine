@@ -18,6 +18,7 @@ import (
 )
 
 const ContainerPortName = "app"
+const applicationUIDLabel = "paas.mhmirzaei.ir/application-uid"
 
 // ResourceName uses only the Application name and an explicitly selected role.
 func ResourceName(name, role string) (string, error) {
@@ -35,7 +36,7 @@ func ResourceName(name, role string) (string, error) {
 
 // SelectorLabels contains only immutable Application identity.
 func SelectorLabels(app *api.Application) map[string]string {
-	return map[string]string{"paas.mhmirzaei.ir/application-uid": string(app.UID), "app.kubernetes.io/managed-by": "paas-engine-operator"}
+	return map[string]string{applicationUIDLabel: string(app.UID), "app.kubernetes.io/managed-by": "paas-engine-operator"}
 }
 
 // OwnershipConflict contains only identifiers and a fixed reason code.
