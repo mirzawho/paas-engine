@@ -7,6 +7,7 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -39,6 +40,15 @@ const serviceAccount = "paas-engine-operator"
 var apps = schema.GroupVersionResource{Group: "paas.mhmirzaei.ir", Version: "v1alpha1", Resource: "applications"}
 
 // Only the explicitly named kind fixture is eligible. No default context is used.
+func actorConfig(t *testing.T, cfg *rest.Config, name string) *rest.Config {
+	t.Helper()
+	actor := rest.AnonymousClientConfig(cfg)
+	dir := filepath.Dir(os.Getenv("KUBECONFIG"))
+	actor.CertFile = filepath.Join(dir, name+".crt")
+	actor.KeyFile = filepath.Join(dir, name+".key")
+	return actor
+}
+
 func clients(t *testing.T) (*kubernetes.Clientset, *kubernetes.Clientset, dynamic.Interface, dynamic.Interface) {
 	t.Helper()
 	name := os.Getenv("PAAS_RBAC_E2E_CONTEXT")
@@ -85,8 +95,7 @@ func clients(t *testing.T) (*kubernetes.Clientset, *kubernetes.Clientset, dynami
 		t.Fatal("create operator dynamic client")
 	}
 	// This fixture identity has only the provisioning permissions required by the test.
-	provision := rest.CopyConfig(cfg)
-	provision.Impersonate = rest.ImpersonationConfig{UserName: "fixture-provisioner", Groups: []string{"paas-engine:provisioners"}}
+	provision := actorConfig(t, cfg, "provisioners")
 	fixture, err := dynamic.NewForConfig(provision)
 	if err != nil {
 		t.Fatal("create fixture provisioner")
@@ -218,6 +227,7 @@ func testManagementAdmission(t *testing.T, admin *kubernetes.Clientset, provisio
 	if _, err := provision.Resource(controls).Namespace(systemNS).Create(ctx, control, metav1.CreateOptions{}); err != nil {
 		t.Fatal("provision fixture control")
 	}
+	t.Log("create applications and applicationcontrols: allowed as provisioner")
 	role := &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: "fixture-admission-manager"}, Rules: []rbacv1.PolicyRule{{APIGroups: []string{apps.Group}, Resources: []string{"applicationcontrols"}, ResourceNames: []string{name}, Verbs: []string{"get", "patch"}}}}
 	if _, err := admin.RbacV1().Roles(systemNS).Create(ctx, role, metav1.CreateOptions{}); err != nil {
 		t.Fatal("create management fixture role")
@@ -233,7 +243,7 @@ func testManagementAdmission(t *testing.T, admin *kubernetes.Clientset, provisio
 		t.Fatal("load fixture configuration")
 	}
 	// Use the protected management group with a name-scoped patch grant.
-	cfg.Impersonate = rest.ImpersonationConfig{UserName: "fixture-admission-manager", Groups: []string{"paas-engine:management"}}
+	cfg = actorConfig(t, cfg, "management")
 	manager, err := dynamic.NewForConfig(cfg)
 	if err != nil {
 		t.Fatal("create admission fixture")
@@ -256,6 +266,7 @@ func testManagementAdmission(t *testing.T, admin *kubernetes.Clientset, provisio
 	if _, err := resource.Patch(ctx, name, types.MergePatchType, []byte(`{"spec":{"intent":"running"}}`), metav1.PatchOptions{}); err != nil {
 		t.Fatal("management intent admission failed")
 	}
+	t.Log("patch applicationcontrols: metadata denied, intent allowed")
 	return name
 }
 
@@ -271,7 +282,7 @@ func testWriterAdmission(t *testing.T, provision dynamic.Interface, controlName 
 	if err != nil {
 		t.Fatal("load fixture configuration")
 	}
-	cfg.Impersonate = rest.ImpersonationConfig{UserName: "fixture-admission-writer", Groups: []string{"paas-engine:configuration-writers"}}
+	cfg = actorConfig(t, cfg, "configuration-writers")
 	writer, err := dynamic.NewForConfig(cfg)
 	if err != nil {
 		t.Fatal("create writer fixture")
@@ -279,6 +290,7 @@ func testWriterAdmission(t *testing.T, provision dynamic.Interface, controlName 
 	if _, err := writer.Resource(apps).Namespace(app.GetNamespace()).Patch(ctx, app.GetName(), types.MergePatchType, []byte(`{"spec":{"image":"nginx:edited"}}`), metav1.PatchOptions{}); err != nil {
 		t.Fatal("writer configuration patch denied")
 	}
+	t.Log("patch applications: allowed configuration change")
 	candidate := app.DeepCopy()
 	candidate.SetName("fixture-writer-create")
 	candidate.SetUID("")
@@ -427,6 +439,7 @@ func TestOperatorRBACNegative(t *testing.T) {
 	if !apierrors.IsForbidden(err) {
 		t.Fatal("expected Forbidden: get secrets")
 	}
+	t.Log("get secrets: Forbidden")
 	if _, err := op.CoreV1().Namespaces().Create(context.Background(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "rbac-forbidden"}}, metav1.CreateOptions{DryRun: []string{metav1.DryRunAll}}); !apierrors.IsForbidden(err) {
 		t.Fatal("expected Forbidden: create namespaces")
 	}
@@ -477,6 +490,7 @@ func TestOperatorRBACNegative(t *testing.T) {
 	if err = wait.PollUntilContextTimeout(ctx, 200*time.Millisecond, 20*time.Second, true, func(context.Context) (bool, error) { return check(true) == nil, nil }); err != nil {
 		t.Fatal("expected Forbidden: patch applications/status")
 	}
+	t.Log("patch applications/status: Forbidden after grant removal")
 	current, err := admin.RbacV1().ClusterRoles().Get(ctx, serviceAccount, metav1.GetOptions{})
 	if err != nil {
 		t.Fatal("read fixture role")
@@ -488,6 +502,7 @@ func TestOperatorRBACNegative(t *testing.T) {
 	if err = wait.PollUntilContextTimeout(ctx, 200*time.Millisecond, 20*time.Second, true, func(context.Context) (bool, error) { return check(false) == nil, nil }); err != nil {
 		t.Fatal("status permission did not recover")
 	}
+	t.Log("patch applications/status: allowed after restoration")
 }
 
 var errRetry = &retryError{}
@@ -541,9 +556,11 @@ func TestOwnerReferenceAuthorization(t *testing.T) {
 			if _, err := op.AppsV1().Deployments(ns).Create(ctx, blocking, metav1.CreateOptions{DryRun: []string{metav1.DryRunAll}}); !apierrors.IsForbidden(err) {
 				t.Fatal("expected Forbidden: blocking owner-reference create")
 			}
+			t.Log("create deployments with blocking owner: Forbidden")
 			if _, err := op.AppsV1().Deployments(ns).Create(ctx, dep, metav1.CreateOptions{}); err != nil {
 				t.Fatal("operator owner-reference create denied")
 			}
+			t.Log("create deployments with nonblocking owner: allowed")
 			if err := op.AppsV1().Deployments(ns).Delete(ctx, dep.Name, metav1.DeleteOptions{}); err != nil {
 				t.Fatal("operator owned deployment delete denied")
 			}
