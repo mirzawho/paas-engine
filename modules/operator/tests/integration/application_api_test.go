@@ -75,6 +75,29 @@ func TestApplicationAPI(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// Exercise the installed structural schema before installing the test
+	// webhook. These rejections must come from the CRD's own CEL rule.
+	probe := &api.HTTPPathProbe{Path: "/health"}
+	for _, input := range []*api.ProbeSpec{{Startup: probe}, {Readiness: probe}, {}} {
+		candidate := &api.Application{ObjectMeta: metav1.ObjectMeta{Name: "probe-cel", Namespace: "project-demo"}, Spec: api.ApplicationSpec{
+			Image: "nginx", Resources: api.Resources{Requests: api.Quantities{CPU: "100m", Memory: "64Mi"}, Limits: api.Quantities{CPU: "250m", Memory: "128Mi"}}, Probe: input,
+		}}
+		if err := c.Create(ctx, candidate); !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), "probe requires port") {
+			t.Fatalf("expected CEL rejection without port: %v", err)
+		}
+		port := int32(80)
+		candidate.Spec.Port = &port
+		if err := c.Create(ctx, candidate); err != nil {
+			t.Fatal(err)
+		}
+		candidate.Spec.Port = nil
+		if err := c.Update(ctx, candidate); !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), "probe requires port") {
+			t.Fatalf("expected CEL rejection on port removal: %v", err)
+		}
+		if err := c.Delete(ctx, candidate); err != nil {
+			t.Fatal(err)
+		}
+	}
 	installAdmission(t, cfg, []string{"applications", "applicationcontrols"}, checkBaseline)
 	data, err := os.ReadFile("../../config/samples/application_minimal.yaml")
 	if err != nil {

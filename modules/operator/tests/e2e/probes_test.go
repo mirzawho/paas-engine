@@ -23,6 +23,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
+	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/tools/clientcmd"
 )
@@ -392,9 +393,54 @@ func TestSimpleProbes(t *testing.T) {
 	if !startupBlocked {
 		t.Fatal("missing unready restarted target before stop")
 	}
+	// Track the exact live Pods from the pre-stop resource version. A
+	// terminated status with a clean exit and fixture marker distinguishes
+	// graceful nginx shutdown from a Pod disappearing after a forced kill.
+	expectedExit := map[types.UID]bool{}
+	for _, pod := range pending.Items {
+		if pod.DeletionTimestamp == nil && owned(beforeStop, &pod) {
+			expectedExit[pod.UID] = false
+		}
+	}
+	stream, err := admin.CoreV1().Pods(app.GetNamespace()).Watch(ctx, metav1.ListOptions{LabelSelector: selector, ResourceVersion: pending.ResourceVersion})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Stop()
 	stopped, err := managed.Patch(ctx, control.GetName(), types.JSONPatchType, patch, metav1.PatchOptions{})
 	if err != nil {
 		t.Fatal(err)
+	}
+	timer := time.NewTimer(90 * time.Second)
+	defer timer.Stop()
+	exits := 0
+	for exits < len(expectedExit) {
+		select {
+		case <-timer.C:
+			t.Fatal("missing graceful termination evidence")
+		case event, ok := <-stream.ResultChan():
+			if !ok || event.Type == watch.Error {
+				t.Fatal("Pod watch ended during drain")
+			}
+			pod, ok := event.Object.(*corev1.Pod)
+			if !ok || pod.DeletionTimestamp == nil || len(pod.Status.ContainerStatuses) != 1 {
+				continue
+			}
+			done, tracked := expectedExit[pod.UID]
+			if !tracked || done {
+				continue
+			}
+			term := pod.Status.ContainerStatuses[0].State.Terminated
+			if term == nil {
+				continue
+			}
+			if term.ExitCode != 0 || term.Message != "nginx exited gracefully" {
+				t.Fatal("missing fixture shutdown marker or unsuccessful exit")
+			}
+			expectedExit[pod.UID] = true
+			exits++
+			t.Logf("graceful exit Pod=%s code=%d", pod.UID, term.ExitCode)
+		}
 	}
 	poll(3*time.Minute, func(ctx context.Context) (bool, error) {
 		noFalseReady()

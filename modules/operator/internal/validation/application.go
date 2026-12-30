@@ -63,6 +63,9 @@ func ApplicationResources(spec api.ApplicationSpec) (corev1.ResourceRequirements
 		errors = append(errors, field.Invalid(path.Child("port"), nil, "port must be between 1 and 65535"))
 	}
 	if spec.Probe != nil {
+		if spec.Port == nil {
+			errors = append(errors, field.Required(path.Child("port"), "HTTP probe requires port"))
+		}
 		for _, item := range []struct {
 			name  string
 			probe *api.HTTPPathProbe
@@ -71,9 +74,6 @@ func ApplicationResources(spec api.ApplicationSpec) (corev1.ResourceRequirements
 				continue
 			}
 			p := path.Child("probe", item.name)
-			if spec.Port == nil {
-				errors = append(errors, field.Required(path.Child("port"), "HTTP probe requires port"))
-			}
 			value := item.probe.Path
 			u, err := url.ParseRequestURI(value)
 			if err != nil || !strings.HasPrefix(value, "/") || strings.HasPrefix(value, "//") || strings.ContainsAny(value, "?#[]\\") || strings.IndexFunc(value, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 || u == nil || u.IsAbs() || u.Host != "" || u.RawQuery != "" || u.Fragment != "" || u.EscapedPath() != value {

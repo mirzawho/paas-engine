@@ -120,6 +120,9 @@ spec:
             - resources
             type: object
             x-kubernetes-preserve-unknown-fields: true
+            x-kubernetes-validations:
+            - message: probe requires port
+              rule: '!has(self.probe) || has(self.port)'
           status:
             properties:
               conditions:

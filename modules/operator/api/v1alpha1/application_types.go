@@ -28,6 +28,7 @@ type ApplicationList struct {
 
 // Preserve unknown fields and explicit nulls for strict admission on the raw request.
 // +kubebuilder:pruning:PreserveUnknownFields
+// +kubebuilder:validation:XValidation:rule="!has(self.probe) || has(self.port)",message="probe requires port"
 type ApplicationSpec struct {
 	// +kubebuilder:validation:MinLength=1
 	Image     string    `json:"image"`
