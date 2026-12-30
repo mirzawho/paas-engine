@@ -88,6 +88,10 @@
 /.agents/skills/setup-tooling/*
 !/.agents/skills/setup-tooling/SKILL.md
 !/.claude/skills/setup-tooling
+!/.agents/skills/technical-writing/
+/.agents/skills/technical-writing/*
+!/.agents/skills/technical-writing/SKILL.md
+!/.claude/skills/technical-writing
 /CLAUDE.local.md
 /AGENTS.override.md
 /.agents-private/

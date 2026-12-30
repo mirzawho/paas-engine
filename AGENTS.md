@@ -1,6 +1,6 @@
 # PaaS Engine engineering
 
-PaaS Engine describes Kubernetes applications. The Operator reconciles authorized workloads and reports execution. Core owns Projects, provisioning, customer authorization and commercial policy. Keep builds, billing and customer management outside the Operator. The current module contains contract experiments, not a production controller.
+PaaS Engine describes Kubernetes applications. The Operator reconciles authorized workloads and reports execution. Core owns Projects, provisioning, customer authorization and commercial policy. Keep builds, billing and customer management outside the Operator. Check the [baseline installation guide](docs/guides/en/installation.md) for the candidate and its prerequisites.
 
 Read the [White Paper](docs/papers/white-paper.md) for boundaries, the [Yellow Paper](docs/papers/yellow-paper.md) for behavior and the [ADRs](docs/papers/appendices/adr/0001-application-contract.md) for rationale. Distinguish accepted requirements, proposals and experimental results. A draft does not change the accepted contract.
 
@@ -15,6 +15,8 @@ Use [github-task](.agents/skills/github-task/SKILL.md) for selection, recovery, 
 ## Roles and skills
 
 The interactive agent coordinates. Use [Planner](.agents/roles/planner.md) for scope and tests, [Implementer](.agents/roles/implementer.md) for the change, [Verifier](.agents/roles/verifier.md) for independent acceptance evidence and [Reviewer](.agents/roles/reviewer.md) for independent quality review. Keep planning brief for small tasks. Use separate execution contexts for verification and review. Without subagents use separate sessions or human reviewers. Never certify your own work as independent.
+
+Use [technical-writing](.agents/skills/technical-writing/SKILL.md) for writing, editing, reviewing or translating documentation. Keep English canonical and limit reviewed translations to user guides.
 
 Load only relevant skills from `.agents/skills/<name>/SKILL.md`. Use native skill discovery or read the file directly. See [harness setup](docs/engineering.md) for adapters and limitations.
 

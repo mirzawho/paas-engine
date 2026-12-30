@@ -4,7 +4,7 @@
 
 - [English](guides/en/README.md) explains what is available and how to read a sample Application.
 
-Each language has its own guide. The technical papers are shared across languages.
+English is the canonical source. For contributing or translating a guide, see the [writing standard](writing-style.md), [localization guide](localization.md) and [glossary](glossary.md).
 
 ## Administration
 
