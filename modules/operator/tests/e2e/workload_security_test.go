@@ -155,7 +155,9 @@ func checkNginxProfile(t *testing.T, variant, image string) {
 			if id == "" {
 				return false, nil
 			}
-			body, e := admin.CoreV1().RESTClient().Get().Namespace(pod.Namespace).Resource("pods").Name(pod.Name + ":80").SubResource("proxy").DoRaw(ctx)
+			req, cancel := context.WithTimeout(ctx, 3*time.Second)
+			defer cancel()
+			body, e := admin.CoreV1().RESTClient().Get().Namespace(pod.Namespace).Resource("pods").Name(pod.Name + ":80").SubResource("proxy").DoRaw(req)
 			if e != nil || !strings.Contains(string(body), "Welcome to nginx") {
 				return false, nil
 			}
@@ -272,13 +274,35 @@ func checkNginxRestrictions(t *testing.T, admin *kubernetes.Clientset, baseline 
 			if status.ImageID != imageID {
 				t.Fatal("restriction test used a different image")
 			}
-			if status.State.Terminated != nil {
-				data, err := pods.GetLogs(pod.Name, &corev1.PodLogOptions{TailLines: ptr(int64(30))}).DoRaw(ctx)
+			if status.State.Terminated != nil || test.name == "drop-setuid" || test.name == "drop-setgid" {
+				data, err := pods.GetLogs(pod.Name, &corev1.PodLogOptions{TailLines: ptr(int64(60))}).DoRaw(ctx)
 				if err != nil {
 					return false, err
 				}
-				for _, line := range strings.Split(string(data), "\n") {
-					if !strings.Contains(line, "[emerg]") || status.State.Terminated.ExitCode == 0 {
+				lines := strings.Split(string(data), "\n")
+				for _, line := range lines {
+					if !strings.Contains(line, "[emerg]") {
+						continue
+					}
+					if status.State.Terminated == nil {
+						// Nginx can leave the master alive after a worker exits.
+						operation := strings.TrimPrefix(test.name, "drop-")
+						if !strings.Contains(line, operation+"(") || !strings.Contains(line, "Operation not permitted") {
+							continue
+						}
+						pid, _, found := strings.Cut(strings.TrimPrefix(strings.SplitN(line, "[emerg]", 2)[1], " "), "#")
+						if !found || pid == "" {
+							continue
+						}
+						for _, exit := range lines {
+							if strings.Contains(exit, "worker process "+pid+" exited with fatal code 2") && strings.Contains(exit, "cannot be respawned") {
+								t.Logf("nginx restriction=%s image=%s failed: %s worker exit", test.name, imageID, operation)
+								return true, nil
+							}
+						}
+						continue
+					}
+					if status.State.Terminated.ExitCode == 0 {
 						continue
 					}
 					for _, reason := range []string{"Read-only file system", "Operation not permitted", "Permission denied"} {
@@ -296,12 +320,16 @@ func checkNginxRestrictions(t *testing.T, admin *kubernetes.Clientset, baseline 
 						return true, nil
 					}
 				}
-				t.Fatal("restriction caused an unexplained termination")
+				if status.State.Terminated != nil {
+					t.Fatal("restriction caused an unexplained termination")
+				}
 			}
 			if !status.Ready {
 				return false, nil
 			}
-			body, err := admin.CoreV1().RESTClient().Get().Namespace(pod.Namespace).Resource("pods").Name(pod.Name + ":80").SubResource("proxy").DoRaw(ctx)
+			req, cancel := context.WithTimeout(ctx, 3*time.Second)
+			defer cancel()
+			body, err := admin.CoreV1().RESTClient().Get().Namespace(pod.Namespace).Resource("pods").Name(pod.Name + ":80").SubResource("proxy").DoRaw(req)
 			if err != nil || !strings.Contains(string(body), "Welcome to nginx") {
 				return false, nil
 			}
