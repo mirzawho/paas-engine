@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	api "github.com/mirzawho/paas-engine/modules/operator/api/v1alpha1"
 	operator "github.com/mirzawho/paas-engine/modules/operator/internal/controller"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -65,7 +67,7 @@ func TestWorkloadTokenNotMounted(t *testing.T) {
 func checkNginxProfile(t *testing.T, variant, image string) {
 	t.Helper()
 	deploymentFixture(t)
-	admin, _, _, provision := clients(t)
+	admin, _, denied, provision := clients(t)
 	loading := clientcmd.NewDefaultClientConfigLoadingRules()
 	loading.ExplicitPath = os.Getenv("KUBECONFIG")
 	cfg, err := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(loading, &clientcmd.ConfigOverrides{CurrentContext: os.Getenv("TEST_CONTEXT")}).ClientConfig()
@@ -83,6 +85,22 @@ func checkNginxProfile(t *testing.T, variant, image string) {
 	if err != nil {
 		t.Fatal("create Application:", err)
 	}
+	// The installed Operator identity can reconcile but cannot provision
+	// or change Application configuration. Use the same valid inputs.
+	unauthorized := denied.Resource(apps).Namespace(app.GetNamespace())
+	create := obj.DeepCopy()
+	create.SetName(name + "-denied")
+	if _, err := unauthorized.Create(ctx, create, metav1.CreateOptions{DryRun: []string{metav1.DryRunAll}}); !apierrors.IsForbidden(err) {
+		t.Fatal("unauthorized create was not forbidden")
+	}
+	update := app.DeepCopy()
+	if err := unstructured.SetNestedField(update.Object, int64(81), "spec", "port"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := unauthorized.Update(ctx, update, metav1.UpdateOptions{DryRun: []string{metav1.DryRunAll}}); !apierrors.IsForbidden(err) {
+		t.Fatal("unauthorized update was not forbidden")
+	}
+	t.Log("Application creation and update denied to installed Operator identity")
 	controls := schema.GroupVersionResource{Group: apps.Group, Version: apps.Version, Resource: "applicationcontrols"}
 	control := &unstructured.Unstructured{Object: map[string]any{"apiVersion": api.GroupVersion.String(), "kind": "ApplicationControl", "metadata": map[string]any{"name": api.ControlName(app.GetUID()), "namespace": systemNS}, "spec": map[string]any{"applicationRef": map[string]any{"name": name, "namespace": "project-demo", "uid": string(app.GetUID())}, "intent": "running"}}}
 	if _, err = provision.Resource(controls).Namespace(systemNS).Create(ctx, control, metav1.CreateOptions{}); err != nil {
@@ -169,20 +187,29 @@ func checkNginxRestrictions(t *testing.T, admin *kubernetes.Clientset, baseline 
 		name     string
 		drop     []corev1.Capability
 		readOnly bool
+		writable []string
 	}{
 		{name: "drop-all", drop: []corev1.Capability{"ALL"}},
 		{name: "drop-chown", drop: []corev1.Capability{"CHOWN"}},
 		{name: "drop-setuid", drop: []corev1.Capability{"SETUID"}},
 		{name: "drop-setgid", drop: []corev1.Capability{"SETGID"}},
 		{name: "read-only", readOnly: true},
+		{name: "cache-only", readOnly: true, writable: []string{"/var/cache/nginx"}},
+		{name: "cache-and-run", readOnly: true, writable: []string{"/var/cache/nginx", "/run"}},
 	} {
 		c := baseline.Spec.Containers[0].DeepCopy()
 		c.SecurityContext.ReadOnlyRootFilesystem = ptr(test.readOnly)
 		c.SecurityContext.Capabilities = &corev1.Capabilities{Drop: test.drop}
 		c.ImagePullPolicy = corev1.PullIfNotPresent
+		var volumes []corev1.Volume
+		for i, path := range test.writable {
+			name := fmt.Sprintf("scratch-%d", i)
+			volumes = append(volumes, corev1.Volume{Name: name, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}})
+			c.VolumeMounts = append(c.VolumeMounts, corev1.VolumeMount{Name: name, MountPath: path})
+		}
 		pod, err := pods.Create(ctx, &corev1.Pod{
 			ObjectMeta: metav1.ObjectMeta{Name: "restriction-" + variant + "-" + test.name, Namespace: baseline.Namespace},
-			Spec:       corev1.PodSpec{AutomountServiceAccountToken: ptr(false), RestartPolicy: corev1.RestartPolicyNever, Containers: []corev1.Container{*c}},
+			Spec:       corev1.PodSpec{AutomountServiceAccountToken: ptr(false), RestartPolicy: corev1.RestartPolicyNever, Containers: []corev1.Container{*c}, Volumes: volumes},
 		}, metav1.CreateOptions{})
 		if err != nil {
 			t.Fatal(err)
@@ -216,7 +243,14 @@ func checkNginxRestrictions(t *testing.T, admin *kubernetes.Clientset, baseline 
 				}
 				for _, reason := range []string{"Read-only file system", "Operation not permitted", "Permission denied"} {
 					if strings.Contains(string(data), reason) && status.State.Terminated.ExitCode != 0 {
-						t.Logf("nginx restriction=%s image=%s failed: %s", test.name, imageID, reason)
+						path := "other"
+						for _, candidate := range []string{"/var/cache/nginx", "/var/run/nginx.pid", "/run/nginx.pid", "/etc/nginx/conf.d"} {
+							if strings.Contains(string(data), candidate) {
+								path = candidate
+								break
+							}
+						}
+						t.Logf("nginx restriction=%s image=%s failed: %s path=%s", test.name, imageID, reason, path)
 						return true, nil
 					}
 				}
