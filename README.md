@@ -6,13 +6,13 @@ Run an existing container image on Kubernetes with a short Application manifest.
 
 **S02 candidate · Evaluation only**
 
-[Install the Operator](docs/guides/en/installation.md) · [Run nginx](docs/guides/en/quickstart.md) · [Documentation](docs/README.md) · [Architecture](docs/papers/white-paper.md) · [Contributing](CONTRIBUTING.md)
+[Install the Operator](docs/guides/en/installation.md) · [Deploy your first application](docs/guides/en/quickstart.md) · [Troubleshooting](docs/guides/en/troubleshooting.md) · [Documentation](docs/README.md) · [Architecture](docs/papers/white-paper.md) · [Contributing](CONTRIBUTING.md)
 
 ## Try it on a disposable cluster
 
-A trusted cluster administrator installs the reviewed bundle and supplies certificates for the admission webhook. The [installation guide](docs/guides/en/installation.md) covers the manual steps and access checks. There is no one-line installer or production release.
+A trusted administrator can [download and verify the evaluation installer](docs/guides/en/installation.md#get-the-bundle), select a disposable cluster and choose admission trust. Use the guide to check permissions and live admission before provisioning an Application.
 
-The [installation tests](https://github.com/mirzawho/paas-engine/actions/runs/52963075974) and [nginx walkthrough](https://github.com/mirzawho/paas-engine/actions/runs/52969876152) passed on single-node kind clusters running Kubernetes 1.37.0 on Linux amd64 and arm64. Use trusted administrators and restricted writers. The baseline does not isolate hostile tenants.
+The [native evaluation](https://github.com/mirzawho/paas-engine/actions/runs/53036582265) used single-node kind clusters running Kubernetes 1.37.0 on Linux amd64 and arm64. This is a fixed candidate for trusted administrators. The production release is planned separately.
 
 ## What an Application looks like
 

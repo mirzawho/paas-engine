@@ -60,7 +60,7 @@ A missing or invalid control blocks activation and growth. The Operator leaves e
 
 When that identity requests Stop, the Operator scales an existing owned Deployment to zero even if the application is unhealthy. It checks the Deployment and owned ReplicaSets and waits until all owned Pods, including terminating ones, are gone before reporting Stopped. An initially stopped Application creates no workload. The requested replica count and configuration remain. A required Service keeps its identity. Temporary Pod data can disappear. Kubernetes observations cannot guarantee physical process exit on an unreachable node.
 
-An author can change the image or resources while stopped. On Start, the Operator verifies the latest target at zero before restoring the requested count. Readiness refers to both the current Application generation and the control UID and generation. See the [administration guide](../guides/en/administration.md) for the procedure.
+An author can change the image or resources while stopped. On first Start, the Operator verifies absence and creates the workload. After an applied stop, it verifies the latest target at zero before restoring the requested count. Readiness refers to both the current Application generation and the control UID and generation. See the [administration guide](../guides/en/administration.md) for the procedure.
 
 ## Security and trust
 

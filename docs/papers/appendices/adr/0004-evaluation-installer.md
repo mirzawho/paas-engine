@@ -2,7 +2,7 @@
 
 **Decision for #131.** The owner authorized an evaluation-only installer, immutable public distribution and two explicit admission trust modes. Independent security review precedes implementation. The [installation contract](../../yellow-paper.md#operational-scope-and-installation) and [admission rules](../../yellow-paper.md#baseline-admission-installation) still apply. The only human acceptance gate for this work is [checkpoint #3](https://github.com/mirzawho/paas-engine/issues/3).
 
-A trusted administrator needs a working Operator on a dedicated, disposable cluster. A script can automate the existing bootstrap without changing the Operator, API, RBAC or workload lifecycle. The script is planned. See the [installation guide](../../../guides/en/installation.md) for the available procedure.
+A trusted administrator needs a working Operator on a dedicated, disposable cluster. A script can automate the existing bootstrap without changing the Operator, API, RBAC or workload lifecycle. The [evaluation installer](../../../../scripts/install.sh) implements this decision. See the [installation guide](../../../guides/en/installation.md) for the available procedure.
 
 ## One candidate, two trust modes
 
