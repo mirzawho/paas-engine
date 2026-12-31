@@ -34,7 +34,7 @@ The fingerprint command selects only the public CA from the kubeconfig. For a CA
 
 Before storing an Application or ApplicationControl create or update, Kubernetes asks the webhook to check the request. The API server uses TLS to verify that it reached the intended webhook. This connection protects admission. It has no effect on application HTTPS.
 
-Ask your trusted issuer for these files. Put them in a private directory outside the bundle and set `ADMISSION_DIR` to its absolute path.
+As administrator, generate and protect the serving private key under your site’s key policy. Send a certificate signing request to your trusted issuer, keeping the key private. The issuer supplies the signed certificate and public CA bundle. Store all three files in a protected directory outside the bundle and set `ADMISSION_DIR` to its absolute path.
 
 | File | Purpose |
 | --- | --- |
