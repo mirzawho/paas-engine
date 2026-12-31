@@ -109,7 +109,9 @@ if [[ -n ${INSTALL_FILE:-} ]]; then
     if [[ $trust == supplied ]]; then args+=(--admission-dir "$dir/trust"); else args+=(--dev-local-ca); fi
     local installer=../../scripts/install.sh
     cp "$config" "$dir/unmodified"
-    if bash "$installer" "${args[@]}" --context "$context" >"$dir/error" 2>&1; then exit 1; fi
+    if bash "$installer" --context "missing-$target" --cluster-uid "$uid" --confirm-disposable \
+      --record "$record" --dev-local-ca >"$dir/error" 2>&1; then exit 1; fi
+    grep -q 'Keep writers isolated' "$dir/error"
     if bash "$installer" --context "$context" --cluster-uid 00000000-0000-0000-0000-000000000000 \
       --confirm-disposable --record "$record" --dev-local-ca >"$dir/error" 2>&1; then exit 1; fi
     grep -q 'Unexpected kube-system UID' "$dir/error"
