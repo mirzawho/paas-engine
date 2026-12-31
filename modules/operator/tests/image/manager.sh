@@ -284,7 +284,7 @@ export TEST_CONTEXT="kind-$cluster" TEST_DISPOSABLE=true OPERATOR_IMAGE="$IMAGE"
   awk '/^\x60\x60\x60sh$/ { ++block; inside=1; next }
        /^\x60\x60\x60$/ { inside=0; next }
        inside { print > (dir "/step-" block) }
-       END { if (block != 4 || inside) exit 1 }' dir="$dir" "$guide"
+       END { if (block != 8 || inside) exit 1 }' dir="$dir" "$guide"
   cp config/samples/application_minimal.yaml "$dir/application.yaml"
   cp "$KUBECONFIG" "$dir/administration-config"
   export KUBECONFIG="$dir/administration-config"
@@ -295,6 +295,7 @@ export TEST_CONTEXT="kind-$cluster" TEST_DISPOSABLE=true OPERATOR_IMAGE="$IMAGE"
     kubectl --kubeconfig "$KUBECONFIG" config set-context "$actor" --cluster="kind-$cluster" --user="$actor" >/dev/null
   done
   PROVISION_CONTEXT=provisioners OBSERVE_CONTEXT=configuration-writers MANAGE_CONTEXT=management
+  DIAG_CONTEXT="kind-$cluster"
   APP_NAMESPACE=project-demo APP_NAME=web INITIAL_INTENT=stopped
   kubectl --context "$PROVISION_CONTEXT" -n "$APP_NAMESPACE" create --dry-run=server -f application.yaml
   echo 'Provisioner dry-run passed after protected registration'
@@ -304,7 +305,7 @@ export TEST_CONTEXT="kind-$cluster" TEST_DISPOSABLE=true OPERATOR_IMAGE="$IMAGE"
   verify_guide() {
     local generation=$1 ready=$2 stopped=$3 result
     for attempt in {1..60}; do
-      result=$(source "$dir/step-4")
+      result=$(source "$dir/step-6")
       if jq -e --argjson generation "$generation" --arg uid "$control_uid" --arg ready "$ready" --arg stopped "$stopped" '
         .generation as $appGen | $appGen == .observedGeneration and
         .observedControl == {uid:$uid, generation:$generation} and
@@ -318,11 +319,11 @@ export TEST_CONTEXT="kind-$cluster" TEST_DISPOSABLE=true OPERATOR_IMAGE="$IMAGE"
     done
     return 1
   }
-  control_uid=$(jq -er '.metadata.uid' <<<"$created_control")
+  control_uid=$CONTROL_UID
   verify_guide 1 False True
   for intent in running stopped stopped; do
-    source ./step-2
-    source ./step-3
+    source ./step-4
+    source ./step-5
     generation=$(jq -er '.metadata.generation' <<<"$result")
     if [[ $intent == running ]]; then
       test "$generation" = 2
@@ -331,8 +332,11 @@ export TEST_CONTEXT="kind-$cluster" TEST_DISPOSABLE=true OPERATOR_IMAGE="$IMAGE"
       test "$generation" = 3
       verify_guide "$generation" False True
     fi
+    source "$dir/step-6"
+    source "$dir/step-7"
+    if [[ $intent == running ]]; then source "$dir/step-3"; else source "$dir/step-2"; fi
   done
-  kubectl --context "$PROVISION_CONTEXT" -n "$APP_NAMESPACE" delete "$app" "$APP_NAME" --timeout=30s
+  source "$dir/step-8"
   k delete rolebinding fixture-guide
   k delete role fixture-guide
   echo 'Administration guide: provisioning, Start, Stop and repeated Stop passed'
@@ -343,25 +347,32 @@ export TEST_CONTEXT="kind-$cluster" TEST_DISPOSABLE=true OPERATOR_IMAGE="$IMAGE"
     awk '/^\x60\x60\x60sh$/ { ++block; inside=1; next }
          /^\x60\x60\x60$/ { inside=0; next }
          inside { print > (dir "/quick-" block) }
-         END { if (block != 6 || inside) exit 1 }' dir="$dir" docs/guides/en/quickstart.md
-    DIAG_CONTEXT="kind-$cluster" CLIENT_POD=quickstart-client
+         END { if (block != 8 || inside) exit 1 }' dir="$dir" docs/guides/en/quickstart.md
+    awk '/^\x60\x60\x60sh$/ { ++block; inside=1; next }
+         /^\x60\x60\x60$/ { inside=0; next }
+         inside { print > (dir "/probe-" block) }
+         END { if (block != 2 || inside) exit 1 }' dir="$dir" docs/guides/en/application.md
+    cmp "$dir/step-1" "$dir/quick-2"
+    cmp "$dir/step-8" "$dir/quick-5"
+    head -n "$(wc -l <"$dir/step-6")" "$dir/quick-3" | cmp - "$dir/step-6"
+    CLIENT_POD=quickstart-client
     client() { kubectl --context "$DIAG_CONTEXT" -n project-demo "$@"; }
     client run "$CLIENT_POD" --restart=Never --overrides='{"spec":{"automountServiceAccountToken":false}}' \
       --image=nginx@sha256:3365b0811db5367912f2591c660ec6b4ec3795f3a9e02f675104d1bd25bbb652 --command -- sleep 600
     client wait --for=condition=Ready "pod/$CLIENT_POD" --timeout=120s
     TMPDIR="$dir" source "$dir/quick-1"
-    source "$dir/step-1"
+    cmp application.yaml "$module/config/samples/application-internal.yaml"
+    source "$dir/quick-2"
     k create role fixture-quick --verb=get,patch --resource="$resource" --resource-name="$CONTROL_NAME"
     k create rolebinding fixture-quick --role=fixture-quick --group=paas-engine:management
     for attempt in {1..20}; do
       if kubectl --context "$MANAGE_CONTEXT" -n "$ns" auth can-i get "$resource/$CONTROL_NAME" --quiet; then break; fi
       sleep 1
     done
-    source "$dir/step-2"
     control_uid=$CONTROL_UID
+    source "$dir/quick-3"
     verify_guide 1 True False
-    source "$dir/quick-2"
-    source "$dir/quick-3" | grep -F 'Welcome to nginx!'
+    source "$dir/quick-4" | grep -F 'Welcome to nginx!'
     # Check a repeat with traffic-bearing replicas. The same Deployment,
     # Pods and Service must survive, and the live webhook must still reject.
     workload_snapshot() {
@@ -384,17 +395,56 @@ export TEST_CONTEXT="kind-$cluster" TEST_DISPOSABLE=true OPERATOR_IMAGE="$IMAGE"
     workload_snapshot >"$dir/repeated"
     cmp "$dir/running" "$dir/repeated"
     verify_guide 1 True False
-    source "$dir/quick-3" | grep -F 'Welcome to nginx!'
+    source "$dir/quick-4" | grep -F 'Welcome to nginx!'
     if client create --dry-run=server -f "$module/config/samples/application_minimal.yaml" 2>"$dir/denied"; then
       exit 1
     fi
     grep -q 'writer role required' "$dir/denied"
     echo 'Active repeat preserved workload, Service, HTTP and admission'
-    if source "$dir/quick-4" 2>"$dir/rejection"; then exit 1; fi
+    source "$dir/quick-7"
+    verify_guide 1 True False
+    source "$dir/quick-8" 2>"$dir/rejection"
     grep -q 'replicas' "$dir/rejection"
     kubectl --context "$OBSERVE_CONTEXT" -n "$APP_NAMESPACE" get "$app" "$APP_NAME" -o json |
-      jq -e --arg uid "$APP_UID" '.metadata.uid == $uid and .metadata.generation == 1 and .spec.replicas == 2'
+      jq -e --arg uid "$APP_UID" '.metadata.uid == $uid and .metadata.generation == 2 and .spec.replicas == 3'
     verify_guide 1 True False
+    echo 'Quickstart guide: scaling and invalid update preservation passed'
+    source "$dir/probe-1"
+    verify_guide 1 False False
+    for attempt in {1..60}; do
+      failed=$(client get pods -l "paas.mhmirzaei.ir/application-uid=$APP_UID" -o json |
+        jq -r '.items[] | select(.spec.containers[0].readinessProbe.httpGet.path=="/missing" and
+          .status.containerStatuses[0].ready==false) | .metadata.uid')
+      if [[ -n $failed ]] && client get events --field-selector "involvedObject.uid=$failed" -o json |
+        jq -e 'any(.items[]; .reason=="Unhealthy" and (.message | ascii_downcase | contains("readiness probe failed")))' >/dev/null; then
+        break
+      fi
+      sleep 1
+    done
+    test "$attempt" -lt 60
+    source "$dir/probe-2"
+    verify_guide 1 True False
+    source "$dir/quick-4" | grep -F 'Welcome to nginx!'
+    echo 'Application guide: failed readiness and recovery passed'
+    intent=stopped
+    source "$dir/step-4"
+    source "$dir/step-5"
+    verify_guide 2 False True
+    source "$dir/step-7"
+    source "$dir/step-2"
+    change_replicas 1
+    verify_guide 2 False True
+    source "$dir/step-7"
+    source "$dir/step-2"
+    intent=running
+    source "$dir/step-4"
+    source "$dir/step-5"
+    verify_guide 3 True False
+    source "$dir/step-7"
+    source "$dir/step-3"
+    test "$(jq -r .replicas <<<"$status")" = 1
+    source "$dir/quick-4" | grep -F 'Welcome to nginx!'
+    echo 'Administration guide: drain, stopped edit and latest settings on Start passed'
     source "$dir/quick-5"
     client wait --for=delete "$app/$APP_NAME" --timeout=90s
     client wait --for=delete deployments,replicasets,pods -l "paas.mhmirzaei.ir/application-uid=$APP_UID" --timeout=90s

@@ -1,10 +1,21 @@
 # Configure an Application
 
-An Application describes one container in an existing Project namespace. A configuration writer can change its image or capacity. The separate [ApplicationControl](administration.md) decides whether it runs. An edit cannot undo an administrative stop.
+Choose an image, set the resources for one replica and decide whether the container needs a Service. A configuration writer can update these settings in an existing Project. A separate [ApplicationControl](administration.md) decides whether the workload runs.
+
+[Image](#choose-an-image) · [Resources and replicas](#choose-the-running-capacity) · [Internal HTTP](#serve-http-inside-the-cluster) · [Updates](#update-a-running-application)
+
+## Choose an image
+
+Use a trusted container image the cluster can pull. Admission checks the reference format. The pull policy determines when Kubernetes checks the registry.
+
+- A digest pins the content. A digest or a tag other than `latest` uses `IfNotPresent`.
+- An untagged image or `latest` without a digest uses `Always`. Publishing new bytes under the same tag does not trigger a rollout.
 
 ## Start with a worker
 
-This [minimal sample](../../../modules/operator/config/samples/application_minimal.yaml) requests one replica. It uses nginx to illustrate the minimum fields. Replace the image with a trusted worker image to run a background process. Without a port the Operator creates no Service. Omitting a port does not isolate the Pod from the network.
+For a process that consumes jobs without listening for requests, omit `port`. The Operator creates no Service. The Pod still uses the cluster network.
+
+The [minimal sample](../../../modules/operator/config/samples/application_minimal.yaml) uses nginx to illustrate the required fields. Substitute your trusted worker image for a background job. In the example, omitting `replicas` requests one copy.
 
 ```yaml
 apiVersion: paas.mhmirzaei.ir/v1alpha1
@@ -23,22 +34,29 @@ spec:
       memory: "128Mi"
 ```
 
-A trusted provisioner must create the Application and bind the protected control to its UID. Use [the quickstart](quickstart.md) for a working Service.
+Ask the [provisioner](administration.md#provision-a-new-instance) to create the Application and bind its control to the new UID. For HTTP, use the [web example](quickstart.md).
 
 ## Choose the running capacity
 
-| Field under `spec` | What to supply |
+Supply CPU and memory requests and limits **for each replica**. Kubernetes uses requests to schedule Pods. Limits constrain what the container can consume. Each limit must cover the corresponding request. Equal values are valid.
+
+| Field | What to supply |
 | --- | --- |
 | `image` | A valid reference to an existing container image. Admission checks syntax. The nodes must be able to pull it. |
-| `resources.requests` | CPU and memory strings per replica. Minimums are `100m` and `64Mi`. |
-| `resources.limits` | CPU and memory strings per replica. Each limit must cover its request. Equality is valid. |
+| `requests` | CPU and memory strings per replica. Minimums are `100m` and `64Mi`. |
+| `limits` | CPU and memory strings per replica. Each limit must cover its request. Equality is valid. |
 | `replicas` | A positive integer from 1 to 2147483647. Omit it for one. Zero is invalid. |
 | `port` | An optional TCP port from 1 to 65535. The container must listen on it. |
 | `probe` | Optional HTTP startup and readiness paths. A port is required. |
 
-Supply all four resource quantities. There are no implicit resource defaults. Requests reserve scheduling capacity. Limits cap use. For example, the [nginx sample](../../../modules/operator/config/samples/application-internal.yaml) requests two replicas. Together they request 200m CPU and 128Mi memory and have limits of 500m and 256Mi. A rolling update may need space for another replica while an old Pod is still serving or terminating.
+Put `requests` and `limits` under `spec.resources`. All other fields belong directly under `spec`. There are no resource defaults. Use Kubernetes quantity strings. For example, `100m` is a tenth of a CPU and `64Mi` is 64 mebibytes. For the [two-replica sample](../../../modules/operator/config/samples/application-internal.yaml), the totals are below.
 
-For a larger web workload, this `spec` requests three replicas. Each replica reserves 250m CPU and 128Mi memory. A configuration writer can change `replicas` to `4` to request one more copy without changing the Pod template.
+| Per replica | Two replicas |
+| --- | --- |
+| Request · 100m CPU, 64Mi | 200m CPU, 128Mi |
+| Limit · 250m CPU, 128Mi | 500m CPU, 256Mi |
+
+For three replicas, use this example configuration. Each replica requests 250m CPU and 128Mi of memory. To request one more replica, change only the count.
 
 ```yaml
 spec:
@@ -54,13 +72,11 @@ spec:
   port: 80
 ```
 
-A digest pins an image. The Operator uses `IfNotPresent` for digest references, including references with both a tag and digest, and for explicit tags other than `latest`. It uses `Always` for untagged images and `latest` without a digest. This affects container starts. Publishing new bytes under the same tag does not trigger a rollout.
+A rolling update may need room for another Pod while an old one serves or terminates. Changing only `replicas` keeps the Pod template. A stopped workload stores the new count for its next Start.
 
 ## Serve HTTP inside the cluster
 
-The [internal web sample](../../../modules/operator/config/samples/application-internal.yaml) adds `port: 80`. The ClusterIP Service sends TCP traffic to the container port named `app`. It does not expose a public address.
-
-Use the [probe sample](../../../modules/operator/config/samples/application_probes.yaml) to check HTTP paths. Set the intended namespace explicitly when creating that sample. For nginx, both probes can use `/` on port 80.
+Declare the port the container listens on. A ClusterIP Service forwards TCP traffic to the container port named `app`. For nginx the [probe sample](../../../modules/operator/config/samples/application_probes.yaml) uses port 80 and the root path. Set the intended namespace when using that file.
 
 ```yaml
 port: 80
@@ -71,14 +87,51 @@ probe:
     path: /
 ```
 
-Use absolute HTTP paths without query strings or fragments. You can omit either probe. A configured startup probe delays readiness checks until startup succeeds. Repeated startup failures can restart the container. Readiness failures remove the Pod from ready traffic without restarting it. The Operator supplies the [timing defaults](../../papers/yellow-paper.md#probe-and-rollout-defaults). The baseline has no automatic liveness probe or user timing fields. Omit unused optional fields rather than setting them to null.
+Choose absolute HTTP paths without queries or fragments. Omit unused fields rather than setting them to null.
+
+- **Startup** · Delays readiness probing until startup succeeds. Repeated failure can restart the container.
+- **Readiness** · A failed check removes the Pod from ready traffic without restarting it. Without this probe, a ready Pod can still fail an HTTP request.
+
+The Operator supplies [probe timing and rollout defaults](../../papers/yellow-paper.md#probe-and-rollout-defaults). There is no automatic liveness probe or public timing configuration.
+
+## Update a running Application
+
+1. Verify the instance UID, current configuration and authorized change. Use the configuration writer's context in the Project namespace.
+2. Change the intended field. For a capacity change, use the [conditional scaling example](quickstart.md#try-a-change). For image or probe changes, guard the patch with the current UID and resource version. On a conflict, reread before retrying.
+3. Check whether the API server accepted the change. A rejected write leaves the saved configuration intact. A saved image or probe change can start a rollout. An edit never reverses a protected Stop.
+
+### Try a failed readiness check
+
+Use only the disposable [tutorial sample](quickstart.md) while it is running. The configuration writer can add a readiness probe that asks nginx for a missing page. Use the same verified shell and stop on any concurrent edit. This example requires a sample without a startup probe.
+
+```sh
+set_readiness() {
+  local live patch
+  live=$(kubectl --context "$OBSERVE_CONTEXT" -n "$APP_NAMESPACE" get "$app" "$APP_NAME" -o json) || return 1
+  patch=$(jq -ce --arg uid "$APP_UID" --arg path "$1" '
+    select(.metadata.uid==$uid and .metadata.deletionTimestamp==null and
+           .spec.port==80 and .spec.probe.startup==null) |
+    [{op:"test",path:"/metadata/uid",value:$uid},
+     {op:"test",path:"/metadata/resourceVersion",value:.metadata.resourceVersion},
+     {op:"add",path:"/spec/probe",value:{readiness:{path:$path}}}]' <<<"$live") || return 1
+  kubectl --context "$OBSERVE_CONTEXT" -n "$APP_NAMESPACE" patch "$app" "$APP_NAME" \
+    --type=json --patch "$patch"
+}
+set_readiness /missing
+```
+
+Wait for the new generation to report `Ready=False`. Check [Pod events](troubleshooting.md#inspect-the-workload) for `Unhealthy` on the new replica. The old replicas may still serve. Restore a path nginx serves, then check the new generation.
+
+```sh
+set_readiness /
+```
 
 ## Check the result
 
-The Ready column is a starting point. Compare the current Application generation with `status.observedGeneration` and both conditions’ `observedGeneration`. Compare `status.observedControl` with the live control UID and generation. A lifecycle change can leave the Application generation unchanged.
+Read the Application and the live control with their authorized identities. Compare the Application generation with `status.observedGeneration` and the two conditions' `observedGeneration`. Compare `status.observedControl` with the control UID and generation. The control can change while the Application generation stays the same.
 
-For running intent, look for current `Ready=True` and `Stopped=False`. The Operator checks the target rollout and any required Service. An old Pod may still be serving during a failed rollout. Without a readiness probe, even a current Ready condition does not prove that HTTP works. [Test the Service](quickstart.md#check-the-http-response) directly.
+For running intent, expect current `Ready=True` and `Stopped=False`. An older Pod can still serve during a failed rollout. [Check the internal response](quickstart.md#check-the-http-response) or [investigate the new Pods](troubleshooting.md#inspect-the-workload).
 
 ## What comes later?
 
-The baseline uses rolling updates. It does not accept `strategy`, `env`, `envFrom`, `registrySecret` or `domain`. Environment configuration, registry credentials, selectable strategies, Ingress and application HTTPS belong to the wider [Alpha contract](../../papers/yellow-paper.md#field-table-and-decision-state). Metrics, high availability, Core, Builder and Registry are also outside this candidate.
+The evaluation uses rolling updates and internal Services. The [wider Alpha contract](../../papers/yellow-paper.md#field-table-and-decision-state) covers future features such as `strategy`, `env`, `envFrom`, `registrySecret` and `domain`. Leave those fields out of this candidate. Ingress, application HTTPS, metrics, high availability, Core, Builder and Registry are planned separately.
