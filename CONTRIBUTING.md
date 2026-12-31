@@ -1,10 +1,12 @@
 # Contributing
 
-Use English for code, comments, tests, issues, pull requests and canonical documentation. We welcome reviewed translations of user guides.
+Use English for code, comments, tests, issues, pull requests and canonical documentation. We welcome reviewed translations of the root README and user guides.
 
 - **Developers** can start with the Operator in `modules/operator`. Read the [White Paper](docs/papers/white-paper.md) and [Yellow Paper](docs/papers/yellow-paper.md) before changing the contract. Discuss compatibility or security changes in a product issue. Keep the specification in the Yellow Paper and put supporting rationale and evidence in its appendices.
 - **Documentation contributors** can improve a guide in `docs/guides/en/`. Follow the [writing standard](docs/writing-style.md) and [glossary](docs/glossary.md). Check the example against the current implementation and show the reader how to verify the result.
 - **Translators** can mirror an English guide in `docs/guides/<language>/`. Follow the [localization guide](docs/localization.md), record the English source revision and include language and technical review in the pull request.
+
+When creating, editing, reviewing or translating the root README or a language edition, follow [readme-writing](.agents/skills/readme-writing/SKILL.md) and the [localization rules](docs/localization.md). The same guidance applies to human and agent-assisted contributions.
 
 For agent-assisted work see the [portable engineering workflow](docs/engineering.md).
 

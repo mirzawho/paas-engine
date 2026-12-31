@@ -1,13 +1,13 @@
-# Localizing user guides
+# Localizing the root README and user guides
 
-English is the canonical source. Translate practical pages from [the English guide](guides/en/README.md) through an ordinary pull request. Keep the technical papers, API contract and engineering records in English. A community translation should help a reader do the same task safely in their language.
+English is the canonical source. Translate the [root README](../README.md) or practical pages from [the English guide](guides/en/README.md) through an ordinary pull request. Keep the technical papers, API contract and engineering records in English. A community translation should help a reader do the same task safely in their language.
 
 ## Add a language edition
 
 1. Choose a [BCP 47 language tag](https://www.w3.org/International/articles/language-tags/). Use a lowercase language code such as `fa` for Persian. Add a region or script only when the content needs it, as in `pt-BR` or `zh-Hant`. Reuse the existing directory for that language.
-2. Mirror the English page path under `docs/guides/<tag>/`. For example, translate `docs/guides/en/installation.md` to `docs/guides/fa/installation.md`. Begin with a useful page. Create an index only when it helps readers navigate actual translations.
+2. For the root README, use `README.<BCP-47-tag>.md` beside `README.md`, for example `README.fa.md`. For guides, mirror the English page path under `docs/guides/<tag>/`. For example, translate `docs/guides/en/installation.md` to `docs/guides/fa/installation.md`. Begin with a useful page. Create an index only when it helps readers navigate actual translations.
 3. Near the title, link the English page and record the full Git commit whose text you translated. Use the exact source revision, even when the translation is published later. Keep this note visible in the target language.
-4. Add a link to the reviewed edition in the [documentation index](README.md). Use the language's own name. Link back to English from each translated page. Point directly to English for an untranslated destination and label the language. Check section links against the destination's actual headings.
+4. For guides, link the reviewed edition from the [documentation index](README.md). For the root README, keep the same language links near the top of every edition. List only existing, reviewed files. Use each language's own name and link back to English from every translation. Point directly to English for an untranslated destination and label the language. Check section links against the destination's actual headings.
 
 For example, a Persian installation page could carry this source note. In that page, link the source label to `../en/installation.md`. Replace the example revision with the commit you actually reviewed.
 
@@ -25,7 +25,7 @@ Keep Markdown headings, lists, tables, fences and link targets usable. For Persi
 
 Ask a fluent speaker to review meaning and idiom. Have a technically competent reviewer compare each step, example and expected result with the English revision and actual implementation. One person can cover both responsibilities. Include the source commit, language review, technical checks and any untested examples in the pull request. Run `python3 scripts/check-docs.py` and `git diff --check` from the repository root. Follow the [contribution guide](../CONTRIBUTING.md) for full validation.
 
-When an English page changes, check its translations. Compare the recorded source with the current page in a full checkout. For the example above, run the following from the repository root.
+When an English page changes, check its translations. In a full checkout, compare the recorded source with the current page. You can update one language at a time. For the installation guide example above, run the following from the repository root. For a root edition, use its recorded commit and `README.md` as the path.
 
 ```sh
 git diff 038cb1a70a9587f49d6cbd0513fdde480d3db8225d5d22bdf2b3f2a533968ef9 HEAD -- docs/guides/en/installation.md

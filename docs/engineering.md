@@ -2,7 +2,7 @@
 
 A normal clone or Git worktree contains the complete reusable setup. Open the repository root in a trusted session. Read [AGENTS.md](../AGENTS.md) first. Use [github-task](../.agents/skills/github-task/SKILL.md) for issue selection and delivery. The four files in .agents/roles are project conventions. Agent Skills use the shared SKILL.md format. No local service, shared checkout or database is required.
 
-For writing or translating, use [technical-writing](../.agents/skills/technical-writing/SKILL.md) with the [contribution guide](../CONTRIBUTING.md).
+For writing or translating, use [technical-writing](../.agents/skills/technical-writing/SKILL.md) with the [contribution guide](../CONTRIBUTING.md). Load [readme-writing](../.agents/skills/readme-writing/SKILL.md) only for the root README and its language editions.
 
 Use [setup-tooling](../.agents/skills/setup-tooling/SKILL.md) to install optional developer tools and register Gopls locally. Keep per-checkout configuration and generated files outside commits.
 
