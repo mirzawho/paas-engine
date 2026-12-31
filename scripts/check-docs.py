@@ -61,7 +61,7 @@ def check_precedence(cases):
 def check_examples(directory):
     paper = Path("docs/papers/yellow-paper.md").read_text()
     examples = []
-    for path in (Path("docs/guides/en/README.md"), Path("docs/papers/yellow-paper.md")):
+    for path in (*sorted(Path("docs/guides/en").glob("*.md")), Path("docs/papers/yellow-paper.md")):
         for block in re.findall(r"```yaml\n(.*?)```", path.read_text(), re.DOTALL):
             obj = yaml.safe_load(block)
             if "spec" not in obj:

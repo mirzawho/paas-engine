@@ -169,21 +169,10 @@ for actor in provisioners configuration-writers management; do
 done
 PAAS_RBAC_E2E_CONTEXT="kind-$cluster" go test -v -tags=e2e ./tests/e2e -run 'TestOperatorRBACPositive|TestOperatorRBACNegative|TestOwnerReferenceAuthorization|TestOperatorSecurityContext|TestOperatorReadOnlyFilesystem|TestOperatorDebugExposure' -count=1 -timeout=15m
 export TEST_CONTEXT="kind-$cluster" TEST_DISPOSABLE=true OPERATOR_IMAGE="$IMAGE" PAAS_RBAC_E2E_CONTEXT="kind-$cluster"
-if [[ -n ${INSTALL_FILE:-} ]]; then
-  suite='^(TestBundleInstall|TestNewNamespace|TestUnsupportedFieldRejected|TestBundleOwnership)$'
-  selected=$(go test -tags=e2e ./tests/e2e -list "$suite" | grep -Ec "$suite")
-  test "$selected" -eq 4
-  go test -v -tags=e2e ./tests/e2e -run "$suite" -count=1 -timeout=10m
-  make test-e2e
-elif [[ $IMAGE == ghcr.io/mirzawho/paas-engine-operator@sha256:* ]]; then
-  go test -tags=e2e ./tests/e2e -list '^TestApplicationStopStart$' | grep -Fx 'TestApplicationStopStart'
-  go test -v -tags=e2e ./tests/e2e -run '^TestApplicationStopStart$' -count=1 -timeout=15m
-else
-  make test-e2e
-fi
 # Exercise the exact published shell blocks on this disposable cluster.
 # Use a private copy of the fixture config and the existing scoped identities.
 (
+  module=$PWD
   guide=../../docs/guides/en/administration.md
   awk '/^\x60\x60\x60sh$/ { ++block; inside=1; next }
        /^\x60\x60\x60$/ { inside=0; next }
@@ -208,7 +197,7 @@ fi
   verify_guide() {
     local generation=$1 ready=$2 stopped=$3 result
     for attempt in {1..60}; do
-      result=$(source ./step-4)
+      result=$(source "$dir/step-4")
       if jq -e --argjson generation "$generation" --arg uid "$control_uid" --arg ready "$ready" --arg stopped "$stopped" '
         .generation as $appGen | $appGen == .observedGeneration and
         .observedControl == {uid:$uid, generation:$generation} and
@@ -240,7 +229,60 @@ fi
   k delete rolebinding fixture-guide
   k delete role fixture-guide
   echo 'Administration guide: provisioning, Start, Stop and repeated Stop passed'
+
+  # Run the tutorial before the Go suite reuses the same sample name.
+  if [[ -n ${INSTALL_FILE:-} ]]; then
+    cd "$module/../.."
+    awk '/^\x60\x60\x60sh$/ { ++block; inside=1; next }
+         /^\x60\x60\x60$/ { inside=0; next }
+         inside { print > (dir "/quick-" block) }
+         END { if (block != 5 || inside) exit 1 }' dir="$dir" docs/guides/en/quickstart.md
+    DIAG_CONTEXT="kind-$cluster" CLIENT_POD=quickstart-client
+    client() { kubectl --context "$DIAG_CONTEXT" -n project-demo "$@"; }
+    client run "$CLIENT_POD" --restart=Never --overrides='{"spec":{"automountServiceAccountToken":false}}' \
+      --image=nginx@sha256:3365b0811db5367912f2591c660ec6b4ec3795f3a9e02f675104d1bd25bbb652 --command -- sleep 600
+    client wait --for=condition=Ready "pod/$CLIENT_POD" --timeout=120s
+    TMPDIR="$dir" source "$dir/quick-1"
+    source "$dir/step-1"
+    k create role fixture-quick --verb=get,patch --resource="$resource" --resource-name="$CONTROL_NAME"
+    k create rolebinding fixture-quick --role=fixture-quick --group=paas-engine:management
+    for attempt in {1..20}; do
+      if kubectl --context "$MANAGE_CONTEXT" -n "$ns" auth can-i get "$resource/$CONTROL_NAME" --quiet; then break; fi
+      sleep 1
+    done
+    source "$dir/step-2"
+    control_uid=$CONTROL_UID
+    verify_guide 1 True False
+    source "$dir/quick-2"
+    source "$dir/quick-3" | grep -F 'Welcome to nginx!'
+    if source "$dir/quick-4" 2>"$dir/rejection"; then exit 1; fi
+    grep -q 'replicas' "$dir/rejection"
+    kubectl --context "$OBSERVE_CONTEXT" -n "$APP_NAMESPACE" get "$app" "$APP_NAME" -o json |
+      jq -e --arg uid "$APP_UID" '.metadata.uid == $uid and .metadata.generation == 1 and .spec.replicas == 2'
+    verify_guide 1 True False
+    source "$dir/quick-5"
+    client wait --for=delete "$app/$APP_NAME" --timeout=90s
+    k wait --for=delete "$resource/$CONTROL_NAME" --timeout=90s
+    client wait --for=delete deployments,replicasets,pods -l "paas.mhmirzaei.ir/application-uid=$APP_UID" --timeout=90s
+    client get services -o json | jq -e --arg uid "$APP_UID" 'all(.items[].metadata.ownerReferences[]?; .uid != $uid)'
+    client delete pod "$CLIENT_POD" --timeout=90s
+    k delete rolebinding fixture-quick
+    k delete role fixture-quick
+    echo 'Quickstart guide: running nginx, current readiness, internal HTTP, invalid update and cleanup passed'
+  fi
 )
+if [[ -n ${INSTALL_FILE:-} ]]; then
+  suite='^(TestBundleInstall|TestNewNamespace|TestUnsupportedFieldRejected|TestBundleOwnership)$'
+  selected=$(go test -tags=e2e ./tests/e2e -list "$suite" | grep -Ec "$suite")
+  test "$selected" -eq 4
+  go test -v -tags=e2e ./tests/e2e -run "$suite" -count=1 -timeout=10m
+  make test-e2e
+elif [[ $IMAGE == ghcr.io/mirzawho/paas-engine-operator@sha256:* ]]; then
+  go test -tags=e2e ./tests/e2e -list '^TestApplicationStopStart$' | grep -Fx 'TestApplicationStopStart'
+  go test -v -tags=e2e ./tests/e2e -run '^TestApplicationStopStart$' -count=1 -timeout=15m
+else
+  make test-e2e
+fi
 # Lifecycle tests restart the manager. Verify the replacement before
 # correlating shutdown with the live watches.
 k rollout status deployment/"$manager" --timeout=120s

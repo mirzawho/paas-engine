@@ -1,16 +1,39 @@
-# Administrative provisioning, Stop and Start
+# Provision, stop and start an Application
 
-Use this procedure on an authorized disposable baseline installation. The manager verifies the drain before confirming Stop and prepares the current target at zero before Start. Follow the [baseline installation](installation.md) first. The [Application guide](README.md) covers configuration. The [lifecycle contract](../../papers/yellow-paper.md#application-lifecycle) defines the required execution behavior.
+Use this procedure on the [installed baseline](installation.md) in an authorized disposable cluster. To run the nginx example, start with the [quickstart](quickstart.md). To change an existing instance, begin with [identity checks](#identify-an-existing-instance).
+
+The Application describes what to run. An ApplicationControl in `paas-engine-system` records whether that exact instance may run. Its binding includes the Application’s namespace, name and Kubernetes UID. A replacement with the same name has a different UID.
+
+## Before you begin
+
+Use a POSIX shell with kubectl, jq and OpenSSL. Verify the endpoint, cluster CA, identity and permissions for each context as in [Prepare the cluster](installation.md#prepare-the-cluster). Confirm admission is active, the Project namespace exists and the operation is authorized.
+
+| Identity | Grant |
+| --- | --- |
+| Trusted provisioner, `PROVISION_CONTEXT` | Create, get and delete Applications in the Project namespace. Create and get controls in the system namespace. Admission checks `paas-engine:provisioners` on creation. |
+| Configuration writer | Get and patch permitted Application configuration in the Project namespace with `paas-engine:configuration-writers`. No creation, deletion, status writes, direct workload mutation or control access. |
+| Observer, `OBSERVE_CONTEXT` | Read the Application and its status. A configuration writer can perform this read. |
+| Management, `MANAGE_CONTEXT` | Get and patch only the authorized control name. Admission checks `paas-engine:management` and permits only intent changes. |
+| Operator | Reconcile owned resources, write status and clean up proven orphan controls. It never chooses intent. |
+
+Keep these privileges separate. Kubernetes role-based access control (RBAC) limits access to resources. Admission enforces the field boundary. A trusted administrator must prevent writers from replacing Applications to bypass an administrative stop.
 
 ## Provision a new instance
 
-Use a trusted platform administrator now and Core later. Verify the approved context, Project namespace, permissions, admission protection and authorized configuration. The namespace must already exist. These POSIX shell examples use kubectl, jq and openssl. Supply `PROVISION_CONTEXT`, `APP_NAMESPACE`, `APP_NAME` and an explicitly authorized `INITIAL_INTENT` of `running` or `stopped`. Verify the manifest name and namespace before creation.
+The provisioner needs one reviewed manifest named `application.yaml` in the working directory. Set `APP_NAMESPACE` and `APP_NAME` to its namespace and name. Set `INITIAL_INTENT` to the explicitly authorized `running` or `stopped`. Check the manifest before running the block.
+
+The first request checks the manifest without storing it. The provisioner then creates the Application and verifies its live UID. The control name derives from that UID. The second create binds the control to this instance and records the initial intent. An initially stopped Application creates no workload.
 
 ```sh
 set -eu
 : "${PROVISION_CONTEXT:?}" "${APP_NAMESPACE:?}" "${APP_NAME:?}"
 case "${INITIAL_INTENT:?}" in running|stopped) ;; *) exit 1 ;; esac
 app=applications.paas.mhmirzaei.ir
+sample=$(kubectl --context "$PROVISION_CONTEXT" -n "$APP_NAMESPACE" create --dry-run=server -f application.yaml -o json)
+printf '%s\n' "$sample" |
+  jq -se --arg name "$APP_NAME" --arg ns "$APP_NAMESPACE" '
+    length == 1 and (.[0] | .kind == "Application" and .metadata.name == $name and
+    .metadata.namespace == $ns)' >/dev/null
 created=$(kubectl --context "$PROVISION_CONTEXT" -n "$APP_NAMESPACE" create -f application.yaml -o json)
 APP_UID=$(printf '%s\n' "$created" | jq -ser --arg name "$APP_NAME" --arg ns "$APP_NAMESPACE" '
   select(length == 1) | .[0] |
@@ -38,17 +61,28 @@ printf '%s\n' "$created_control" | jq -se --argjson expected "$control" '
     .metadata.name == $expected.metadata.name and .metadata.namespace == $expected.metadata.namespace and
     (.metadata.uid | strings | length > 0))
 ' >/dev/null
+
+CONTROL_UID=$(printf '%s\n' "$created_control" | jq -er '.metadata.uid')
+resource=applicationcontrols.paas.mhmirzaei.ir
+bound=$(kubectl --context "$PROVISION_CONTEXT" -n paas-engine-system get "$resource" "$CONTROL_NAME" -o json)
+printf '%s\n' "$bound" | jq -se --arg uid "$CONTROL_UID" --argjson expected "$control" '
+  length == 1 and (.[0] | .kind == $expected.kind and .spec == $expected.spec and
+    .metadata.name == $expected.metadata.name and .metadata.namespace == $expected.metadata.namespace and
+    .metadata.uid == $uid and .metadata.deletionTimestamp == null)' >/dev/null
+printf 'Application UID %s\nControl %s UID %s\n' "$APP_UID" "$CONTROL_NAME" "$CONTROL_UID"
 ```
 
-Record the returned identities and verify the binding against the live Application. Use a single Application manifest. Verify the created object before using its UID. Recheck both objects after provisioning. If either create has an uncertain outcome, inspect the objects before retrying. Never use this procedure to recreate a missing control automatically. Verify prior intent independently or obtain a new authorized decision. A provisioner must not allow an ordinary writer to bypass a stop by replacing the Application.
+Record `APP_UID`, `CONTROL_NAME`, `CONTROL_UID`, the control generation and intent from `bound` in the trusted record. Verify the binding against both live objects. The administrator can now grant management access to this one control name.
+
+**If a create is interrupted**, inspect both objects before retrying. Verify their UIDs and intent against independent records. A missing control blocks activation and growth. The Operator does not infer running intent or automatically shut down existing capacity. Only the trusted provisioner can distinguish interrupted provisioning from lost intent. Recover a verified previous decision or obtain a new authorized one. Never recreate a control just because a read failed or a workload appears healthy. See [registration and recovery](../../papers/yellow-paper.md#registration-loss-and-cleanup).
 
 ## Identify an existing instance
 
-Use separate authorized observer and management contexts for the same cluster. Supply `APP_NAMESPACE`, `APP_NAME`, `APP_UID` and `CONTROL_NAME` from the trusted record. The management identity needs only named control access.
+Set `APP_NAMESPACE`, `APP_NAME`, `APP_UID`, `CONTROL_NAME` and `CONTROL_UID` from the trusted record. Use the observer and management contexts for the same verified cluster. Stop on a failed, empty or ambiguous read, a replacement or a deleting object.
 
 ```sh
 set -eu
-: "${APP_NAMESPACE:?}" "${APP_NAME:?}" "${APP_UID:?}" "${CONTROL_NAME:?}"
+: "${APP_NAMESPACE:?}" "${APP_NAME:?}" "${APP_UID:?}" "${CONTROL_NAME:?}" "${CONTROL_UID:?}"
 : "${OBSERVE_CONTEXT:?}" "${MANAGE_CONTEXT:?}"
 live=$(kubectl --context "$OBSERVE_CONTEXT" -n "$APP_NAMESPACE" \
   get applications.paas.mhmirzaei.ir "$APP_NAME" -o json)
@@ -59,18 +93,20 @@ printf '%s\n' "$live" | jq -se --arg uid "$APP_UID" --arg name "$APP_NAME" --arg
 resource=applicationcontrols.paas.mhmirzaei.ir
 record=$(kubectl --context "$MANAGE_CONTEXT" -n paas-engine-system get "$resource" "$CONTROL_NAME" -o json)
 printf '%s\n' "$record" | jq -se \
-  --arg ns "$APP_NAMESPACE" --arg name "$APP_NAME" --arg uid "$APP_UID" --arg control "$CONTROL_NAME" '
+  --arg ns "$APP_NAMESPACE" --arg name "$APP_NAME" --arg uid "$APP_UID" --arg control "$CONTROL_NAME" --arg controlUID "$CONTROL_UID" '
   length == 1 and (.[0] | .kind == "ApplicationControl" and .metadata.name == $control
     and .metadata.namespace == "paas-engine-system" and .metadata.deletionTimestamp == null
-    and (.metadata.uid | strings | length > 0) and (.metadata.resourceVersion | strings | length > 0)
+    and .metadata.uid == $controlUID and (.metadata.resourceVersion | strings | length > 0)
     and .spec.applicationRef == {namespace:$ns, name:$name, uid:$uid}
     and (.spec.intent == "running" or .spec.intent == "stopped"))
 ' >/dev/null
 ```
 
-Run the identification and request blocks in the same shell. Each read must succeed and return exactly one matching object. Stop if either identity is missing, replaced or deleting. Never submit a patch after a failed, empty or ambiguous read. For a stop, set `intent=stopped`. For a start, set `intent=running`. Read both records again before each distinct operation. If the intent already matches, keep the current revision and check convergence.
+Check the recorded intent and revision against the requested operation. For each command, repeat the identity checks in the same shell immediately before submitting the request.
 
 ## Submit a conditional request
+
+Set `intent=stopped` for Stop or `intent=running` for Start. Run the block below after the identity checks. A repeated request for the same intent leaves the current revision in place.
 
 ```sh
 case "$intent" in running|stopped) ;; *) exit 1 ;; esac
@@ -93,24 +129,39 @@ printf '%s\n' "$result" | jq -se --arg intent "$intent" --argjson previous "$rec
   {uid:.metadata.uid, generation:.metadata.generation, intent:.spec.intent}'
 ```
 
-The patch tests reject replacement or concurrent modification of the control. The Application and control writes are separate. A later change requires a fresh assessment. On conflict or an uncertain response, reread the control and check the authorized request before retrying. Never overwrite a newer decision blindly. Kubernetes authorizes the patch. The Operator observes it and reconciles the workload.
+The patch checks the control UID, resource version and binding before changing intent. A concurrent change rejects the patch. The two objects have separate revisions. If the response is uncertain or the patch conflicts, read both again and confirm the latest authorized decision. Never blindly retry a stale request.
 
 ## Verify the result
 
-An authorized observer can read the Application without granting the management identity access to its configuration or Secrets.
+The request response confirms intent. To check execution, read the control and Application again. Repeat the block at intervals for up to five minutes, then [investigate](troubleshooting.md) if the result is still pending. Reread both objects if another writer may have changed them during the check.
 
 ```sh
+latest=$(kubectl --context "$MANAGE_CONTEXT" -n paas-engine-system \
+  get applicationcontrols.paas.mhmirzaei.ir "$CONTROL_NAME" -o json)
+printf '%s\n' "$latest" | jq -se --arg name "$CONTROL_NAME" --arg controlUID "$CONTROL_UID" \
+  --arg ns "$APP_NAMESPACE" --arg app "$APP_NAME" --arg uid "$APP_UID" '
+  length == 1 and (.[0] | .kind == "ApplicationControl" and .metadata.name == $name and
+    .metadata.namespace == "paas-engine-system" and .metadata.uid == $controlUID and
+    .metadata.deletionTimestamp == null and
+    .spec.applicationRef == {namespace:$ns,name:$app,uid:$uid} and
+    (.spec.intent == "running" or .spec.intent == "stopped"))' >/dev/null
 live=$(kubectl --context "$OBSERVE_CONTEXT" -n "$APP_NAMESPACE" \
   get applications.paas.mhmirzaei.ir "$APP_NAME" -o json)
-printf '%s\n' "$live" | jq -se --arg uid "$APP_UID" --arg name "$APP_NAME" --arg ns "$APP_NAMESPACE" '
+printf '%s\n' "$live" | jq -se --argjson current "$latest" --arg uid "$APP_UID" --arg name "$APP_NAME" --arg ns "$APP_NAMESPACE" '
   select(length == 1) | .[0] |
   select(.kind == "Application" and .metadata.name == $name and .metadata.namespace == $ns
          and .metadata.uid == $uid and .metadata.deletionTimestamp == null) |
   {uid:.metadata.uid, generation:.metadata.generation,
+   control:{uid:$current.metadata.uid, generation:$current.metadata.generation, intent:$current.spec.intent},
    observedGeneration:.status.observedGeneration,
    observedControl:.status.observedControl, conditions:.status.conditions}'
 ```
 
-Reread the control using the management context. Compare the instance UID, current configuration generation and observed control UID and generation against the latest records. For Stop, require current `Stopped=True` and `Ready=False` conditions with the matching generations. For Start, require current `Ready=True`, `Stopped=False` and workload convergence. The [termination checks](../../papers/yellow-paper.md#stopping-and-termination-evidence) distinguish a requested stop from a completed drain. If a newer request superseded the operation, follow the latest authorized intent.
+First check that the live control still matches the UID, generation and intent returned by the request. If a newer command superseded it, follow the latest authorized intent. Require `observedGeneration` and both conditions’ `observedGeneration` to equal the Application generation. Require `observedControl` to match the live control UID and generation. These are independent counters.
 
-Keep controls and the installation namespace during normal removal. Follow the [admission and removal ordering](../../papers/yellow-paper.md#operational-scope-and-installation). For a missing record, use the [recovery policy](../../papers/yellow-paper.md#registration-loss-and-cleanup). Never infer permission to run from a missing record or from status alone.
+- **Stop** requires `Stopped=True` and `Ready=False`. The Operator scales an existing owned Deployment to zero without changing the requested replicas. Check that Kubernetes observed the zero generation, all owned ReplicaSets have zero replicas and no owned Pods remain, including terminating ones. Follow controller UIDs through the ownership chain. A missing parent or a label query alone cannot establish a drain. A required Service retains its identity and allocation. Check [termination evidence](../../papers/yellow-paper.md#stopping-and-termination-evidence) before confirming the stop.
+- **Start** requires `Ready=True`, `Stopped=False` and convergence to the latest authorized image, resources and positive replica count. After an applied stop, the Operator waits for drain, verifies the current template and matching ReplicaSet at zero, then restores capacity. Check the actual target Pods and, for a web workload, [test HTTP](quickstart.md#check-the-http-response).
+
+A stopped workload can still have a Service. Editing the Application while stopped does not start it. A failed pull or probe cannot prevent a stop. A disconnected node or forced deletion may leave a process running after its Pod disappears. If termination is uncertain, report it as unconfirmed. Kubernetes observations cannot guarantee physical fencing.
+
+Keep controls and the installation namespace during ordinary removal. Follow the [admission and removal ordering](../../papers/yellow-paper.md#operational-scope-and-installation).
