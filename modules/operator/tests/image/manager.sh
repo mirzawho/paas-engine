@@ -140,7 +140,8 @@ if [[ -n ${INSTALL_FILE:-} ]]; then
     # Repeating without the original record must never adopt live objects.
     args[4]=$dir/absent-record
     if bash "$installer" "${args[@]}" >"$dir/error" 2>&1; then exit 1; fi
-    grep -q 'Existing resource without a verified record' "$dir/error"
+    # A fresh attempt sees the existing bindings before the namespace check.
+    grep -q 'Unexpected role binding for the Operator or its groups' "$dir/error"
     test ! -e "$dir/absent-record"
     # A replaced identity must not permit adoption or a write.
     jq '.objects[0].uid="foreign"' "$record" >"$dir/mismatch"

@@ -20,7 +20,7 @@ cat >"$work/curl" <<'STUB'
 set -eu
 if [[ $* == "-q --version" ]]; then echo "curl 8.0.0"; exit; fi
 if [[ $* == *--cacert* ]]; then
-  if [[ $scenario == serving-error ]]; then exit 1; fi
+  if [[ $scenario == serving-error ]]; then exit 28; fi
   cat "$fixture/tls.crt"
   exit
 fi
@@ -97,7 +97,7 @@ case "$1 $2" in
   'wait '*) exit ;;
   'get configmap') cat "$fixture/template" ;;
   'get secret')
-    if [[ $scenario == after-secret ]]; then exit 1; fi
+    if [[ $scenario == after-secret ]]; then touch "$fixture/secret-read-failed"; exit 1; fi
     cat "$fixture/secret" ;;
   'get pods')
     if [[ $scenario == manager-timeout ]]; then echo '{"items":[]}'; exit; fi
@@ -124,7 +124,7 @@ case "$1 $2" in
     if [[ $scenario == unreadable ]]; then exit 1; fi ;;
   'create secret')
     echo Secret >>"$fixture/writes"
-    if [[ $scenario == before-secret ]]; then exit 1; fi
+    if [[ $scenario == before-secret ]]; then touch "$fixture/secret-create-failed"; exit 1; fi
     shift 4
     for part in ca.crt tls.crt tls.key; do
       [[ $1 == --from-file="$part="* ]]
@@ -279,7 +279,8 @@ jq -n '{metadata:{name:"paas-engine-admission",uid:"template"},kind:"ConfigMap",
     clientConfig:{service:{name:"paas-engine-webhook",namespace:"paas-engine-system",
       path:"/validate",port:443}}}]}|tojson)}}' >"$work/template"
 for scenario in before-secret after-secret interrupted manager-timeout serving-error before-registration after-registration rollout-timeout; do
-  rm -f "$work/secret" "$work/policy" "$work/namespace" "$work/signalled"
+  rm -f "$work/secret" "$work/policy" "$work/namespace" "$work/signalled" \
+    "$work/secret-create-failed" "$work/secret-read-failed"
   ALLOW_WRITES=yes run 1 "${args[@]}" --admission-dir "$work" --timeout 10
   case $scenario in
     before-secret|after-secret) last=Secret
@@ -294,7 +295,12 @@ for scenario in before-secret after-secret interrupted manager-timeout serving-e
     if [[ $last == policy ]]; then echo policy; fi
   } >"$work/expected"
   cmp "$work/expected" "$work/writes"
-  if [[ $scenario == before-secret ]]; then [[ ! -e $work/secret ]]; else [[ -f $work/secret ]]; fi
+  if [[ $scenario == before-secret ]]; then
+    [[ ! -e $work/secret && -e $work/secret-create-failed ]]
+  else
+    [[ -f $work/secret ]]
+  fi
+  if [[ $scenario == after-secret ]]; then [[ -e $work/secret-read-failed ]]; fi
   if [[ $scenario == after-registration || $scenario == rollout-timeout ]]; then
     [[ -f $work/policy ]]
   else
