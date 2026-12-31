@@ -9,6 +9,11 @@ on:
       - modules/operator/tests/e2e/**
       - modules/operator/tests/image/**
       - scripts/release/build-bundle.sh
+      - scripts/release/verify-s02.py
+      - scripts/candidates/s02/**
+      - scripts/install.sh
+      - scripts/tests/install_test.sh
+      - docs/guides/en/quickstart.md
       - docs/guides/en/installation.md
       - docs/guides/en/administration.md
   push:
@@ -130,4 +135,7 @@ jobs:
           NODE_IMAGE=$(grep '^kindest/node:' <<<"$versions")
           BUILD_DATE=$(TZ=UTC git show -s --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ "$GIT_COMMIT")
           export NODE_IMAGE BUILD_DATE
+          bash -n ../../scripts/install.sh
+          bash -n ../../scripts/tests/install_test.sh
+          bash ../../scripts/tests/install_test.sh
           bash tests/image/manager.sh
