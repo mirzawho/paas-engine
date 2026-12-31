@@ -1,0 +1,59 @@
+# ADR 0004 — Installing the evaluation candidate
+
+**Decision for #131.** The owner authorized an evaluation-only installer, immutable public distribution and two explicit admission trust modes. Independent security review precedes implementation. The [installation contract](../../yellow-paper.md#operational-scope-and-installation) and [admission rules](../../yellow-paper.md#baseline-admission-installation) still apply. The only human acceptance gate for this work is [checkpoint #3](https://github.com/mirzawho/paas-engine/issues/3).
+
+A trusted administrator needs a working Operator on a dedicated, disposable cluster. A script can automate the existing bootstrap without changing the Operator, API, RBAC or workload lifecycle. This is a design decision. See the [installation guide](../../../guides/en/installation.md) for the available procedure.
+
+## One candidate, two trust modes
+
+```text
+bash install.sh --context NAME --cluster-uid UID --confirm-disposable
+                (--dev-local-ca | --admission-dir PATH)
+                [--dry-run] [--timeout SECONDS]
+bash install.sh --help
+```
+
+- **Target.** Explicitly select a context and the expected `kube-system` namespace UID from trusted inventory. Match the endpoint, cluster CA and authenticated administrator to that inventory. The administrator must have exclusive control of this installation. Quiesce ordinary writers and revoke their access before bootstrap, through verification. Confirm these conditions with `--confirm-disposable` even in automation. The flag records responsibility. It cannot prove isolation.
+- **Host.** Require Bash 5+, kubectl 1.37, jq 1.6+, OpenSSL 3 with hostname verification, curl 8 and standard utilities. Target the tested single-node kind Kubernetes 1.37.0 environment on Linux amd64 and arm64. Verify the server version, Ready node and architecture. The installer cannot infer a distribution from version alone. Other hosts and clusters require separate qualification.
+- **Execution.** Reject missing, repeated, conflicting or unknown options. Use 180 seconds by default for each bounded wait, with a range of 10–600 seconds. Bound network calls and retries. Print the context, candidate, trust mode, phase and safe next check. Exit 2 for usage, 1 for failure and 0 for help, a completed read-only plan or successful bootstrap. Distinguish the plan and bootstrap explicitly. No installer result grants writer access.
+- **Dry run.** Check inputs, downloads, target, readable inventory, permissions and supplied trust. Make no persistent writes, apply, patch, delete or resource creation requests. Read-only authorization reviews are allowed. Report deferred checks including admission, serving, image pull and readiness. Never change current-context.
+
+Use one private snapshot of the selected, flattened kubeconfig. Require HTTPS, an explicit cluster CA and static client certificate or token credentials. Reject insecure verification, proxies in kubeconfig, dynamic or ambiguous credentials and impersonation. Pass the snapshot and context to every cluster call, including port-forward. Recheck the selected context, endpoint, CA, administrator identity and cluster UID before mutations. Stop on change or uncertainty. This prevents accidental redirection, not malicious administrators or concurrent replacement between requests.
+
+## Distribution and verification
+
+Use the [verified candidate identity](../../../../modules/operator/config/default/candidate.json) and [generated bundle](../../../../scripts/release/build-bundle.sh). #132 publishes one byte-identical snapshot at `scripts/candidates/s02/install.yaml` and a small provenance record. The original bundle SHA-256 is `b70f13c64574e3bc521439e534bce4abe84016878459fcf45938012a5553d667`. The [image run](https://github.com/mirzawho/paas-engine/actions/runs/52782599394) and [bundle run](https://github.com/mirzawho/paas-engine/actions/runs/52799095340) document separate checks.
+
+1. Publish through the protected repository at a full commit ID. A GitHub Release would introduce another publication path before the release workflow is ready. The generated inputs remain authoritative. New bytes need a new reviewed identity.
+2. #133 pins the merged snapshot URL and trusted hashes of the bundle and provenance in the script. Fetch complete files over verified HTTPS without credentials, redirects or mutable refs. Reject errors, unexpected status, partial bytes, hash mismatches and invalid metadata before any write. Compare source, build, image index, platform identities, 11 objects, bindings and inactive fail-closed policy with the trusted record. Never evaluate downloaded data as shell.
+3. #135 documents the separate immutable script URL and independently reviewed SHA-256 after delivery. Download to a private file, compare with the trusted value and only then run Bash. A checksum fetched from the same untrusted location cannot authenticate the script. Avoid streaming a download into a shell.
+
+## Admission trust
+
+The API server uses the public CA to authenticate the webhook for `paas-engine-webhook.paas-engine-system.svc`. This is separate from application HTTPS and cluster CA management.
+
+- **Evaluation.** On a fresh target only, `--dev-local-ca` creates a dedicated RSA 3072 CA valid for 30 days and a distinct RSA 3072 serving pair valid for 14 days. Use SHA-256 signatures, random serials, CA constraints with path length zero and certificate signing usage. The leaf has CA false, digital signature and key encipherment, server authentication and the exact DNS SAN. Discard the CA key after signing. No automatic renewal.
+- **Administrator.** `--admission-dir` accepts a protected directory containing the required inputs `ca.crt`, `tls.crt` and `tls.key`. Use a directly issued server certificate and one trusted CA. Reject symlinks, unsafe permissions, malformed or ambiguous material and unsupported chains. Never access an issuer key.
+- **Both modes.** Verify the chain, CA constraints, server purpose, SAN, start time, at least 24 hours of remaining validity for both certificates and the matching private key. Use a private temporary directory with umask 077. Keep keys, raw kubeconfig, Secret data and traces out of logs, arguments and artifacts. Clean up only the invocation's private files and port-forward on exit or caught signals. An uncatchable interruption can leave private files for the administrator to inspect.
+- **Reuse.** Store only the three required values in an immutable `paas-engine-webhook-tls` Secret. Bind the installation to its cluster UID, candidate hash, trust mode and public CA and leaf fingerprints on the system Namespace. Record the fingerprints and resource UIDs in trusted administrator inventory. Verify this record before repeat installation. Reject foreign, expired, changed or uncertain trust. In supplied mode require the same files. In evaluation mode never regenerate on a repeat. The Operator gains no Secret API privileges. The administrator must compare the original record independently. An annotation alone cannot authenticate its own origin.
+
+## Bootstrap and recovery
+
+1. Check administrator permissions for inventory, creation, endpoint inspection, port-forward and verification. Check the names, ownership and absence of conflicting cluster-scoped and namespaced objects. Reject partial, deleting or unrecognized installations. A matching name is insufficient.
+2. On a clean target create the Namespace, CRDs, scoped RBAC and prerequisites. Wait for established CRDs. Create the Secret and start the manager using the pinned image. Use create-only operations and verify the resulting objects. Stop on a race or uncertain result. Never adopt or force changes onto existing objects. Verify the complete inventory on a repeat, including binding subjects, RBAC rules, Pod template, registration scope and Secret. Allow only known server defaults and controller metadata.
+3. Check the intended manager Pod, Service and EndpointSlice. Verify the serving chain, DNS identity and actual leaf over a loopback-only forward. The Service publishes not-ready addresses for bootstrap. Do not wait for full manager readiness yet.
+4. Create the validating configuration from the reviewed policy and public CA. Check the live rules, service, path, CA and `failurePolicy: Fail` without bypass selectors. Now wait for rollout and manager readiness. Match the ServiceAccount, image and actual platform identity.
+5. **Bootstrap complete, access verification pending.** A local handshake cannot prove API-server admission. Before enabling writers, a trusted administrator must verify scoped permissions and real allow/deny admission with separate authorized identities. Follow the [access checks](../../../guides/en/installation.md#verify-access). Never grant roles in the installer.
+6. On an identical repeat, revalidate all 11 objects, trust, registration and manager without writes. Preserve UIDs, generation, Pod, restart count and workloads. Recheck admission. On interruption, stop, keep writers isolated and inspect actual identities. Repeat only a proven complete installation. A partial installation requires administrator recovery or a fresh disposable target. Never automatically delete, deregister, rotate or retry an uncertain write. Keep working protection in place. For established trust recovery follow the [admission procedure](../../../../modules/operator/config/webhook/README.md).
+
+## Evidence required before acceptance
+
+| Check | Expected observation |
+| --- | --- |
+| #132 distribution | Two renders and anonymous downloads match the reviewed bytes. Platform descriptors match the public image. |
+| #133 and #134 preflight | Wrong context, drift, denied permissions, bad inputs, corrupt downloads and invalid trust fail before mutation. Dry run preserves the original context and issues no writes. |
+| #133 and #134 native installation | Both trust modes on fresh supported kind clusters. Check certificate identity, live policy, actual image ID, readiness and real admission. Repeat preserves all identities. |
+| #134 recovery | Inject conflicts, interrupted execution, timeouts and trust errors. Verify bounded failure, private cleanup and no adoption, replacement or weakened protection. |
+| #135 and #136 reader path | Execute the verified public download and tutorial with distinct identities. Observe HTTP, current readiness, scaling, rejected updates, recovery, protected drain and Start, deletion and retained-control handling. |
+
+This evaluation excludes production deployment, automatic rotation, upgrades, uninstall and release publication. [#69](https://github.com/mirzawho/paas-engine/issues/69) owns the later version-selectable release installer.
