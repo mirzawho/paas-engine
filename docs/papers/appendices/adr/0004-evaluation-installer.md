@@ -14,8 +14,10 @@ bash install.sh
   --cluster-uid UID
   --confirm-disposable
   --record PATH
-  (--dev-local-ca | --admission-dir PATH)
-  [--dry-run] [--timeout SECONDS]
+  (--dev-local-ca |
+   --admission-dir PATH)
+  [--dry-run]
+  [--timeout SECONDS]
 bash install.sh --help
 ```
 
