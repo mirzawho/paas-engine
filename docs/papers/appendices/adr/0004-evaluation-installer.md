@@ -2,14 +2,20 @@
 
 **Decision for #131.** The owner authorized an evaluation-only installer, immutable public distribution and two explicit admission trust modes. Independent security review precedes implementation. The [installation contract](../../yellow-paper.md#operational-scope-and-installation) and [admission rules](../../yellow-paper.md#baseline-admission-installation) still apply. The only human acceptance gate for this work is [checkpoint #3](https://github.com/mirzawho/paas-engine/issues/3).
 
-A trusted administrator needs a working Operator on a dedicated, disposable cluster. A script can automate the existing bootstrap without changing the Operator, API, RBAC or workload lifecycle. This is a design decision. See the [installation guide](../../../guides/en/installation.md) for the available procedure.
+A trusted administrator needs a working Operator on a dedicated, disposable cluster. A script can automate the existing bootstrap without changing the Operator, API, RBAC or workload lifecycle. The script is planned. See the [installation guide](../../../guides/en/installation.md) for the available procedure.
 
 ## One candidate, two trust modes
 
+The syntax below lists the arguments for one invocation. Choose exactly one trust mode.
+
 ```text
-bash install.sh --context NAME --cluster-uid UID --confirm-disposable --record PATH
-                (--dev-local-ca | --admission-dir PATH)
-                [--dry-run] [--timeout SECONDS]
+bash install.sh
+  --context NAME
+  --cluster-uid UID
+  --confirm-disposable
+  --record PATH
+  (--dev-local-ca | --admission-dir PATH)
+  [--dry-run] [--timeout SECONDS]
 bash install.sh --help
 ```
 
@@ -25,7 +31,7 @@ Use one private snapshot of the selected, flattened kubeconfig. Require HTTPS, a
 Use the [verified candidate identity](../../../../modules/operator/config/default/candidate.json) and [generated bundle](../../../../scripts/release/build-bundle.sh). #132 publishes one byte-identical snapshot at `scripts/candidates/s02/install.yaml` and a small provenance record. The original bundle SHA-256 is `b70f13c64574e3bc521439e534bce4abe84016878459fcf45938012a5553d667`. The [image run](https://github.com/mirzawho/paas-engine/actions/runs/52782599394) and [bundle run](https://github.com/mirzawho/paas-engine/actions/runs/52799095340) document separate checks.
 
 1. Publish through the protected repository at a full commit ID. A GitHub Release would introduce another publication path before the release workflow is ready. The generated inputs remain authoritative. New bytes need a new reviewed identity.
-2. #133 pins the merged snapshot URL and trusted hashes of the bundle and provenance in the script. Fetch complete files over verified HTTPS without credentials, redirects or mutable refs. Reject errors, unexpected status, partial bytes, hash mismatches and invalid metadata before any write. Compare source, build, image index, platform identities, 11 objects, bindings and inactive fail-closed policy with the trusted record. Never evaluate downloaded data as shell.
+2. #133 pins the merged snapshot URL and trusted hashes of the bundle and provenance in the script. Fetch complete files over verified HTTPS without credentials, redirects or mutable refs. Reject errors, unexpected status, partial bytes, hash mismatches and invalid metadata before any write. Compare source, build, image index, platform identities, 11 objects, bindings and the fail-closed policy template with the trusted record. The template is data in a ConfigMap until the installer registers it. Never evaluate downloaded data as shell.
 3. #135 documents the separate immutable script URL and independently reviewed SHA-256 after delivery. Download to a private file, compare with the trusted value and only then run Bash. A checksum fetched from the same untrusted location cannot authenticate the script. Avoid streaming a download into a shell.
 
 ## Admission trust
