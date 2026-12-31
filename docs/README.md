@@ -24,7 +24,8 @@ Run an existing image on Kubernetes. The Operator manages the rollout and report
 
 ## Operate a workload
 
-- [Provision, stop and start an instance](guides/en/administration.md) with a trusted provisioner and an authorized management identity.
+- **Trusted provisioner** · [Create an Application and bind its control](guides/en/administration.md).
+- **Authorized management identity** · [Check the instance before Start or Stop](guides/en/administration.md#identify-an-existing-instance).
 - [Diagnose a failed rollout](guides/en/troubleshooting.md) or investigate a missing response.
 
 - [Check for a retained control](guides/en/quickstart.md#check-for-a-retained-control) after deleting an Application. Ask an administrator to review any orphan.

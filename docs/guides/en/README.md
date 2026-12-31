@@ -16,7 +16,7 @@ Bring an existing container image. For this evaluation, work with a trusted admi
 ## Already set up?
 
 - **Developer** · [Configure the workload](application.md). Choose a worker or an internal web application and set its resources.
-- **Authorized management identity** · [Request Start or Stop](administration.md#submit-a-conditional-request). Check the binding and verify the outcome.
+- **Authorized management identity** · [Check the instance before Start or Stop](administration.md#identify-an-existing-instance). Verify both identities before the conditional request.
 - **Troubleshooter** · [Find the failure](troubleshooting.md). Start with the latest request and check what Kubernetes observed.
 
 ## How many copies would run?
