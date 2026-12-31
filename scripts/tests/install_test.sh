@@ -60,7 +60,9 @@ case "$1 $2" in
     if [[ $3 == kube-system ]]; then printf %s "$uid"; fi ;;
   'get nodes') echo '{"items":[{"status":{"nodeInfo":{"operatingSystem":"linux","kubeletVersion":"v1.37.0","architecture":"arm64"},"conditions":[{"type":"Ready","status":"True"}]}}]}' ;;
   'get clusterroles')
-    if [[ $scenario == broad ]]; then
+    if [[ $scenario == metrics ]]; then
+      echo '{"items":[{"metadata":{"name":"system:discovery"},"rules":[{"nonResourceURLs":["/metrics"],"verbs":["get"]}]}]}'
+    elif [[ $scenario == broad ]]; then
       echo '{"items":[{"metadata":{"name":"system:discovery"},"rules":[{"resources":["pods"],"verbs":["create"]}]}]}'
     else echo '{"items":[]}'; fi ;;
   'get clusterrolebindings'|'get rolebindings')
@@ -105,7 +107,7 @@ run 2 "${args[@]}" --dev-local-ca --unknown
 run 2 "${args[@]}" --context fixture --dev-local-ca
 run 0 "${args[@]}" --dev-local-ca --dry-run
 grep -q 'Read-only plan' "$work/output"
-for scenario in http redirect truncation provenance drift signal forbidden excess external broad foreign unreadable named-denied watch-denied; do
+for scenario in http redirect truncation provenance drift signal forbidden excess external broad metrics foreign unreadable named-denied watch-denied; do
   run 1 "${args[@]}" --dev-local-ca
   printf 'Rejected %s without writes\n' "$scenario"
 done

@@ -209,9 +209,19 @@ check_grants() {
   k get clusterroles -o json | jq -e '
     all(.items[] | select(.metadata.name=="system:discovery" or .metadata.name=="system:basic-user" or
        .metadata.name=="system:public-info-viewer" or .metadata.name=="system:service-account-issuer-discovery");
+       .metadata.name as $role |
        all(.rules[];
-         ((.resources // [])==[] and .verbs==["get"] and (.nonResourceURLs|length)>0) or
-         (.verbs==["create"] and
+         ((.resources // [])==[] and .verbs==["get"] and (.nonResourceURLs|length)>0 and
+           (if $role=="system:discovery" then
+              (.nonResourceURLs - ["/livez","/readyz","/healthz","/version","/version/",
+                "/openapi","/openapi/*","/api","/api/*","/apis","/apis/*"] | length)==0
+            elif $role=="system:public-info-viewer" then
+              (.nonResourceURLs - ["/livez","/readyz","/healthz","/version","/version/"] | length)==0
+            elif $role=="system:service-account-issuer-discovery" then
+              (.nonResourceURLs - ["/.well-known/openid-configuration","/.well-known/openid-configuration/",
+                "/openid/v1/jwks","/openid/v1/jwks/"] | length)==0
+            else false end)) or
+         ($role=="system:basic-user" and .verbs==["create"] and
            (if .apiGroups==["authorization.k8s.io"] then
               (.resources - ["selfsubjectaccessreviews","selfsubjectrulesreviews"] | length)==0
             elif .apiGroups==["authentication.k8s.io"] then .resources==["selfsubjectreviews"]
@@ -342,6 +352,12 @@ check_trust() {
 }
 if [[ -f $tmp/tls.crt ]]; then check_trust; fi
 
+stable_objects() {
+  jq -cS '.items | sort_by(.kind,.metadata.name) |
+    map(del(.status,.metadata.managedFields,.metadata.resourceVersion,.metadata.creationTimestamp,
+      .metadata.annotations["deployment.kubernetes.io/revision"]) |
+      if .metadata.annotations=={} then del(.metadata.annotations) else . end)'
+}
 # Record UIDs and stable API content, excluding volatile status and server
 # metadata. No Secret data or kubeconfig is included in the external record.
 inventory() {
@@ -365,9 +381,7 @@ inventory() {
       kind, name:.metadata.name, namespace:.metadata.namespace, uid:.metadata.uid
     }) | sort_by(.kind,.name)
   ' "$tmp/resources" >"$tmp/uids"
-  jq -cS '.items | sort_by(.kind,.metadata.name) |
-    map(del(.status,.metadata.managedFields,.metadata.resourceVersion,.metadata.creationTimestamp,
-      .metadata.annotations["deployment.kubernetes.io/revision"]))' "$tmp/resources" >"$tmp/stable"
+  stable_objects <"$tmp/resources" >"$tmp/stable"
   jq -nS --arg uid "$cluster_uid" --arg hash "$bundle_hash" --arg mode "$mode" \
     --arg ca "$ca_hash" --arg leaf "$leaf_hash" --arg spec "$(hash_file "$tmp/stable")" \
     --slurpfile objects "$tmp/uids" \
@@ -376,6 +390,9 @@ inventory() {
   if [[ $state == fresh ]]; then
     jq -r '.[].uid' "$tmp/uids" | sort >"$tmp/observed-uids"
     sort "$tmp/created-uids" | cmp -s - "$tmp/observed-uids" || fail 'Replaced installation resource'
+    jq -s '{items:map(select(.kind!="ValidatingWebhookConfiguration"))}' "$tmp/create-responses" |
+      stable_objects >"$tmp/expected-live"
+    cmp -s "$tmp/expected-live" "$tmp/stable" || fail 'Installed content changed during bootstrap'
     cmp -s "$tmp/live-secret" "$tmp/secret-live" || fail 'Serving Secret changed during installation'
   else
     cmp -s "$tmp/record" "$record" || fail 'Installation identities, trust or resources changed'
@@ -464,6 +481,7 @@ create() {
     .metadata.uid and .metadata.deletionTimestamp==null and
       ((relevant|normalize)==($wanted[0]|relevant))
   ' "$tmp/created" >/dev/null || fail "Server changed the requested object: $(basename "$file")"
+  jq -c '.' "$tmp/created" >>"$tmp/create-responses"
   jq -cr '.metadata.uid' "$tmp/created" >>"$tmp/created-uids"
   if [[ $file == "$tmp/object-9.yaml" ]]; then
     cp "$tmp/created" "$tmp/configmap"
