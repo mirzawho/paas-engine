@@ -212,7 +212,7 @@ current() {
 current
 ```
 
-Compare both independent revisions. The Application generation must match `observedGeneration` and both conditions. The control UID and generation must match `observedControl`. Check the request against the current status below in the same shell. For initial provisioning or recovery, use `result=$bound` instead of a patch response.
+Compare both independent revisions. The Application generation must match `observedGeneration` and both conditions. The control UID and generation must match `observedControl`. Check the request against the current status below in the same shell. For initial provisioning or recovery, use `result=$bound` instead of a patch response. In a fresh shell, [identify the existing instance](#identify-an-existing-instance). Match the control UID, generation and intent to trusted inventory, then set `result=$record` for this read-only check.
 
 ```sh
 confirmed() {

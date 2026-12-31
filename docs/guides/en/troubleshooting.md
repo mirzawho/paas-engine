@@ -2,7 +2,7 @@
 
 [Guide index](README.md) · [Documentation home](../../README.md)
 
-Start with what you tried to do. A denied write leaves the previous configuration in place. A saved change can still stall during rollout or drain.
+A denied write leaves the previous configuration in place. A saved change can still stall. Follow the arrows for a running workload. For stopped intent, [check drain](administration.md#stop-and-verify-drain) instead of looking for ready Pods.
 
 ![Check whether Kubernetes saved the change, then verify control, current status, Pods and Service. Follow the first failure.](../../diagrams/diagnosis.svg)
 
