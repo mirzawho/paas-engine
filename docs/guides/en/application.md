@@ -107,7 +107,8 @@ Use only the disposable [tutorial sample](quickstart.md) while it is running. Th
 ```sh
 set_readiness() {
   local live patch
-  live=$(kubectl --context "$OBSERVE_CONTEXT" -n "$APP_NAMESPACE" get "$app" "$APP_NAME" -o json) || return 1
+  live=$(kubectl --context "$OBSERVE_CONTEXT" -n "$APP_NAMESPACE" \
+    get "$app" "$APP_NAME" -o json) || return 1
   patch=$(jq -ce --arg uid "$APP_UID" --arg path "$1" '
     select(.metadata.uid==$uid and .metadata.deletionTimestamp==null and
            .spec.port==80 and .spec.probe.startup==null) |
@@ -130,7 +131,7 @@ set_readiness /
 
 Read the Application and the live control with their authorized identities. Compare the Application generation with `status.observedGeneration` and the two conditions' `observedGeneration`. Compare `status.observedControl` with the control UID and generation. The control can change while the Application generation stays the same.
 
-For running intent, expect current `Ready=True` and `Stopped=False`. An older Pod can still serve during a failed rollout. [Check the internal response](quickstart.md#check-the-http-response) or [investigate the new Pods](troubleshooting.md#inspect-the-workload).
+For running intent, expect current `Ready=True` and `Stopped=False`. An older Pod can still serve during a failed rollout. For a web workload, test your own port and path. Use the [sample HTTP check](quickstart.md#check-the-http-response) for nginx or [investigate the new Pods](troubleshooting.md#inspect-the-workload). If you used the tutorial sample, [return to cleanup](quickstart.md#clean-up-this-application).
 
 ## What comes later?
 

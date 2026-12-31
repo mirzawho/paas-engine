@@ -13,12 +13,16 @@ Start with what you tried to do. A denied write leaves the previous configuratio
 Use your verified disposable cluster. Set `APP_NAMESPACE`, `APP_NAME`, `APP_UID`, `CONTROL_NAME` and `CONTROL_UID` from trusted inventory. Use `OBSERVE_CONTEXT` for the Application and `MANAGE_CONTEXT` for the named control.
 
 ```sh
-kubectl --context "$OBSERVE_CONTEXT" -n "$APP_NAMESPACE" get applications.paas.mhmirzaei.ir "$APP_NAME" -o json |
-  jq '{uid:.metadata.uid, deleting:.metadata.deletionTimestamp, generation:.metadata.generation, port:.spec.port,
+kubectl --context "$OBSERVE_CONTEXT" -n "$APP_NAMESPACE" \
+  get applications.paas.mhmirzaei.ir "$APP_NAME" -o json |
+  jq '{uid:.metadata.uid, deleting:.metadata.deletionTimestamp, generation:.metadata.generation,
+       replicas:(.spec.replicas // 1), port:.spec.port,
        observed:.status.observedGeneration, control:.status.observedControl,
        conditions:[.status.conditions[]? | {type,status,reason,observedGeneration}]}'
-kubectl --context "$MANAGE_CONTEXT" -n paas-engine-system get applicationcontrols.paas.mhmirzaei.ir "$CONTROL_NAME" -o json |
-  jq '{uid:.metadata.uid, deleting:.metadata.deletionTimestamp, generation:.metadata.generation, ref:.spec.applicationRef, intent:.spec.intent}'
+kubectl --context "$MANAGE_CONTEXT" -n paas-engine-system \
+  get applicationcontrols.paas.mhmirzaei.ir "$CONTROL_NAME" -o json |
+  jq '{uid:.metadata.uid, deleting:.metadata.deletionTimestamp, generation:.metadata.generation,
+       ref:.spec.applicationRef, intent:.spec.intent}'
 ```
 
 Check both UIDs against the record. Compare the control reference with the Application namespace, name and UID. Stop on a missing, replaced or deleting object. A failed read cannot prove absence. For missing intent, follow [control recovery](administration.md#recover-a-missing-or-stale-control).
@@ -52,11 +56,23 @@ For a stalled Stop or Start, check for a newer command, terminating Pods, missin
 Use a trusted diagnostic context, `DIAG_CONTEXT`, with read access to the workloads, Services and events in the Project namespace. Follow controller references from the Application through the Deployment and ReplicaSets to the Pods. Labels alone cannot establish ownership.
 
 ```sh
-kubectl --context "$DIAG_CONTEXT" -n "$APP_NAMESPACE" get deployments,replicasets,services,pods \
-  -o 'custom-columns=KIND:.kind,NAME:.metadata.name,UID:.metadata.uid,OWNER:.metadata.ownerReferences[0].uid'
+kubectl --context "$DIAG_CONTEXT" -n "$APP_NAMESPACE" \
+  get deployments,replicasets,services,pods \
+  -o json | jq -c '.items[] | {kind,name:.metadata.name,uid:.metadata.uid,
+    owner:[.metadata.ownerReferences[]? | select(.controller==true) | .uid]}'
 ```
 
-Match the target ReplicaSet template to the latest Deployment template. Follow its UID to the new Pod. Set `POD` to that verified name and check scheduling, pull and probe events.
+Compare the image, resources and probe paths in the Deployment and owned ReplicaSets. The revision and template help distinguish the target from an old ReplicaSet. Follow its UID to the new Pod.
+
+```sh
+kubectl --context "$DIAG_CONTEXT" -n "$APP_NAMESPACE" get deployments,replicasets -o json |
+  jq -c '.items[] | {name:.metadata.name, uid:.metadata.uid,
+    revision:.metadata.annotations["deployment.kubernetes.io/revision"],
+    container:(.spec.template.spec.containers[0] |
+      {image,resources,startupProbe,readinessProbe})}'
+```
+
+Set `POD` to that verified name and check scheduling, pull and probe events.
 
 ```sh
 kubectl --context "$DIAG_CONTEXT" -n "$APP_NAMESPACE" get events \
@@ -72,12 +88,16 @@ Inspect messages privately. Share only redacted observations. Exclude credential
 2. Check the port, named target `app` and ready endpoints. Set `SERVICE` to that verified Service name. Use a diagnostic context with EndpointSlice read access.
 
 ```sh
+kubectl --context "$DIAG_CONTEXT" -n "$APP_NAMESPACE" get service "$SERVICE" -o json |
+  jq -e --arg uid "$APP_UID" '
+    select(any(.metadata.ownerReferences[]?; .controller==true and .uid==$uid)) |
+    {type:.spec.type,ip:.spec.clusterIP,ports:.spec.ports}'
 kubectl --context "$DIAG_CONTEXT" -n "$APP_NAMESPACE" get endpointslices \
   -l "kubernetes.io/service-name=$SERVICE" \
-  -o custom-columns=NAME:.metadata.name,READY:.endpoints[*].conditions.ready
+  -o 'custom-columns=NAME:.metadata.name,READY:.endpoints[*].conditions.ready'
 ```
 
-3. Verify that the container listens on the declared port and the client can reach it under network policy. [Repeat the internal HTTP request](quickstart.md#check-the-http-response).
+3. Verify that the container listens on the declared port and the client can reach it under network policy. Retry the actual port and path. For the tutorial sample, [repeat the internal HTTP request](quickstart.md#check-the-http-response).
 
 ## After a correction
 

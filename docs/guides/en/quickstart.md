@@ -159,7 +159,8 @@ confirmed() {
         .status==(if $i=="running" then "False" else "True" end)))
   ' >/dev/null
 }
-request=$(jq -ce '{uid:.metadata.uid,generation:.metadata.generation,intent:.spec.intent}' <<<"$bound")
+request=$(jq -ce '{uid:.metadata.uid,generation:.metadata.generation,
+  intent:.spec.intent}' <<<"$bound")
 for attempt in {1..60}; do
   status=$(current)
   jq -e --argjson expected "$request" '.control==$expected' \
@@ -172,13 +173,14 @@ if ! confirmed "$request" <<<"$status"; then
   exit 1
 fi
 jq -e '.generation==1 and .replicas==2' <<<"$status" >/dev/null
-echo 'Ready=True, Stopped=False, replicas=2'
+printf '%s\n' 'Ready=True, Stopped=False' 'replicas=2'
 ```
 
 Expected result
 
 ```text
-Ready=True, Stopped=False, replicas=2
+Ready=True, Stopped=False
+replicas=2
 ```
 
 If the check stops, compare the latest intent and generations before retrying. A newer command, pending Pod or failed image pull needs [investigation](troubleshooting.md#check-the-current-request).
@@ -201,7 +203,7 @@ kubectl --context "$DIAG_CONTEXT" -n "$APP_NAMESPACE" exec "$CLIENT_POD" -- \
   curl -fsS --max-time 5 "http://$service:80/"
 ```
 
-Look for **Welcome to nginx!** in the response. If it fails, [check the Service and ready endpoints](troubleshooting.md#find-the-symptom). A direct Pod connection would bypass the Service.
+Look for **Welcome to nginx!** in the response. If it fails, [check the Service and ready endpoints](troubleshooting.md#a-ready-workload-has-no-http-response). A direct Pod connection would bypass the Service.
 
 **Optional while it runs** · [Scale and test rejection](#try-a-change) or [try a failing readiness probe](application.md#try-a-failed-readiness-check) with a configuration writer. A manager with named patch access can [stop and start it](administration.md#stop-and-verify-drain). Return here for cleanup.
 
@@ -272,7 +274,8 @@ This optional exercise belongs **before cleanup**, while the same instance is ru
 ```sh
 change_replicas() {
   local live patch
-  live=$(kubectl --context "$OBSERVE_CONTEXT" -n "$APP_NAMESPACE" get "$app" "$APP_NAME" -o json) || return 1
+  live=$(kubectl --context "$OBSERVE_CONTEXT" -n "$APP_NAMESPACE" \
+    get "$app" "$APP_NAME" -o json) || return 1
   patch=$(jq -ce --arg uid "$APP_UID" --argjson count "$1" '
     select(.metadata.uid==$uid and .metadata.deletionTimestamp==null) |
     [{op:"test",path:"/metadata/uid",value:$uid},

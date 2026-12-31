@@ -120,9 +120,9 @@ kubectl --context "$DIAG_CONTEXT" -n "$APP_NAMESPACE" get deployments,replicaset
       .spec.containers[0].resources==$ds[0].spec.template.spec.containers[0].resources)'
 ```
 
-Expect `true`. For a web workload, [test internal HTTP](quickstart.md#check-the-http-response). If a dependency fails, [diagnose the current request](troubleshooting.md#check-the-current-request).
+Expect `true`. For a web workload, test the actual port and path from a trusted client. For the sample, [test internal HTTP](quickstart.md#check-the-http-response). If a dependency fails, [diagnose the current request](troubleshooting.md#check-the-current-request).
 
-On first Start, the Operator verifies absence and creates the workload. After an applied stop it checks the latest template and matching ReplicaSet at zero before restoring the positive count.
+On first Start, the Operator verifies absence and creates the workload. After an applied stop it checks the latest template and matching ReplicaSet at zero before restoring the positive count. If this was the tutorial sample, [return to cleanup](quickstart.md#clean-up-this-application).
 
 ## Identify an existing instance
 
@@ -223,7 +223,8 @@ confirmed() {
         .status==(if $i=="running" then "False" else "True" end)))
   ' >/dev/null
 }
-request=$(jq -ce '{uid:.metadata.uid,generation:.metadata.generation,intent:.spec.intent}' <<<"$result")
+request=$(jq -ce '{uid:.metadata.uid,generation:.metadata.generation,
+  intent:.spec.intent}' <<<"$result")
 for attempt in {1..60}; do
   status=$(current)
   jq -e --argjson expected "$request" '.control==$expected' \
