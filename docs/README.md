@@ -1,6 +1,6 @@
 # PaaS Engine documentation
 
-Run an existing image on Kubernetes. The Operator manages the rollout and reports readiness. A separate control lets your administrator stop the workload without losing its configuration.
+Run an existing image on Kubernetes. The Operator manages the rollout and reports readiness. An Application describes the workload. A separate ApplicationControl lets an authorized management identity stop it without losing its configuration.
 
 > [!IMPORTANT]
 > Use a disposable cluster with trusted administrators. The evaluation requires protected admission and separate permissions for configuration and lifecycle changes.
@@ -24,7 +24,7 @@ Run an existing image on Kubernetes. The Operator manages the rollout and report
 
 ## Operate a workload
 
-- [Provision, stop and start an instance](guides/en/administration.md) using the authorized identities.
+- [Provision, stop and start an instance](guides/en/administration.md) with a trusted provisioner and an authorized management identity.
 - [Diagnose a failed rollout](guides/en/troubleshooting.md) or investigate a missing response.
 
 - [Check for a retained control](guides/en/quickstart.md#check-for-a-retained-control) after deleting an Application. Ask an administrator to review any orphan.

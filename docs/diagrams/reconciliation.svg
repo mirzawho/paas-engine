@@ -1,9 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="312" height="360" viewBox="0 0 312 360" role="img" aria-labelledby="title description">
   <title id="title">A running Application on Kubernetes</title>
   <desc id="description">Both records reach the API. The Operator reads them, reconciles the Deployment and optional Service, observes Kubernetes resources and reports status to the Application.</desc>
-  <rect width="312" height="360" rx="9" fill="#f3f8fc"/>
+  <rect width="312" height="360" rx="9" fill="#d8e6f4"/>
   <g font-family="Arial, sans-serif" font-size="14" text-anchor="middle" fill="#153452">
-    <g fill="#e0efff" stroke="#32638a">
+    <g fill="#dcecff" stroke="#32638a">
       <rect x="6" y="9" width="145" height="49" rx="6"/>
       <rect x="161" y="9" width="145" height="49" rx="6"/>
       <rect x="46" y="86" width="220" height="35" rx="6"/>
@@ -23,12 +23,12 @@
     <text x="233" y="48">May it run?</text>
     <text x="156" y="109" font-weight="bold">Kubernetes API</text>
     <text x="156" y="169" font-weight="bold">Operator</text>
-    <text x="156" y="187">Reconcile and report status</text>
+    <text x="156" y="187">Reconcile owned resources</text>
     <text x="156" y="245" font-weight="bold">Deployment</text>
     <text x="156" y="263">Service when a port is set</text>
     <text x="156" y="321" font-weight="bold">Kubernetes</text>
     <text x="156" y="339">Roll out Pods, route traffic</text>
-    <text x="13" y="137" transform="rotate(-90 13 137)">Status</text>
-    <text x="302" y="250" transform="rotate(-90 302 250)">Observe</text>
+    <text x="49" y="138" font-size="12">Status</text>
+    <text x="258" y="290" font-size="12">Observe</text>
   </g>
 </svg>

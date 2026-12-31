@@ -6,7 +6,7 @@
 
 PaaS Engine lets developers run an existing container image on Kubernetes from a short manifest. Platform teams can control when it runs. The Operator turns those two decisions into Kubernetes resources and reports what happened.
 
-The [evaluation candidate](../guides/en/installation.md) runs one container per replica. It supports resource requests and limits, positive replica counts, optional HTTP probes, an internal Service and protected Stop and Start. The [Alpha specification](yellow-paper.md) covers a wider design.
+The [evaluation candidate](../guides/en/installation.md) runs one container per replica. It supports resource requests and limits, positive replica counts, optional HTTP probes, an internal Service and protected Stop and Start. See [supported fields](yellow-paper.md#baseline-api-coverage) for this candidate and the [Alpha specification](yellow-paper.md) for the wider design.
 
 ## The deployment problem
 
@@ -35,14 +35,10 @@ An **Application** describes what to run. A trusted provisioner creates it and b
 
 The API server checks permissions and calls the admission webhook. The Operator reads both records and compares the authorized request with the resources it owns. This repeated process is **reconciliation**. Kubernetes rolls out the Pods and routes internal traffic. The Operator observes progress and writes the result to Application status.
 
-| Participant | Responsibility |
-| --- | --- |
-| Trusted platform administrator | Provision a Project namespace, choose policy and grant scoped access. |
-| Trusted provisioner | Create the Application and bind an ApplicationControl to its Kubernetes UID. |
-| Configuration writer | Change permitted fields such as the image or replica count. |
-| Management identity | Request Start or Stop on an authorized control. |
-| Operator | Reconcile owned resources and write the Application's observed status. |
-| Kubernetes | Store records, enforce access, schedule Pods, manage rollouts and route Service traffic. |
+- **Trusted platform administrator** · Prepare the namespace, choose policy and grant scoped access.
+- **Trusted provisioner** · Create the Application and its control.
+- **Configuration writer** · Change permitted fields such as the image or replica count.
+- **Authorized management identity** · Request Start or Stop on a named control.
 
 Core is planned to own Projects, customer authentication, business authorization, namespace provisioning and secret provisioning. Until then, a trusted administrator handles provisioning. The Operator can reconcile stored intent without a live connection to Core. See the [resource ownership matrix](yellow-paper.md#component-and-resource-ownership).
 
@@ -56,13 +52,13 @@ The Alpha design also covers replacement updates, private registry references, e
 
 ## Starting and stopping an Application
 
-An administrator can stop an unhealthy workload. The control records the authorized request. An existing workload drains before the Operator reports Stopped.
+An authorized management identity can stop an unhealthy workload. The control records the authorized request. An existing workload drains before the Operator reports Stopped.
 
 ![An authorized Stop leads to drain and observed termination. A later Start checks the latest target at zero before restoring capacity.](../diagrams/lifecycle.svg)
 
 A missing or invalid control blocks activation and growth. The Operator leaves existing capacity in place while the administrator checks the last authorized decision.
 
-When an administrator requests Stop, the Operator scales an existing owned Deployment to zero even if the application is unhealthy. It checks the Deployment and owned ReplicaSets and waits until all owned Pods, including terminating ones, are gone before reporting Stopped. An initially stopped Application creates no workload. The requested replica count and configuration remain. A required Service keeps its identity. Temporary Pod data can disappear. Kubernetes observations cannot guarantee physical process exit on an unreachable node.
+When that identity requests Stop, the Operator scales an existing owned Deployment to zero even if the application is unhealthy. It checks the Deployment and owned ReplicaSets and waits until all owned Pods, including terminating ones, are gone before reporting Stopped. An initially stopped Application creates no workload. The requested replica count and configuration remain. A required Service keeps its identity. Temporary Pod data can disappear. Kubernetes observations cannot guarantee physical process exit on an unreachable node.
 
 An author can change the image or resources while stopped. On Start, the Operator verifies the latest target at zero before restoring the requested count. Readiness refers to both the current Application generation and the control UID and generation. See the [administration guide](../guides/en/administration.md) for the procedure.
 
