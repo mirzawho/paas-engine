@@ -89,13 +89,40 @@ if [[ -n ${INSTALL_FILE:-} ]]; then
   cmp "$INSTALL_FILE" ../../scripts/candidates/s02/install.yaml
   k get crd -o json | jq -e 'all(.items[]; .spec.group != "cert-manager.io" and .spec.group != "monitoring.coreos.com")'
   echo 'No optional certificate or monitoring CRDs present'
+  # Exercise the public download in an empty directory. Compare both files
+  # with the reviewed checkout before invoking the standalone executable.
+  bundle_module=$PWD
+  export TMPDIR="$dir"
+  umask 077
+  work=$(mktemp -d "${TMPDIR:-/tmp}/paas-install.XXXXXXXX")
+  cd "$work"
+  installer=$PWD/install.sh
+  source_id=c0771e9dceb370fd9ab86d411f93c2f76a259a89c2d5b98646b780dadb128ec3
+  url="https://raw.githubusercontent.com/mirzawho/paas-engine/$source_id"
+  fetch() {
+    local status
+    status=$(curl -q --proto '=https' --fail --silent --show-error \
+      --max-time 60 --max-filesize 1048576 --output "$2" \
+      --write-out '%{http_code}' "$url/$1")
+    test "$status" = 200
+    test "$(openssl dgst -sha256 -r "$2" | cut -d' ' -f1)" = "$3"
+  }
+  fetch scripts/install.sh "$installer" \
+    d55e6c196591207a0440ad6ec122bac38d04d91e01845f835251b448a021f2ef
+  fetch modules/operator/config/samples/application_minimal.yaml application.yaml \
+    8db49accfeb4028e01b840ad14306c9aada8c353d030754a7df0583b0816fb19
+  echo 'Installer and sample verified'
+  cmp "$installer" "$bundle_module/../../scripts/install.sh"
+  cmp application.yaml "$bundle_module/config/samples/application_minimal.yaml"
+  admission_sample=$PWD/application.yaml
+  cd "$bundle_module"
   # Use only the sandbox created by this job. Compare the selected server
   # and CA with kind's own config before passing its identity to the installer.
   smoke_install() {
     local target=$1 trust=$2 record=$dir/$1-record
     local config=$KUBECONFIG context=kind-$1
     local -a client=(kubectl --kubeconfig "$config" --context "$context")
-    local -a args=(--context "$context" --confirm-disposable --record "$record")
+    local -a args
     local uid file
     test "$("${client[@]}" config current-context)" = "$context"
     kind get kubeconfig --name "$target" >"$dir/expected-config"
@@ -105,9 +132,15 @@ if [[ -n ${INSTALL_FILE:-} ]]; then
     done
     cmp "$config.endpoint" "$dir/expected-config.endpoint"
     uid=$("${client[@]}" get namespace kube-system -o jsonpath='{.metadata.uid}')
-    args+=(--cluster-uid "$uid")
-    if [[ $trust == supplied ]]; then args+=(--admission-dir "$dir/trust"); else args+=(--dev-local-ca); fi
-    local installer=../../scripts/install.sh
+    local INSTALL_CONTEXT=$context CLUSTER_UID=$uid INSTALL_RECORD=$record ADMISSION_DIR=$dir/trust
+    local APP_NAMESPACE=project-demo
+    if [[ $trust == supplied ]]; then
+      args=(--context "$INSTALL_CONTEXT" --confirm-disposable
+            --record "$INSTALL_RECORD" --cluster-uid "$CLUSTER_UID" --admission-dir "$ADMISSION_DIR")
+    else
+      args=(--context "$INSTALL_CONTEXT" --confirm-disposable
+            --record "$INSTALL_RECORD" --cluster-uid "$CLUSTER_UID" --dev-local-ca)
+    fi
     cp "$config" "$dir/unmodified"
     if bash "$installer" --context "missing-$target" --cluster-uid "$uid" --confirm-disposable \
       --record "$record" --dev-local-ca >"$dir/error" 2>&1; then exit 1; fi
@@ -121,6 +154,31 @@ if [[ -n ${INSTALL_FILE:-} ]]; then
     test -z "$("${client[@]}" get namespace "$ns" --ignore-not-found -o name)"
     bash "$installer" "${args[@]}"
     cp "$record" "$dir/first-record"
+    # Confirm the live output of the guide's manager/readiness checks.
+    (
+      kubectl --context "$INSTALL_CONTEXT" -n paas-engine-system \
+        rollout status deployment/paas-engine-operator --timeout=180s
+      kubectl --context "$INSTALL_CONTEXT" -n paas-engine-system get pods \
+        -l app.kubernetes.io/name=paas-engine-operator -o json |
+        jq -e '.items | select(length==1) | .[0] |
+          select(.status.containerStatuses[0].ready and .metadata.deletionTimestamp==null) |
+          {account:.spec.serviceAccountName,image:.spec.containers[0].image,
+           runtime:.status.containerStatuses[0].imageID}'
+      kubectl --context "$INSTALL_CONTEXT" get validatingwebhookconfiguration \
+        paas-engine-webhook -o json |
+        jq -e '.webhooks | select(length==1) | .[0] |
+          select(.failurePolicy=="Fail") | {failurePolicy,service:.clientConfig.service}'
+      registration=$(kubectl --context "$INSTALL_CONTEXT" get \
+        validatingwebhookconfiguration paas-engine-webhook -o json)
+      jq -e '.webhooks[0] | {rules,failurePolicy,service:.clientConfig.service}' \
+        <<<"$registration"
+      ca=$(jq -er '.webhooks[0].clientConfig.caBundle' <<<"$registration" |
+        openssl base64 -A -d | openssl dgst -sha256 -r | cut -d' ' -f1)
+      test "$ca" = "$(jq -er .caSHA256 "$INSTALL_RECORD")"
+    ) >"$dir/status"
+    grep -q 'paas-engine-operator' "$dir/status"
+    grep -q 'paas-engine-webhook' "$dir/status"
+    echo "Installer $trust: manager and registration checks passed"
     snapshot() {
       "${client[@]}" -n "$ns" get deployment "$manager" -o jsonpath='{.metadata.uid} {.metadata.generation}'
       "${client[@]}" -n "$ns" get pod -l app.kubernetes.io/name="$manager" -o json |
@@ -171,10 +229,30 @@ if [[ -n ${INSTALL_FILE:-} ]]; then
       --as-group="system:serviceaccounts:$ns" --as-group=system:authenticated)
     "${client[@]}" -n "$ns" auth can-i get applicationcontrols.paas.mhmirzaei.ir "${operator[@]}" --quiet
     test "$("${client[@]}" -n "$ns" auth can-i get secrets "${operator[@]}" || true)" = no
-    if "${client[@]}" -n project-demo create --dry-run=server -f config/samples/application_minimal.yaml 2>"$dir/denied"; then
+    if "${client[@]}" -n project-demo create --dry-run=server -f "$admission_sample" 2>"$dir/denied"; then
       exit 1
     fi
     grep -q 'writer role required' "$dir/denied"
+    (
+      sa=system:serviceaccount:paas-engine-system:paas-engine-operator
+      operator() {
+        kubectl --context "$INSTALL_CONTEXT" auth can-i --as="$sa" \
+          --as-group=system:serviceaccounts \
+          --as-group=system:serviceaccounts:paas-engine-system \
+          --as-group=system:authenticated "$@"
+      }
+      operator create deployments.apps -n "$APP_NAMESPACE"
+      operator get applicationcontrols.paas.mhmirzaei.ir -n paas-engine-system
+      denied() {
+        local answer
+        if answer=$(operator "$@"); then return 1; fi
+        test "$answer" = no
+        echo no
+      }
+      denied patch applicationcontrols.paas.mhmirzaei.ir -n paas-engine-system
+      denied get secrets -n paas-engine-system
+    ) >"$dir/access"
+    printf 'yes\nyes\nno\nno\n' | cmp - "$dir/access"
     echo "Installer $trust: verified admission denial and scoped Operator authorization"
   }
 
@@ -285,7 +363,11 @@ export TEST_CONTEXT="kind-$cluster" TEST_DISPOSABLE=true OPERATOR_IMAGE="$IMAGE"
        /^\x60\x60\x60$/ { inside=0; next }
        inside { print > (dir "/step-" block) }
        END { if (block != 8 || inside) exit 1 }' dir="$dir" "$guide"
-  cp config/samples/application_minimal.yaml "$dir/application.yaml"
+  if [[ -n ${INSTALL_FILE:-} ]]; then
+    cp "$admission_sample" "$dir/application.yaml"
+  else
+    cp config/samples/application_minimal.yaml "$dir/application.yaml"
+  fi
   cp "$KUBECONFIG" "$dir/administration-config"
   export KUBECONFIG="$dir/administration-config"
   cd "$dir"
@@ -298,6 +380,17 @@ export TEST_CONTEXT="kind-$cluster" TEST_DISPOSABLE=true OPERATOR_IMAGE="$IMAGE"
   DIAG_CONTEXT="kind-$cluster"
   APP_NAMESPACE=project-demo APP_NAME=web INITIAL_INTENT=stopped
   kubectl --context "$PROVISION_CONTEXT" -n "$APP_NAMESPACE" create --dry-run=server -f application.yaml
+  if [[ -n ${INSTALL_FILE:-} ]]; then
+    INSTALL_CONTEXT="kind-$cluster"
+    if kubectl --context "$INSTALL_CONTEXT" -n "$APP_NAMESPACE" \
+      create --dry-run=server -f application.yaml 2>denied.log; then
+      exit 1
+    fi
+    grep -F 'writer role required' denied.log
+    kubectl --context "$PROVISION_CONTEXT" -n "$APP_NAMESPACE" \
+      create --dry-run=server -f application.yaml
+    echo 'Installer guide: denied and authorized server dry-runs passed'
+  fi
   echo 'Provisioner dry-run passed after protected registration'
   source ./step-1
   k create role fixture-guide --verb=get,patch --resource=applicationcontrols.paas.mhmirzaei.ir --resource-name="$CONTROL_NAME"
@@ -321,6 +414,46 @@ export TEST_CONTEXT="kind-$cluster" TEST_DISPOSABLE=true OPERATOR_IMAGE="$IMAGE"
   }
   control_uid=$CONTROL_UID
   verify_guide 1 False True
+  if [[ -n ${INSTALL_FILE:-} ]]; then
+    result=$bound
+    source "$dir/step-6"
+    source "$dir/step-7"
+    before=$(kubectl --context "$OBSERVE_CONTEXT" -n "$APP_NAMESPACE" \
+      get "$app" "$APP_NAME" -o json)
+    patch=$(jq -ce --arg uid "$APP_UID" '
+      select(.metadata.uid==$uid and .metadata.deletionTimestamp==null) |
+      [{op:"test",path:"/metadata/uid",value:$uid},
+       {op:"test",path:"/metadata/resourceVersion",value:.metadata.resourceVersion},
+       {op:"add",path:"/spec/replicas",value:2}]' <<<"$before")
+    kubectl --context "$OBSERVE_CONTEXT" -n "$APP_NAMESPACE" \
+      patch "$app" "$APP_NAME" --type=json --patch "$patch"
+    for attempt in {1..60}; do
+      status=$(current)
+      if jq -e '.generation==2 and .replicas==2' <<<"$status" >/dev/null &&
+        confirmed "$request" <<<"$status"; then break; fi
+      sleep 5
+    done
+    jq -e '.generation==2 and .replicas==2' <<<"$status" >/dev/null
+    confirmed "$request" <<<"$status"
+    before=$(kubectl --context "$OBSERVE_CONTEXT" -n "$APP_NAMESPACE" \
+      get "$app" "$APP_NAME" -o json)
+    patch=$(jq -ce --arg uid "$APP_UID" '
+      select(.metadata.uid==$uid and .spec.replicas==2) |
+      [{op:"test",path:"/metadata/uid",value:$uid},
+       {op:"test",path:"/metadata/resourceVersion",value:.metadata.resourceVersion},
+       {op:"replace",path:"/spec/replicas",value:0}]' <<<"$before")
+    if kubectl --context "$OBSERVE_CONTEXT" -n "$APP_NAMESPACE" \
+      patch "$app" "$APP_NAME" --type=json --patch "$patch" --dry-run=server \
+      2>rejected.log; then exit 1; fi
+    grep -F 'replicas' rejected.log
+    kubectl --context "$OBSERVE_CONTEXT" -n "$APP_NAMESPACE" \
+      get "$app" "$APP_NAME" -o json |
+      jq -e --argjson before "$before" '
+        .metadata.uid==$before.metadata.uid and
+        .metadata.generation==$before.metadata.generation and .spec==$before.spec'
+    verify_guide 1 False True
+    echo 'Installer guide: denied replica update preserved the stored Application'
+  fi
   for intent in running stopped stopped; do
     source ./step-4
     source ./step-5
@@ -388,7 +521,7 @@ export TEST_CONTEXT="kind-$cluster" TEST_DISPOSABLE=true OPERATOR_IMAGE="$IMAGE"
     workload_snapshot >"$dir/running"
     source_record="$dir/$cluster-record"
     cp "$source_record" "$dir/running-record"
-    bash "$module/../../scripts/install.sh" --context "kind-$cluster" \
+    bash "$installer" --context "kind-$cluster" \
       --cluster-uid "$(k get namespace kube-system -o jsonpath='{.metadata.uid}')" \
       --confirm-disposable --record "$source_record" --dev-local-ca
     cmp "$source_record" "$dir/running-record"

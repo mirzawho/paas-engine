@@ -1,232 +1,278 @@
-# Install the Operator baseline
+# Install the Operator for evaluation
 
-Use this guide to install the **S02 candidate** on a fresh, disposable Kubernetes cluster. You’ll finish with a ready Operator and proof that the API server accepts an authorized Application and rejects an unauthorized one.
+Use a **trusted administrator** account on a dedicated disposable cluster. You’ll install the Operator, verify protected admission and check access before letting anyone deploy an Application.
 
-The [installation run](https://github.com/mirzawho/paas-engine/actions/runs/52799095340) tested single-node kind clusters running Kubernetes 1.37.0 on Linux amd64 and arm64. This is a manual installation for evaluation. The convenience installer and final release are future work.
+[Prepare](#prepare-the-cluster) · [Download](#get-the-bundle) · [Install](#install-in-order) · [Verify access](#verify-access) · [Repeat](#repeat-the-installation) · [Recover](#recover-safely)
 
-[Prepare the cluster](#prepare-the-cluster) · [Get the bundle](#get-the-bundle) · [Install](#install-in-order) · [Verify access](#verify-access) · [Recover](#recover-safely)
+Use the [pinned installer source](https://raw.githubusercontent.com/mirzawho/paas-engine/c0771e9dceb370fd9ab86d411f93c2f76a259a89c2d5b98646b780dadb128ec3/scripts/install.sh) with an explicit context, independently verified cluster UID and one trust mode. The [candidate record](../../papers/appendices/releases.md#fixed-evaluation-snapshot) identifies the bundle and image. There’s no need to clone the repository, build the Operator, log in to GitHub or install cert-manager.
 
 ## Prepare the cluster
 
-Use a trusted cluster administrator account. Keep Project writers disabled until all checks pass. The bundle installs two custom resource definitions (CRDs), a manager and its permissions. Without the admission webhook, the CRDs alone cannot enforce the writing rules.
+Use a fresh single-node kind cluster running Kubernetes 1.37.0 on Linux amd64 or arm64. Use Bash 5, kubectl 1.37, jq 1.6+, OpenSSL 3, curl 8 and standard shell tools. Copy complete commands. Long lines scroll horizontally.
 
-- Use Bash, kubectl, jq, OpenSSL with `verify -verify_hostname`, curl and standard shell utilities. Keep loopback port 19443 free.
-- Allow the nodes to pull the pinned image from GHCR. The API server needs a route to the admission Service on port 443, which forwards to the manager on 9443. Allow the manager to reach the API server. No local build, cert-manager or monitoring CRDs are needed.
-- Allow the administrator to create and update the bundle resources, manage the serving Secret and webhook registration, read Pods and EndpointSlices, and forward a Pod port. Arrange separate test identities for provisioning and configuration. Use a trusted administrator with impersonation permission for the ServiceAccount checks.
-- Use a clean target or the same installation with the same trust. Check existing cluster-scoped objects and `paas-engine-system` against the bundle. Stop on any foreign resource or uncertain ownership.
-
-Set `INSTALL_CONTEXT` to the approved disposable context in your protected kubeconfig. Run the following in your Bash session. Compare the endpoint, cluster CA and identity with your trusted inventory. Check the server version and node readiness. Stop if anything differs.
+1. **Prepare access.** Use static client certificate or token credentials in a protected kubeconfig with a trusted HTTPS endpoint and an explicit CA. Keep the original current context.
+2. **Isolate writers.** Revoke ordinary access and coordinate exclusive administration through verification. The administrator needs read and create permissions for the bundle, Secret and registration, watch and inspection access, port-forwarding and permission to impersonate the Operator and its groups.
+3. **Check connectivity.** Nodes need public GHCR access. Confirm independently that the API server can reach the webhook Service on port 443, which forwards to the manager on 9443. The manager must reach the API server. Stop if you cannot establish this route.
+4. **Plan access checks.** Arrange separate provisioner, configuration writer and management test identities for `project-demo`. See [role requirements](administration.md#before-you-begin). The administrator needs Application create access without the provisioner group to test denial. Grant scoped test access only after registration.
+5. **Identify the cluster.** In a dedicated Bash session, set `INSTALL_CONTEXT` to the approved context and `CLUSTER_UID` to the expected `kube-system` namespace UID from trusted inventory. Do not derive the expected UID from the target you’re about to check. Compare the endpoint, CA fingerprint, administrator identity and namespace UID below with that inventory.
 
 ```sh
-export INSTALL_CONTEXT=your-disposable-context
-kubectl --context "$INSTALL_CONTEXT" config view --minify -o jsonpath='{.clusters[0].cluster.server}{"\n"}'
-kubectl --context "$INSTALL_CONTEXT" config view --minify --flatten --raw \
+kubectl --context "$INSTALL_CONTEXT" config view --minify \
+  -o jsonpath='{.clusters[0].cluster.server}{"\n"}'
+kubectl --context "$INSTALL_CONTEXT" config view --minify --raw --flatten \
   -o jsonpath='{.clusters[0].cluster.certificate-authority-data}' |
-  openssl base64 -d -A | openssl x509 -noout -fingerprint -sha256
+  openssl base64 -A -d | openssl dgst -sha256
 kubectl --context "$INSTALL_CONTEXT" auth whoami
+kubectl --context "$INSTALL_CONTEXT" get namespace kube-system \
+  -o jsonpath='{.metadata.uid}{"\n"}'
 kubectl --context "$INSTALL_CONTEXT" version
 kubectl --context "$INSTALL_CONTEXT" get nodes
 ```
 
-The fingerprint command selects only the public CA from the kubeconfig. For a CA bundle, compare the full set of trusted certificates with your inventory. Never paste a raw kubeconfig, tokens or keys into a report.
+Compare the SHA-256 of the entire decoded CA bundle with the approved bytes. A fingerprint of just the first certificate is insufficient. For a fresh kind cluster, use the independently saved creation record, including its endpoint, CA and namespace UID. Confirm the API server can reach the Service network under the cluster’s routing and policy. A successful port-forward alone cannot prove that route. Keep raw kubeconfigs and credentials private.
+
+Expect one Ready Linux node and the specified Kubernetes version. Stop on any mismatch. Set `INSTALL_RECORD` to a new absolute file path in an administrator-owned directory with mode `0700` outside the cluster. Keep this record for repeats.
 
 ### Why the webhook needs a certificate
 
-Before storing an Application or ApplicationControl create or update, Kubernetes asks the webhook to check the request. The API server uses TLS to verify that it reached the intended webhook. This connection protects admission. It has no effect on application HTTPS.
+![The API server checks permissions and authenticates the admission webhook before accepting a write](../../diagrams/admission-trust.svg)
 
-As administrator, generate and protect the serving private key under your site’s key policy. Send a certificate signing request to your trusted issuer, keeping the key private. The issuer supplies the signed certificate and public CA bundle. Store all three files in a protected directory outside the bundle and set `ADMISSION_DIR` to its absolute path.
-
-| File | Purpose |
-| --- | --- |
-| `tls.crt` | Serving certificate for `paas-engine-webhook.paas-engine-system.svc`, including required intermediates. |
-| `tls.key` | Matching private key. Keep it out of source control, logs and the bundle. |
-| `ca.crt` | Public trust bundle for the serving certificate. The API server receives this bundle in the webhook registration. |
-
-The installation step below puts the files in a protected Secret for the manager. Keep the issuing CA’s private key separate.
+The API server asks the Operator’s admission webhook to check Application and ApplicationControl creates and updates, including patches. Kubernetes permissions separately restrict deletion and status writes. The API server uses the registered public CA to verify that the webhook serves the expected certificate. A rejected request or unavailable webhook blocks covered writes. This trust protects the admission connection. It is separate from application HTTPS.
 
 ## Get the bundle
 
-Sign in to GitHub with repository read access. Download [artifact 18259119679](https://github.com/mirzawho/paas-engine/actions/runs/52799095340/artifacts/18259119679) from run **52799095340**, attempt 1. It contains one file, `install.yaml`, from revision `038cb1a70a9587f49d6cbd0513fdde480d3db8225d5d22bdf2b3f2a533968ef9`.
+[Prepare the target](#prepare-the-cluster) first. Download the executable and a small admission test manifest in a fresh private directory. **Verify the expected hashes independently** against your trusted copy of the [reviewed candidate record](../../papers/appendices/releases.md#fixed-evaluation-snapshot). The download alone cannot establish its own authenticity.
 
-The [image metadata](https://github.com/mirzawho/paas-engine/actions/runs/52782599394/artifacts/18255334127) identifies the `dev` build from `b389d3d5203b94748758db5dfb1c67d8f9bdf37736c26a63886a2ef631ee86f6`.
-
-Both the bundle and the image metadata are retained for 30 days. GitHub lists January 29, 2027 as the expiry date for both. If the bundle is unavailable, stop and request a reviewed copy. Do not substitute a file from a branch.
-
-The image reference below pins the multi-platform index. The checksum covers the extracted file, not the ZIP archive.
-
-From the directory containing the extracted file, set these values. Replace the certificate directory with your own. Compare the printed SHA-256 with `INSTALL_SHA256` before proceeding.
+Keep the same Bash session. Stop on any unexpected result.
 
 ```sh
-export INSTALL_FILE="$PWD/install.yaml"
-export INSTALL_SHA256=b70f13c64574e3bc521439e534bce4abe84016878459fcf45938012a5553d667
-export INSTALL_IMAGE=ghcr.io/mirzawho/paas-engine-operator@sha256:0be5cb0baf0d26daa2e8721d0ea7c58d1328ffb66c31a40c44aaee425a7f0774
-export ADMISSION_DIR=/path/to/private/admission
-openssl dgst -sha256 -r "$INSTALL_FILE"
+set -euo pipefail
+umask 077
+work=$(mktemp -d "${TMPDIR:-/tmp}/paas-install.XXXXXXXX")
+cd "$work"
+installer=$PWD/install.sh
+source_id=c0771e9dceb370fd9ab86d411f93c2f76a259a89c2d5b98646b780dadb128ec3
+url="https://raw.githubusercontent.com/mirzawho/paas-engine/$source_id"
+fetch() {
+  local status
+  status=$(curl -q --proto '=https' --fail --silent --show-error \
+    --max-time 60 --max-filesize 1048576 --output "$2" \
+    --write-out '%{http_code}' "$url/$1")
+  test "$status" = 200
+  test "$(openssl dgst -sha256 -r "$2" | cut -d' ' -f1)" = "$3"
+}
+fetch scripts/install.sh "$installer" \
+  d55e6c196591207a0440ad6ec122bac38d04d91e01845f835251b448a021f2ef
+fetch modules/operator/config/samples/application_minimal.yaml application.yaml \
+  8db49accfeb4028e01b840ad14306c9aada8c353d030754a7df0583b0816fb19
+echo 'Installer and sample verified'
 ```
+
+Expect `Installer and sample verified`. The script fetches the fixed bundle and its provenance over HTTPS and checks both SHA-256 values before any cluster mutation. The [reviewed snapshot](../../papers/appendices/releases.md#fixed-evaluation-snapshot) is independent of expiring CI artifacts.
 
 ## Install in order
 
-Copy the entire Bash block below to a local file named `install-baseline.bash`. Run `bash install-baseline.bash` in the session with the five exported values. Stop on any error and keep writers disabled.
+**Choose one trust mode.** The dry run checks the inputs, target, permissions, inventory and supplied certificates. It makes no resource writes. Actual serving, image pull, readiness and admission checks come later.
 
-1. Check the checksum, image, certificate and permissions. Create the namespace first so the API server can dry-run namespaced resources.
-2. Apply the bundle and supply the serving Secret. The registration is still inactive data in a ConfigMap.
-3. Check the running manager and its Service endpoint. The Service publishes not-ready addresses during bootstrap. The local port-forward checks serving TLS, not admission from the API server.
-4. Register the webhook with the public CA and `failurePolicy: Fail`. Only now wait for readiness. Waiting earlier would deadlock because readiness requires the live registration.
+### Generate evaluation trust
 
-```bash
-set -euo pipefail
-: "${INSTALL_CONTEXT:?}" "${INSTALL_FILE:?}" "${INSTALL_SHA256:?}" "${INSTALL_IMAGE:?}" "${ADMISSION_DIR:?}"
-ns=paas-engine-system
-manager=paas-engine-operator
-dns=paas-engine-webhook.$ns.svc
-k() { kubectl --context "$INSTALL_CONTEXT" -n "$ns" "$@"; }
-apply() { k apply --server-side --field-manager=paas-engine-install "$@"; }
-test "$(openssl dgst -sha256 -r "$INSTALL_FILE" | cut -d' ' -f1)" = "$INSTALL_SHA256"
-[[ $INSTALL_IMAGE =~ ^ghcr.io/mirzawho/paas-engine-operator@sha256:[0-9a-f]{64}$ ]]
-openssl verify -CAfile "$ADMISSION_DIR/ca.crt" -untrusted "$ADMISSION_DIR/tls.crt" \
-  -verify_hostname "$dns" "$ADMISSION_DIR/tls.crt"
-test "$(openssl x509 -in "$ADMISSION_DIR/tls.crt" -pubkey -noout)" = \
-  "$(openssl pkey -in "$ADMISSION_DIR/tls.key" -pubout)"
-test "$(k auth can-i create validatingwebhookconfigurations.admissionregistration.k8s.io)" = yes
-test "$(k auth can-i create pods --subresource=portforward)" = yes
-documents=$(k create --dry-run=client -f "$INSTALL_FILE" -o json | jq -s '
-  [.[] | if .kind == "List" then .items[] else . end]')
-jq -e --arg image "$INSTALL_IMAGE" '
-  length == 11 and ([.[] | select(.kind=="Deployment") |
-    .spec.template.spec.containers[0].image] == [$image]) and
-  all(.[]; .kind != "Secret" and .kind != "ValidatingWebhookConfiguration")
-' <<<"$documents" >/dev/null
-jq -ce '.[] | select(.kind=="Namespace" and .metadata.name=="paas-engine-system")' \
-  <<<"$documents" | apply -f -
-apply --dry-run=server -f "$INSTALL_FILE"
-apply -f "$INSTALL_FILE"
-k wait --for=condition=Established --timeout=90s \
-  crd/applications.paas.mhmirzaei.ir crd/applicationcontrols.paas.mhmirzaei.ir
-ca=$(openssl base64 -A -in "$ADMISSION_DIR/ca.crt")
-secret=paas-engine-webhook-tls
-if [[ -z $(k get secret "$secret" --ignore-not-found -o name) ]]; then
-  k create secret generic "$secret" --from-file="tls.crt=$ADMISSION_DIR/tls.crt" \
-    --from-file="tls.key=$ADMISSION_DIR/tls.key" --from-file="ca.crt=$ADMISSION_DIR/ca.crt"
-fi
-test "$(k get secret "$secret" -o 'jsonpath={.data.ca\.crt}')" = "$ca"
-selector=app.kubernetes.io/name=$manager
-for attempt in {1..60}; do
-  pod=$(k get pods -l "$selector" -o json | jq -r '
-    [.items[] | select(.metadata.deletionTimestamp==null)] |
-    if length==1 then .[0].metadata.name else "" end')
-  if [[ -n $pod ]]; then break; fi
-  sleep 1
-done
-test -n "$pod"
-k wait --for=jsonpath='{.status.phase}'=Running "pod/$pod" --timeout=120s
-uid=$(k get "pod/$pod" -o jsonpath='{.metadata.uid}')
-for attempt in {1..30}; do
-  if k get endpointslices -l kubernetes.io/service-name=paas-engine-webhook -o json |
-    jq -e --arg uid "$uid" 'any(.items[].endpoints[]; .targetRef.uid==$uid and .conditions.ready==true)' >/dev/null; then
-    break
-  fi
-  sleep 1
-done
-k get endpointslices -l kubernetes.io/service-name=paas-engine-webhook -o json |
-  jq -e --arg uid "$uid" 'any(.items[].endpoints[]; .targetRef.uid==$uid and .conditions.ready==true)' >/dev/null
-kubectl --context "$INSTALL_CONTEXT" -n "$ns" port-forward --address 127.0.0.1 "pod/$pod" 19443:9443 >/dev/null &
-forward=$!
-trap 'kill "$forward" 2>/dev/null || true' EXIT
-curl -sS --retry 20 --retry-connrefused --retry-delay 1 --max-time 4 \
-  --cacert "$ADMISSION_DIR/ca.crt" --noproxy '*' --resolve "$dns:19443:127.0.0.1" \
-  "https://$dns:19443/validate" -o /dev/null
-kill "$forward"
-trap - EXIT
-registration=$(jq -ce --arg ca "$ca" '
-  .[] | select(.kind=="ConfigMap" and .metadata.name=="paas-engine-admission") |
-  .data["registration.json"] | fromjson |
-  select(.kind=="ValidatingWebhookConfiguration" and .metadata.name=="paas-engine-webhook"
-    and (.webhooks|length)==1 and .webhooks[0].failurePolicy=="Fail") |
-  .webhooks[0].clientConfig.caBundle=$ca' <<<"$documents")
-resource=validatingwebhookconfiguration/paas-engine-webhook
-if [[ -z $(k get "$resource" --ignore-not-found -o name) ]]; then
-  printf '%s\n' "$registration" | k create --dry-run=server -f -
-  printf '%s\n' "$registration" | k create -f -
-fi
-k get "$resource" -o json | jq -e --argjson policy "$registration" '
-  [.webhooks[] | del(.matchPolicy, .objectSelector, .namespaceSelector)] == $policy.webhooks and
-  all(.webhooks[]; (.matchPolicy=="Equivalent" or .matchPolicy=="Exact") and
-    (.objectSelector // {})=={} and (.namespaceSelector // {})=={})
-' >/dev/null
-k rollout status "deployment/$manager" --timeout=120s
-k get "pod/$pod" -o json | jq -e --arg image "$INSTALL_IMAGE" '
-  .spec.serviceAccountName=="paas-engine-operator" and .spec.containers[0].image==$image and
-  .status.containerStatuses[0].ready==true and (.status.containerStatuses[0].imageID|length)>0'
+On a fresh disposable cluster, explicitly choose `--dev-local-ca`. This creates a dedicated CA valid for 30 days and a serving certificate valid for 14 days. The installer discards the issuer key after signing. It cannot renew the certificate.
+
+```sh
+args=(--context "$INSTALL_CONTEXT" --confirm-disposable
+      --record "$INSTALL_RECORD" --cluster-uid "$CLUSTER_UID" --dev-local-ca)
+bash "$installer" "${args[@]}" --dry-run
 ```
+
+### Use administrator-supplied trust
+
+For an existing trusted issuer, set `ADMISSION_DIR` to an absolute, private directory. Use one PEM per file. Put the public CA (`CA:TRUE`) in `ca.crt`, its directly issued server certificate (`CA:FALSE`) in `tls.crt` and the matching unencrypted private key in `tls.key`. Keep the issuer key elsewhere. Use mode `0700` on the directory and `0600` on the regular files. Avoid symlinks.
+
+The issuing CA must allow certificate signing. The leaf must support server authentication and have the exact DNS name `paas-engine-webhook.paas-engine-system.svc` as its sole subject alternative name. Both certificates need more than 24 hours of validity remaining.
+
+```sh
+args=(--context "$INSTALL_CONTEXT" --confirm-disposable
+      --record "$INSTALL_RECORD" --cluster-uid "$CLUSTER_UID" --admission-dir "$ADMISSION_DIR")
+bash "$installer" "${args[@]}" --dry-run
+```
+
+### Run the verified installer
+
+Look for `Read-only plan` and the expected context, cluster identity, image and trust mode. The `--confirm-disposable` flag confirms that you verified isolation and the API-server route. The script cannot establish those facts for you.
+
+With the same arguments and writers isolated, run the installer without `--dry-run`.
+
+```sh
+bash "$installer" "${args[@]}"
+```
+
+![The installer checks the target, creates prerequisites, checks serving, registers admission and waits for readiness. The administrator then verifies access.](../../diagrams/installation-order.svg)
+
+1. The installer creates the namespace, two custom resource definitions (CRDs), scoped permissions and the Service. It stores the serving pair in a protected Secret and starts the manager.
+2. A local port-forward checks the serving certificate and endpoint. The API server uses a different route. The manager needs a matching registration before it can report ready.
+3. The installer registers the webhook with `failurePolicy: Fail`, waits for rollout and checks the actual image. It stores object identities and trust fingerprints in the private record.
+4. **Verify access** before enabling writers. A ready manager alone cannot establish that the API server enforces the policy.
+
+Expect `Manager ready` and `Bootstrap complete (fresh). Access verification pending.` The default wait is 180 seconds. Use `--timeout` with 10–600 seconds to adjust bounded waits. `bash "$installer" --help` shows the interface. Exit 2 indicates invalid usage. Exit 1 means stop and [investigate](#recover-safely). Exit 0 means the selected operation succeeded, including a read-only plan if requested.
 
 ## Verify access
 
-The script ends with a ready manager Pod, the pinned image, a nonempty runtime image ID and the `paas-engine-operator` ServiceAccount. A successful TLS handshake alone cannot prove that Kubernetes can reach the webhook or that authorization works.
+**Check the manager.** Compare the account, image, runtime digest and webhook against the [candidate identity](../../papers/appendices/releases.md#identity-and-evidence) and the [admission policy](../../papers/yellow-paper.md#baseline-admission-installation).
 
-**Check permissions.** Have the administrator prepare an empty, authorized test Project namespace named `project-demo`. Use the administrator context to check the installed identity. The first two answers must be `yes`, the last two `no`. A denied permission returns a nonzero exit code. Distinguish a real `no` from a failed impersonation request. Compare the full [cluster role](../../../modules/operator/config/rbac/role.yaml) and [system role](../../../modules/operator/config/rbac/system/role.yaml) with their live bindings.
+```sh
+kubectl --context "$INSTALL_CONTEXT" -n paas-engine-system \
+  rollout status deployment/paas-engine-operator --timeout=180s
+kubectl --context "$INSTALL_CONTEXT" -n paas-engine-system get pods \
+  -l app.kubernetes.io/name=paas-engine-operator -o json |
+  jq -e '.items | select(length==1) | .[0] |
+    select(.status.containerStatuses[0].ready and .metadata.deletionTimestamp==null) |
+    {account:.spec.serviceAccountName,image:.spec.containers[0].image,
+     runtime:.status.containerStatuses[0].imageID}'
+kubectl --context "$INSTALL_CONTEXT" get validatingwebhookconfiguration \
+  paas-engine-webhook -o json |
+  jq -e '.webhooks | select(length==1) | .[0] |
+    select(.failurePolicy=="Fail") | {failurePolicy,service:.clientConfig.service}'
+```
+
+Expect `paas-engine-operator`, the pinned image, a matching index, platform or configuration digest and a fail-closed registration for `paas-engine-webhook` in `paas-engine-system`. Check the live rules, CA and Service path against the reviewed policy. The installer verifies the registration against the pinned template and serving CA. To inspect the rules and check the entire registered CA against the administrator's record, run the following read-only checks.
+
+```sh
+registration=$(kubectl --context "$INSTALL_CONTEXT" get \
+  validatingwebhookconfiguration paas-engine-webhook -o json)
+jq -e '.webhooks[0] | {rules,failurePolicy,service:.clientConfig.service}' \
+  <<<"$registration"
+ca=$(jq -er '.webhooks[0].clientConfig.caBundle' <<<"$registration" |
+  openssl base64 -A -d | openssl dgst -sha256 -r | cut -d' ' -f1)
+test "$ca" = "$(jq -er .caSHA256 "$INSTALL_RECORD")"
+```
+
+Expect the reviewed create and update rules for Applications and controls, path `/validate`, port 443 and the matching CA hash. Stop on a different policy or trust fingerprint.
+
+**Check permissions.** As administrator, prepare an empty Project namespace under the approved project policies. For a fresh evaluation, use `project-demo`. On repeat, isolate a separate empty test namespace and preserve existing workloads. Use a fresh private directory and the verified download step again. Set `APP_NAMESPACE` to the authorized test namespace. If it differs from `project-demo`, change only the namespace in that private `application.yaml`. Use that same file and value for all dry runs, provisioning and cleanup. Never replace an existing Application. Compare the live bindings with the [cluster role](../../../modules/operator/config/rbac/role.yaml) and [system role](../../../modules/operator/config/rbac/system/role.yaml). Use the actual ServiceAccount groups. The checks expect two grants and two denials. A real denial returns a nonzero exit status.
 
 ```sh
 sa=system:serviceaccount:paas-engine-system:paas-engine-operator
-kubectl --context "$INSTALL_CONTEXT" auth can-i --as="$sa" create deployments.apps -n project-demo
-kubectl --context "$INSTALL_CONTEXT" auth can-i --as="$sa" get applicationcontrols.paas.mhmirzaei.ir -n paas-engine-system
-kubectl --context "$INSTALL_CONTEXT" auth can-i --as="$sa" patch applicationcontrols.paas.mhmirzaei.ir -n paas-engine-system
-kubectl --context "$INSTALL_CONTEXT" auth can-i --as="$sa" get secrets -n paas-engine-system
+operator() {
+  kubectl --context "$INSTALL_CONTEXT" auth can-i --as="$sa" \
+    --as-group=system:serviceaccounts \
+    --as-group=system:serviceaccounts:paas-engine-system \
+    --as-group=system:authenticated "$@"
+}
+operator create deployments.apps -n "$APP_NAMESPACE"
+operator get applicationcontrols.paas.mhmirzaei.ir -n paas-engine-system
+denied() {
+  local answer
+  if answer=$(operator "$@"); then return 1; fi
+  test "$answer" = no
+  echo no
+}
+denied patch applicationcontrols.paas.mhmirzaei.ir -n paas-engine-system
+denied get secrets -n paas-engine-system
 ```
 
-**Check admission.** Confirm both contexts point to the same verified cluster. The administrator must have create permission but lack the `paas-engine:provisioners` group. Set `PROVISION_CONTEXT` to a different trusted identity with that group and permission to create Applications there. Use the [minimal sample](../../../modules/operator/config/samples/application_minimal.yaml) from the reviewed repository checkout.
+Expect `yes`, `yes`, `no`, `no`. The Operator can create Deployments and read controls. It cannot change control intent or read Secrets. An impersonation error is inconclusive.
 
-From the repository root, run these commands separately. The first must fail with `writer role required`. The second must report a server dry-run creation. A generic RBAC denial, connection error or unexpected success fails the check. Neither request should persist an Application.
+**Check live admission.** Use two independently verified contexts on the same cluster. The administrator needs permission to create Applications but must lack the `paas-engine:provisioners` group. Set `PROVISION_CONTEXT` to a separate provisioner with that group and a scoped create grant. Use the downloaded sample. The first request must be denied by admission. The second must pass.
 
 ```sh
-kubectl --context "$INSTALL_CONTEXT" -n project-demo create --dry-run=server -f modules/operator/config/samples/application_minimal.yaml
-kubectl --context "$PROVISION_CONTEXT" -n project-demo create --dry-run=server -f modules/operator/config/samples/application_minimal.yaml
+if kubectl --context "$INSTALL_CONTEXT" -n "$APP_NAMESPACE" \
+  create --dry-run=server -f application.yaml 2>denied.log; then
+  exit 1
+fi
+grep -F 'writer role required' denied.log
+kubectl --context "$PROVISION_CONTEXT" -n "$APP_NAMESPACE" \
+  create --dry-run=server -f application.yaml
 ```
 
-Check the manager logs for authorization errors. Keep writers disabled until the checks pass and access is scoped to the intended identities. Next, follow [administrative provisioning](administration.md) to create an Application and bind explicit intent to its UID. For a web workload, verify current readiness and an HTTP response through the internal Service.
+Look for `writer role required` followed by a server dry-run creation. Neither should store an Application. A plain RBAC denial or connection error cannot demonstrate webhook enforcement.
+
+Keep ordinary writers isolated. Use separate trusted test identities on a disposable instance. Check these operations against the [admission rules](../../papers/yellow-paper.md#baseline-admission-installation).
+
+- **Provisioner** · Create the Application and bind its UID to a control. Reject a control with the wrong binding.
+- **Configuration writer** · Change a permitted field. Deny creation, deletion and changes to control intent.
+- **Manager** · Patch only the named control's intent. Reject a changed binding or a stale request.
+
+Use [provisioning](administration.md#provision-a-new-instance) in the same private directory with the verified test `APP_NAMESPACE`, `APP_NAME=web` and approved `INITIAL_INTENT=stopped`. The provisioning block sets `app` and records `APP_UID`. Set `MANAGE_CONTEXT` to the verified management identity. Grant it get and patch only on the returned control name. Set `OBSERVE_CONTEXT` to the verified configuration writer with get and patch access. Use `result=$bound` and [verify the initial stop](administration.md#verify-the-result).
+
+With the same instance stopped, change its requested capacity to two. The [initial stop check](administration.md#verify-the-result) defines `current`, `confirmed` and `request` in the same shell. Wait for the Operator to observe the new generation before testing rejection. Otherwise the status update can change the resource version during the test. Expect a replica validation error. Compare the UID, generation and configuration with the original read.
+
+```sh
+before=$(kubectl --context "$OBSERVE_CONTEXT" -n "$APP_NAMESPACE" \
+  get "$app" "$APP_NAME" -o json)
+patch=$(jq -ce --arg uid "$APP_UID" '
+  select(.metadata.uid==$uid and .metadata.deletionTimestamp==null) |
+  [{op:"test",path:"/metadata/uid",value:$uid},
+   {op:"test",path:"/metadata/resourceVersion",value:.metadata.resourceVersion},
+   {op:"add",path:"/spec/replicas",value:2}]' <<<"$before")
+kubectl --context "$OBSERVE_CONTEXT" -n "$APP_NAMESPACE" \
+  patch "$app" "$APP_NAME" --type=json --patch "$patch"
+for attempt in {1..60}; do
+  status=$(current)
+  if jq -e '.generation==2 and .replicas==2' <<<"$status" >/dev/null &&
+    confirmed "$request" <<<"$status"; then break; fi
+  sleep 5
+done
+jq -e '.generation==2 and .replicas==2' <<<"$status" >/dev/null
+confirmed "$request" <<<"$status"
+before=$(kubectl --context "$OBSERVE_CONTEXT" -n "$APP_NAMESPACE" \
+  get "$app" "$APP_NAME" -o json)
+patch=$(jq -ce --arg uid "$APP_UID" '
+  select(.metadata.uid==$uid and .spec.replicas==2) |
+  [{op:"test",path:"/metadata/uid",value:$uid},
+   {op:"test",path:"/metadata/resourceVersion",value:.metadata.resourceVersion},
+   {op:"replace",path:"/spec/replicas",value:0}]' <<<"$before")
+if kubectl --context "$OBSERVE_CONTEXT" -n "$APP_NAMESPACE" \
+  patch "$app" "$APP_NAME" --type=json --patch "$patch" --dry-run=server \
+  2>rejected.log; then exit 1; fi
+grep -F 'replicas' rejected.log
+kubectl --context "$OBSERVE_CONTEXT" -n "$APP_NAMESPACE" \
+  get "$app" "$APP_NAME" -o json |
+  jq -e --argjson before "$before" '
+    .metadata.uid==$before.metadata.uid and
+    .metadata.generation==$before.metadata.generation and .spec==$before.spec'
+```
+
+A conflict or permission denial cannot establish replica validation. [Verify the current stop](administration.md#verify-the-result) again. With authorized management, check [identity](administration.md#identify-an-existing-instance), [submit a conditional request](administration.md#submit-a-conditional-request) and [verify the result](administration.md#verify-the-result). Check that the writer lacks control access and that a management request with a stale resource version fails.
+
+Set `DIAG_CONTEXT` to the authorized diagnostic reader with workload and Service access. [Delete the test instance](administration.md#delete-safely) and verify dependent cleanup. Then check for a [retained control](quickstart.md#check-for-a-retained-control) and use guarded administrator cleanup if needed. Revoke temporary grants before enabling verified scoped access.
+
+Next, [deploy your first application](quickstart.md) with a trusted provisioner. The tutorial includes its own manifest and checks HTTP through the internal Service.
 
 ## Repeat the installation
 
-Use the same verified bundle, context and certificates. Before and after running `bash install-baseline.bash` again, compare the 11 object UIDs, manager generation, Pod UID and restart count. The Secret and webhook must also retain their identities. A repeat should not trigger a rollout. Recheck readiness and admission.
+Repeat only a proven complete installation. Keep writers isolated and use the same verified context, trust mode and original record. For supplied trust, use the same files. Record the manager identity before and after.
 
 ```sh
-kubectl --context "$INSTALL_CONTEXT" get -f "$INSTALL_FILE" -o custom-columns=KIND:.kind,NAME:.metadata.name,UID:.metadata.uid
-kubectl --context "$INSTALL_CONTEXT" -n paas-engine-system get deployment paas-engine-operator -o custom-columns=GENERATION:.metadata.generation
-kubectl --context "$INSTALL_CONTEXT" -n paas-engine-system get pods -l app.kubernetes.io/name=paas-engine-operator -o custom-columns=UID:.metadata.uid,RESTARTS:.status.containerStatuses[0].restartCount
-kubectl --context "$INSTALL_CONTEXT" -n paas-engine-system get secret paas-engine-webhook-tls -o jsonpath='{.metadata.uid}{"\n"}'
-kubectl --context "$INSTALL_CONTEXT" get validatingwebhookconfiguration paas-engine-webhook -o jsonpath='{.metadata.uid}{"\n"}'
+kubectl --context "$INSTALL_CONTEXT" -n paas-engine-system \
+  get deployment paas-engine-operator \
+  -o custom-columns=UID:.metadata.uid,GENERATION:.metadata.generation
+kubectl --context "$INSTALL_CONTEXT" -n paas-engine-system get pods \
+  -l app.kubernetes.io/name=paas-engine-operator \
+  -o 'custom-columns=UID:.metadata.uid,RESTARTS:.status.containerStatuses[0].restartCount'
 ```
+
+Run `bash "$installer" "${args[@]}"` again. Expect `Bootstrap complete (repeat)`. The installer verifies all 11 bundle objects, the Secret and webhook, including the original UIDs and trust fingerprints. The manager generation, Pod UID and restart count should remain unchanged. Check any existing workload and [verify access again](#verify-access).
 
 ## Recover safely
 
-| Symptom | What to check before retrying |
-| --- | --- |
-| Missing tool, forbidden operation or unknown context | Check the tool versions, cluster identity and exact permission. Ask the administrator to correct the scoped grant. |
-| Checksum or image mismatch | Check the run, artifact and extracted file. Obtain a verified copy. Never change the expected digest to match a download. |
-| Certificate or hostname failure | Check expiry, DNS identity, chain, key pair and trusted CA. Use the [rotation procedure](../../../modules/operator/config/webhook/README.md) for an existing installation. |
-| Pod pending or image pull failure | Check Pod events, node capacity, architecture and registry access. Confirm the Secret exists without dumping its contents. |
-| TLS works locally but admission times out | Check the Service endpoints, API server route, CA bundle and registration. Restore the trusted serving path with fail-closed enforcement intact. |
-| Manager stays unready | Check the registration first, then cache synchronization, certificate validity and manager logs. A running Pod alone is insufficient. |
+> [!WARNING]
+> On failure, keep writers isolated. Preserve working admission and inspect the target and actual inventory before attempting recovery. Never force an apply, replace trust or retry an uncertain write.
 
-Inspect only the affected resources. Redact diagnostics before sharing them.
+- **Wrong target or missing permission** · Recheck the trusted inventory and the exact grant. Stop on any foreign object or unverifiable identity.
+- **Failed download or digest** · Verify the pinned source and expected hashes. Never change a trusted value to match a download.
+- **Trust mismatch or expiry** · Check issuer, chain, DNS name, validity and key pairing. For expired evaluation trust, use a new authorized disposable target. For supplied trust, see [administrator-managed rotation](../../../modules/operator/config/webhook/README.md). The installer never rotates trust.
+- **Pending Pod or unready manager** · Check scheduling, registry access, registration and cache synchronization. Inspect the relevant Pod events and redacted manager logs.
+- **Local TLS succeeds but admission fails** · Check the API server route, Service endpoints, registration and CA. Restore the trusted serving path with fail-closed enforcement intact.
+- **Interrupted or partial setup** · Verify what exists. A missing record cannot authorize adoption. A partial installation requires administrator recovery or a fresh authorized disposable target.
 
-```sh
-kubectl --context "$INSTALL_CONTEXT" -n paas-engine-system get pods,endpointslices
-kubectl --context "$INSTALL_CONTEXT" -n paas-engine-system get events --sort-by=.lastTimestamp
-kubectl --context "$INSTALL_CONTEXT" -n paas-engine-system logs deployment/paas-engine-operator --tail=40
-```
-
-Never switch to fail-open. **Never run `kubectl delete -f install.yaml` to uninstall.** It would remove shared CRDs and the namespace. Quiesce and revoke writers, preserve the namespace and data, and unregister admission before removing the backend. Follow the [removal policy](../../papers/yellow-paper.md#operational-scope-and-installation).
+**Never use `kubectl delete -f install.yaml` to uninstall.** It would remove shared CRDs and the namespace. Follow the [removal policy](../../papers/yellow-paper.md#operational-scope-and-installation) to isolate writers and unregister admission before removing the backend.
 
 ## Local extensions
 
-Use a verified copy of `install.yaml` or local Kustomize sources. Do not fetch mutable overlays from a branch. Future changes must update the same bundle and its tests. Ingress class, optional application TLS and issuer settings need their own validation, watches and permissions. Multiple managers require verified leader election and high availability. These options are outside the baseline.
+For maintainers, use the verified `install.yaml` or reviewed local Kustomize inputs. Avoid mutable branch overlays. Future routing, application HTTPS, issuer settings, monitoring and multiple managers need separate validation, watches and permissions. The evaluation covers a single manager and internal Services.
 
 ## Manager security
 
-The manager runs as UID and GID 65532 with a read-only root filesystem, no privilege escalation, no added capabilities and the runtime default seccomp profile. Its only configured file path is the admission certificate directory. The serving Secret and projected ServiceAccount credentials mount read-only. The manager needs its own API token. Workload token policy is separate. Protect the Secret and keep credentials out of support artifacts.
+The manager uses a dedicated ServiceAccount, a read-only root filesystem, UID and GID 65532, no privilege escalation and the runtime default seccomp profile. Protect the serving Secret and projected credentials. Restrict access to `/healthz` and `/readyz` on Pod port 8081 and to admission on 9443. These endpoints serve the Operator.
 
-Restrict access to health and readiness on Pod port 8081 and to admission on port 9443. The manifest alone does not isolate the network. Metrics, profiling and a diagnostic listener are unavailable in this baseline. Future metrics require authenticated HTTPS and an authorized reader.
-
-The manager requests 100m CPU and 128 MiB memory, with limits of 500m and 256 MiB. These starting values are independent of Application resources. Use load-test evidence before revising them. They do not guarantee capacity or availability. The 40-second grace period exceeds the default 30-second shutdown timeout. A stalled shutdown fails after that timeout plus one second. Normal shutdown allows up to half a second for the final log.
-
-The disposable fixture checks missing certificate startup failure and read-only mounts. It correlates active Application and control watch IDs with completion after manager shutdown and checks the clean shutdown log. Only the fixture needs administrative access to API server audit metadata. It discards its temporary files. The manager needs neither audit nor metrics access.
+See the [technical installation rules](../../papers/appendices/adr/0004-evaluation-installer.md) for trust and recovery details. The [release installer](https://github.com/mirzawho/paas-engine/issues/69) is future work.

@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="312" height="446" viewBox="0 0 312 446" role="img" aria-labelledby="title description">
+  <title id="title">Order of an evaluation install</title>
+  <desc id="description">The installer verifies the candidate, target and inventory, creates the CRDs and access, starts admission serving, registers the webhook and waits for manager readiness. An administrator verifies actual admission and access before enabling writers.</desc>
+  <rect width="312" height="446" rx="9" fill="#f3f8fc"/>
+  <g font-family="Arial, sans-serif" font-size="14" text-anchor="middle" fill="#153452">
+    <rect x="10" y="10" width="292" height="51" rx="6" fill="#e0efff" stroke="#32638a"/>
+    <text x="156" y="31" font-weight="bold">Verify target and files</text>
+    <text x="156" y="49">Check permissions and inventory</text>
+    <path d="M156 63v18m-5 -6 5 6 5 -6" stroke="#32638a" fill="none" stroke-width="2"/>
+    <rect x="10" y="85" width="292" height="51" rx="6" fill="#ffffff" stroke="#32638a"/>
+    <text x="156" y="106" font-weight="bold">Create prerequisites</text>
+    <text x="156" y="124">Namespace, CRDs, RBAC and Service</text>
+    <path d="M156 138v18m-5 -6 5 6 5 -6" stroke="#32638a" fill="none" stroke-width="2"/>
+    <rect x="10" y="160" width="292" height="51" rx="6" fill="#e0efff" stroke="#32638a"/>
+    <text x="156" y="181" font-weight="bold">Start the manager</text>
+    <text x="156" y="199">Mount serving trust and test HTTPS</text>
+    <path d="M156 213v18m-5 -6 5 6 5 -6" stroke="#32638a" fill="none" stroke-width="2"/>
+    <rect x="10" y="235" width="292" height="51" rx="6" fill="#ffffff" stroke="#32638a"/>
+    <text x="156" y="256" font-weight="bold">Register admission</text>
+    <text x="156" y="274">Require failurePolicy: Fail</text>
+    <path d="M156 288v18m-5 -6 5 6 5 -6" stroke="#32638a" fill="none" stroke-width="2"/>
+    <rect x="10" y="310" width="292" height="51" rx="6" fill="#e0efff" stroke="#32638a"/>
+    <text x="156" y="331" font-weight="bold">Wait for readiness</text>
+    <text x="156" y="349">Confirm the running image</text>
+    <path d="M156 363v18m-5 -6 5 6 5 -6" stroke="#32638a" fill="none" stroke-width="2"/>
+    <rect x="10" y="385" width="292" height="51" rx="6" fill="#ffffff" stroke="#32638a"/>
+    <text x="156" y="406" font-weight="bold">Administrator verifies access</text>
+    <text x="156" y="424">Then enable scoped writers</text>
+  </g>
+</svg>
