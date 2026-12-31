@@ -15,7 +15,7 @@ The [reviewed evaluation installer](https://raw.githubusercontent.com/mirzawho/p
 - `scripts/install.sh` · `d55e6c196591207a0440ad6ec122bac38d04d91e01845f835251b448a021f2ef`
 - `modules/operator/config/samples/application_minimal.yaml` · `8db49accfeb4028e01b840ad14306c9aada8c353d030754a7df0583b0816fb19`
 
-The script verifies the bundle and metadata independently of these two outer checks. Use the immutable links for installation. The Actions artifacts record the original delivery and can expire.
+The script verifies the bundle and metadata independently of these two outer checks. Use the immutable links for installation. The original [image metadata artifact](https://github.com/mirzawho/paas-engine/actions/runs/52782599394/artifacts/18255334127) and [bundle artifact](https://github.com/mirzawho/paas-engine/actions/runs/52799095340/artifacts/18259119679) are historical CI evidence and can expire.
 
 The [generated bundle](https://raw.githubusercontent.com/mirzawho/paas-engine/4f4007e0d03f5a6330bdfaa8d79acb2f1b08f7707b18f12ae0a57d1bf4e479e3/scripts/candidates/s02/install.yaml) and [provenance](https://raw.githubusercontent.com/mirzawho/paas-engine/4f4007e0d03f5a6330bdfaa8d79acb2f1b08f7707b18f12ae0a57d1bf4e479e3/scripts/candidates/s02/candidate.json) preserve the reviewed evaluation candidate beyond the lifetime of the Actions artifacts. The snapshot is a distribution copy. The [bundle generator](../../../scripts/release/build-bundle.sh) and [selected image](../../../modules/operator/config/default/candidate.json) remain authoritative.
 

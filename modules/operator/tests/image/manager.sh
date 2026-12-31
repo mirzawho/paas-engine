@@ -133,6 +133,7 @@ if [[ -n ${INSTALL_FILE:-} ]]; then
     cmp "$config.endpoint" "$dir/expected-config.endpoint"
     uid=$("${client[@]}" get namespace kube-system -o jsonpath='{.metadata.uid}')
     local INSTALL_CONTEXT=$context CLUSTER_UID=$uid INSTALL_RECORD=$record ADMISSION_DIR=$dir/trust
+    local APP_NAMESPACE=project-demo
     if [[ $trust == supplied ]]; then
       args=(--context "$INSTALL_CONTEXT" --confirm-disposable
             --record "$INSTALL_RECORD" --cluster-uid "$CLUSTER_UID" --admission-dir "$ADMISSION_DIR")
@@ -167,6 +168,13 @@ if [[ -n ${INSTALL_FILE:-} ]]; then
         paas-engine-webhook -o json |
         jq -e '.webhooks | select(length==1) | .[0] |
           select(.failurePolicy=="Fail") | {failurePolicy,service:.clientConfig.service}'
+      registration=$(kubectl --context "$INSTALL_CONTEXT" get \
+        validatingwebhookconfiguration paas-engine-webhook -o json)
+      jq -e '.webhooks[0] | {rules,failurePolicy,service:.clientConfig.service}' \
+        <<<"$registration"
+      ca=$(jq -er '.webhooks[0].clientConfig.caBundle' <<<"$registration" |
+        openssl base64 -A -d | openssl dgst -sha256 -r | cut -d' ' -f1)
+      test "$ca" = "$(jq -er .caSHA256 "$INSTALL_RECORD")"
     ) >"$dir/status"
     grep -q 'paas-engine-operator' "$dir/status"
     grep -q 'paas-engine-webhook' "$dir/status"
@@ -233,7 +241,7 @@ if [[ -n ${INSTALL_FILE:-} ]]; then
           --as-group=system:serviceaccounts:paas-engine-system \
           --as-group=system:authenticated "$@"
       }
-      operator create deployments.apps -n project-demo
+      operator create deployments.apps -n "$APP_NAMESPACE"
       operator get applicationcontrols.paas.mhmirzaei.ir -n paas-engine-system
       denied() {
         local answer
@@ -374,12 +382,12 @@ export TEST_CONTEXT="kind-$cluster" TEST_DISPOSABLE=true OPERATOR_IMAGE="$IMAGE"
   kubectl --context "$PROVISION_CONTEXT" -n "$APP_NAMESPACE" create --dry-run=server -f application.yaml
   if [[ -n ${INSTALL_FILE:-} ]]; then
     INSTALL_CONTEXT="kind-$cluster"
-    if kubectl --context "$INSTALL_CONTEXT" -n project-demo \
+    if kubectl --context "$INSTALL_CONTEXT" -n "$APP_NAMESPACE" \
       create --dry-run=server -f application.yaml 2>denied.log; then
       exit 1
     fi
     grep -F 'writer role required' denied.log
-    kubectl --context "$PROVISION_CONTEXT" -n project-demo \
+    kubectl --context "$PROVISION_CONTEXT" -n "$APP_NAMESPACE" \
       create --dry-run=server -f application.yaml
     echo 'Installer guide: denied and authorized server dry-runs passed'
   fi
@@ -406,6 +414,35 @@ export TEST_CONTEXT="kind-$cluster" TEST_DISPOSABLE=true OPERATOR_IMAGE="$IMAGE"
   }
   control_uid=$CONTROL_UID
   verify_guide 1 False True
+  if [[ -n ${INSTALL_FILE:-} ]]; then
+    before=$(kubectl --context "$OBSERVE_CONTEXT" -n "$APP_NAMESPACE" \
+      get "$app" "$APP_NAME" -o json)
+    patch=$(jq -ce --arg uid "$APP_UID" '
+      select(.metadata.uid==$uid and .metadata.deletionTimestamp==null) |
+      [{op:"test",path:"/metadata/uid",value:$uid},
+       {op:"test",path:"/metadata/resourceVersion",value:.metadata.resourceVersion},
+       {op:"add",path:"/spec/replicas",value:2}]' <<<"$before")
+    kubectl --context "$OBSERVE_CONTEXT" -n "$APP_NAMESPACE" \
+      patch "$app" "$APP_NAME" --type=json --patch "$patch"
+    before=$(kubectl --context "$OBSERVE_CONTEXT" -n "$APP_NAMESPACE" \
+      get "$app" "$APP_NAME" -o json)
+    patch=$(jq -ce --arg uid "$APP_UID" '
+      select(.metadata.uid==$uid and .spec.replicas==2) |
+      [{op:"test",path:"/metadata/uid",value:$uid},
+       {op:"test",path:"/metadata/resourceVersion",value:.metadata.resourceVersion},
+       {op:"replace",path:"/spec/replicas",value:0}]' <<<"$before")
+    if kubectl --context "$OBSERVE_CONTEXT" -n "$APP_NAMESPACE" \
+      patch "$app" "$APP_NAME" --type=json --patch "$patch" --dry-run=server \
+      2>rejected.log; then exit 1; fi
+    grep -F 'replicas' rejected.log
+    kubectl --context "$OBSERVE_CONTEXT" -n "$APP_NAMESPACE" \
+      get "$app" "$APP_NAME" -o json |
+      jq -e --argjson before "$before" '
+        .metadata.uid==$before.metadata.uid and
+        .metadata.generation==$before.metadata.generation and .spec==$before.spec'
+    verify_guide 1 False True
+    echo 'Installer guide: denied replica update preserved the stored Application'
+  fi
   for intent in running stopped stopped; do
     source ./step-4
     source ./step-5

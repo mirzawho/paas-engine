@@ -1,22 +1,27 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="312" height="296" viewBox="0 0 312 296" role="img" aria-labelledby="title description">
-  <title id="title">Admission trust</title>
-  <desc id="description">The API server checks Kubernetes permissions and uses the registered CA to authenticate the webhook Service. The webhook checks the write. Rejections and unreachable admission block matching requests.</desc>
-  <rect width="312" height="296" rx="9" fill="#f3f8fc"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="312" height="334" viewBox="0 0 312 334" role="img" aria-labelledby="title description">
+  <title id="title">How admission protects a write</title>
+  <desc id="description">Kubernetes checks the caller’s permissions. The API server verifies the webhook using the registered CA. The webhook checks the request. An allowed request can be stored. A denied request or a failed webhook call prevents the write.</desc>
+  <rect width="312" height="334" rx="9" fill="#f3f8fc"/>
   <g font-family="Arial, sans-serif" font-size="14" text-anchor="middle" fill="#153452">
-    <rect x="10" y="10" width="292" height="51" rx="6" fill="#e0efff" stroke="#32638a"/>
-    <text x="156" y="31" font-weight="bold">Application or control write</text>
+    <rect x="10" y="10" width="292" height="52" rx="6" fill="#e0efff" stroke="#32638a"/>
+    <text x="156" y="31" font-weight="bold">Create or update a record</text>
     <text x="156" y="49">Kubernetes checks permissions</text>
-    <path d="M156 63v18m-5 -6 5 6 5 -6" stroke="#32638a" fill="none" stroke-width="2"/>
-    <rect x="10" y="85" width="292" height="51" rx="6" fill="#ffffff" stroke="#32638a"/>
+    <path d="M156 62v21m-5 -6 5 6 5 -6" stroke="#32638a" fill="none" stroke-width="2"/>
+    <rect x="10" y="85" width="292" height="52" rx="6" fill="#ffffff" stroke="#32638a"/>
     <text x="156" y="106" font-weight="bold">API server calls the webhook</text>
     <text x="156" y="124">Verify its certificate with the CA</text>
-    <path d="M156 138v18m-5 -6 5 6 5 -6" stroke="#32638a" fill="none" stroke-width="2"/>
-    <rect x="10" y="160" width="292" height="51" rx="6" fill="#e0efff" stroke="#32638a"/>
-    <text x="156" y="181" font-weight="bold">Webhook checks the request</text>
-    <text x="156" y="199">Only allowed writes can proceed</text>
-    <path d="M156 213v18m-5 -6 5 6 5 -6" stroke="#32638a" fill="none" stroke-width="2"/>
-    <rect x="10" y="235" width="292" height="51" rx="6" fill="#ffffff" stroke="#32638a"/>
-    <text x="156" y="256" font-weight="bold">Rejection or unavailable webhook</text>
-    <text x="156" y="274">Kubernetes refuses the write</text>
+    <path d="M156 137v21m-5 -6 5 6 5 -6" stroke="#32638a" fill="none" stroke-width="2"/>
+    <rect x="10" y="160" width="292" height="52" rx="6" fill="#e0efff" stroke="#32638a"/>
+    <text x="156" y="181" font-weight="bold">Admission decision</text>
+    <text x="156" y="199">The webhook checks the write</text>
+    <path d="M156 212v15H79v18m-5 -6 5 6 5 -6M156 227h77v18m-5 -6 5 6 5 -6" stroke="#32638a" fill="none" stroke-width="2"/>
+    <rect x="10" y="247" width="138" height="76" rx="6" fill="#ffffff" stroke="#32638a"/>
+    <text x="79" y="269" font-weight="bold">Allowed</text>
+    <text x="79" y="288">Kubernetes can</text>
+    <text x="79" y="306">store the write</text>
+    <rect x="164" y="247" width="138" height="76" rx="6" fill="#ffffff" stroke="#32638a"/>
+    <text x="233" y="269" font-weight="bold">Denied or failed</text>
+    <text x="233" y="288">Kubernetes</text>
+    <text x="233" y="306">blocks the write</text>
   </g>
 </svg>

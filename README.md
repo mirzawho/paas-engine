@@ -10,7 +10,7 @@ Run an existing container image on Kubernetes with a short Application manifest.
 
 ## Try it on a disposable cluster
 
-A trusted administrator can [download and verify the evaluation installer](docs/guides/en/installation.md#get-the-bundle), select a disposable cluster and choose admission trust. Use the guide to check permissions and live admission before provisioning an Application.
+A trusted administrator can [prepare a disposable cluster](docs/guides/en/installation.md#prepare-the-cluster), download and verify the evaluation installer and choose admission trust. Use the guide to check permissions and live admission before provisioning an Application.
 
 The [native evaluation](https://github.com/mirzawho/paas-engine/actions/runs/53036582265) used single-node kind clusters running Kubernetes 1.37.0 on Linux amd64 and arm64. This is a fixed candidate for trusted administrators. The production release is planned separately.
 
