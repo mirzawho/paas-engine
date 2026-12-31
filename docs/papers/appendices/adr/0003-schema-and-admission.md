@@ -27,6 +27,8 @@ The accepted production admission path requires a trusted serving certificate, r
 
 ## Limits
 
+The results below describe the original experiment. Later [S02 workload tests](../../yellow-paper.md#scope-and-validation-limits) exercised the installed baseline separately.
+
 The wire test sent invalid UTF-8 directly in a JSON string. The API server replaced the invalid byte with U+FFFD before admission. The handler rejects malformed UTF-8 when it receives it and rejects NUL in direct environment text. It cannot distinguish an upstream replacement character from a literal one. Strict rejection of malformed transport bytes requires a boundary before Kubernetes decoding. Do not silently reject valid U+FFFD text. Preserve the final text requirement and report this transport limitation.
 
 The experiment covers the fields present in the generated schema. It did not test protected lifecycle control, its authorization boundary or workload stopping and starting. The [lifecycle validation matrix](../../yellow-paper.md#required-lifecycle-validation) separates future API tests from cluster evidence. It does not establish rejection of all unknown metadata or malformed wire encodings. The full example is projected onto those fields for testing by omitting strategy and registrySecret. Registry credentials, strategy, runtime environment resolution, shared-source authorization, workload readiness and lifecycle behavior require separate implementation and tests. The disposable server has no kubelet or controller manager. It provides no evidence of Pod execution, garbage collection, traffic, certificate issuance or production availability.

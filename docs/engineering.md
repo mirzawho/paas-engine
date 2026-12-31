@@ -1,6 +1,6 @@
 # Portable engineering workflow
 
-A normal clone or Git worktree contains the complete reusable setup. Open the repository root in a trusted session. Read [AGENTS.md](../AGENTS.md) first. Use [github-task](../.agents/skills/github-task/SKILL.md) for issue selection and delivery. The four files in .agents/roles are project conventions. Agent Skills use the shared SKILL.md format. No local service, shared checkout or database is required.
+Start with a normal clone or Git worktree. For a first contribution, follow the [local checks](../CONTRIBUTING.md#local-checks). This page explains how agents share the work and how maintainers verify delivery. Open the repository root in a trusted session. Read [AGENTS.md](../AGENTS.md) first. Use [github-task](../.agents/skills/github-task/SKILL.md) for issue selection and delivery. The four files in `.agents/roles` describe the project roles. Agent Skills use the shared SKILL.md format. No local service, shared checkout or database is required.
 
 For writing or translating, use [technical-writing](../.agents/skills/technical-writing/SKILL.md) with the [contribution guide](../CONTRIBUTING.md). Load [readme-writing](../.agents/skills/readme-writing/SKILL.md) only for the root README and its language editions.
 
@@ -26,13 +26,15 @@ GitHub holds task scope, parents, dependencies and lifecycle labels. Git holds h
 
 Use [testing](../.agents/skills/testing/SKILL.md) and [code-review](../.agents/skills/code-review/SKILL.md). Require independent reports for the exact base and head. Record the execution context, coverage, skipped cases and resolved findings. A changed pair requires fresh evidence. An agent report is not a human GitHub approval.
 
+Run `python3 scripts/check-pr.py PR BASE HEAD` from the trusted checkout. Replace `PR` with the pull request number and `BASE` and `HEAD` with the full reviewed commit IDs. Use the helper only for a ready pull request. Verify the applicable authorization before any mutation.
+
 For authorized delivery, recheck the current issue, completed prerequisites, permission to merge, local checks, independent evidence, intended diff, sensitive-data exclusions and any outstanding owner decisions. Inspect the live PR and verify the following using GitHub or the read-only check in scripts/check-pr.py from a trusted checkout.
 
 - Repository 1514228696, same-repository branch, open non-draft PR targeting main, exact base and head, clean mergeability, no outstanding change requests or unresolved threads.
 - Protected main still matches the reviewed base. Require strict checks, enforced administration, no force pushes, deletions or bypass. Verify that the configured required check is Validate product files from GitHub Actions app 15368.
 - Require the matching pull_request run for workflow 471318349 at .github/workflows/ci.yml. Read every page of runs and checks. Reject incomplete or duplicate records. Use the highest workflow run number for that PR and head, and its current attempt. Match the repository, branch, recorded base and head, attempt, check suite, job and check URLs. Ignore superseded runs and checks. Never fall back to an older success when the latest run is pending, cancelled or failed. Reject a run for an earlier base even if the head matches. Compare the head workflow bytes with the trusted SHA-256 in scripts/check-pr.py. Inspect the actual commands, pinned actions and any changed test entry points. Review a changed workflow independently before updating the trusted digest. Require successful checkout, Python setup, Go setup and proposed revision validation. Reject missing, skipped, failed, stale or ambiguous evidence. A cached module or build is not a test result.
 
-The helper verifies remote facts only. It does not authorize work, identify a reviewer or perform merges. Shared owner credentials cannot enforce independent review server-side. Use the expected-head operation in github-task and read back the result. Follow the release skill for separately authorized publication.
+Check any additional task-specific workflows and acceptance evidence separately. The helper verifies remote facts only. It does not authorize work, identify a reviewer or perform merges. Shared owner credentials cannot enforce independent review server-side. Use the expected-head operation in github-task and read back the result. Follow the release skill for separately authorized publication.
 
 ## References
 

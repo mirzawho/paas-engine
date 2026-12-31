@@ -1,5 +1,7 @@
 # Operator candidate images
 
+For the S02 baseline, use the [installation guide](../../guides/en/installation.md) and its reviewed bundle. This page is for maintainers verifying a candidate. The [published image run](https://github.com/mirzawho/paas-engine/actions/runs/52782599394) and [bundle installation run](https://github.com/mirzawho/paas-engine/actions/runs/52799095340) record different steps. The first verifies the image, the second installs that image by digest. Both are candidate evidence.
+
 [Operator image](../../../.github/workflows/operator-image.yml) tests pull requests with read-only repository access. [Publish Operator candidate](../../../.github/workflows/operator-publish.yml) calls the same tests and is triggered only by a protected main push or an explicit dispatch on protected main. Both check the exact checkout. Publication also requires current main and ancestry from the [lifecycle implementation](https://github.com/mirzawho/paas-engine/commit/91f4be0907a3bc7ed026cd688801a6fcfcf2ef2b1bbe50518a84f7bb48240b18). The repository maintainers review and pin action upgrades in a pull request before they reach that workflow.
 
 Keep repository write access limited to trusted maintainers and accept untrusted contributions from forks with read-only tokens. A writer can change workflows on a branch and request token permissions. The default read setting alone cannot restrict a hostile repository writer. Keep fork write tokens disabled.
