@@ -1,50 +1,106 @@
 # Troubleshoot an Application
 
-Start with the current request. A rejected write leaves the previous valid configuration in place. A saved request can still fail during rollout. Check which happened before changing anything.
+Start with what you tried to do. A denied write leaves the previous configuration in place. A saved change can still stall during rollout or drain.
+
+![Check whether Kubernetes saved the change, then verify control, current status, Pods and Service. Follow the first failure.](../../diagrams/diagnosis.svg)
+
+1. **Rejected write** · Check the role, manifest and admission response. If the manager is unavailable, ask an administrator to [check the installation](installation.md#recover-safely).
+2. **Saved change** · Verify the current binding and both generations. For Stop, follow the [drain checks](administration.md#stop-and-verify-drain).
+3. **Running workload** · Check the latest Pods. Only then investigate Service traffic.
 
 ## Check the current request
 
-Use the verified disposable cluster and identities from [administration](administration.md). Set `APP_NAMESPACE`, `APP_NAME`, `APP_UID`, `CONTROL_NAME`, `OBSERVE_CONTEXT` and `MANAGE_CONTEXT` from the trusted record. Use the observer for the Application and the named management grant for the control. Compare UIDs, generations and conditions as described in [Verify the result](administration.md#verify-the-result).
+Use your verified disposable cluster. Set `APP_NAMESPACE`, `APP_NAME`, `APP_UID`, `CONTROL_NAME` and `CONTROL_UID` from trusted inventory. Use `OBSERVE_CONTEXT` for the Application and `MANAGE_CONTEXT` for the named control.
 
 ```sh
-kubectl --context "$OBSERVE_CONTEXT" -n "$APP_NAMESPACE" get applications.paas.mhmirzaei.ir "$APP_NAME" -o json |
-  jq '{uid:.metadata.uid, generation:.metadata.generation, port:.spec.port,
+kubectl --context "$OBSERVE_CONTEXT" -n "$APP_NAMESPACE" \
+  get applications.paas.mhmirzaei.ir "$APP_NAME" -o json |
+  jq '{uid:.metadata.uid, deleting:.metadata.deletionTimestamp, generation:.metadata.generation,
+       replicas:(.spec.replicas // 1), port:.spec.port,
        observed:.status.observedGeneration, control:.status.observedControl,
        conditions:[.status.conditions[]? | {type,status,reason,observedGeneration}]}'
-kubectl --context "$MANAGE_CONTEXT" -n paas-engine-system get applicationcontrols.paas.mhmirzaei.ir "$CONTROL_NAME" -o json |
-  jq '{uid:.metadata.uid, generation:.metadata.generation, ref:.spec.applicationRef, intent:.spec.intent}'
+kubectl --context "$MANAGE_CONTEXT" -n paas-engine-system \
+  get applicationcontrols.paas.mhmirzaei.ir "$CONTROL_NAME" -o json |
+  jq '{uid:.metadata.uid, deleting:.metadata.deletionTimestamp, generation:.metadata.generation,
+       ref:.spec.applicationRef, intent:.spec.intent}'
 ```
 
-Stop on a missing, replaced or deleting object. A missing control is not permission to start. A failed read is not proof of absence.
+Check both UIDs against the record. Compare the control reference with the Application namespace, name and UID. Stop on a missing, replaced or deleting object. A failed read cannot prove absence. For missing intent, follow [control recovery](administration.md#recover-a-missing-or-stale-control).
+
+Compare `observed` with the Application generation. Each condition must refer to that generation. The observed control UID and generation must match the live control. If they differ, follow the latest authorized request.
 
 ## Find the symptom
 
-| Symptom | What to check and what to do |
-| --- | --- |
-| `Forbidden` or `writer role required` | Confirm the context and namespace. Check the Kubernetes grant and the admission group for that operation. Ask the administrator to correct the scoped grant. |
-| Webhook timeout or TLS error | Have the administrator check the Service endpoint, CA, certificate identity and API server route. Keep writers disabled until [admission works](installation.md#recover-safely). |
-| `Progressing` with no workload, or `ControlUnavailable` | Verify the protected record and binding. Ask a trusted provisioner to reconcile the original request. Never create running intent from an empty read. |
-| `OwnershipConflict` | Compare the live controller owner and UID with the Application. Stop on a foreign object or wrong binding. Do not adopt or delete it. |
-| `Unschedulable` or pending Pod | Check events for capacity, quotas or placement constraints. Account for the extra Pod during rollout. Correct the request or arrange capacity. |
-| `ImagePullFailed` | Check the image reference and node access to the registry. Use an available trusted image. A valid reference can still fail to pull. |
-| `CrashLoopBackOff` | Check exit reasons and startup probe failures. Verify the image, command it runs and resource settings. |
-| `Ready=False` during rollout | Inspect the new Pods and probe paths. Check for `Unhealthy` events. A healthy older replica does not certify the new generation. Restore a path the image actually serves. |
-| No Service or HTTP response | A worker without a port needs no Service. With a port, verify the owned ClusterIP Service, named target `app`, ready endpoints, listening port and network policy. Test from inside the cluster. |
-| `DependencyFailed` or `ApplyFailed` | Inspect the manager's access and the owned Deployment and Service. Check rollout progress and events. Correct the cause and verify the latest revision. |
-| Stop or Start stalls | Check for a newer command, terminating descendants, a missing parent or a disconnected node. Do not force-delete Pods or scale the Deployment manually. Follow the [drain and recovery checks](administration.md#verify-the-result). |
+### Kubernetes rejected a write
+
+- **`Forbidden`** · Check the context and namespace. Ask the administrator to verify the resource grant.
+- **`writer role required`** · Check the admission group and the requested operation. The configuration writer cannot start a stopped Application.
+- **Field error** · Check [supported fields](application.md#choose-the-running-capacity). Zero replicas is invalid. To stop, use the protected control.
+- **Webhook timeout or TLS error** · Keep writers isolated. Have an administrator check manager readiness, the webhook Service endpoint, CA, DNS identity and API server route. Preserve fail-closed admission.
+
+### The request was saved
+
+- **`ControlUnavailable`** · Verify the binding. Follow [control recovery](administration.md#recover-a-missing-or-stale-control).
+- **`OwnershipConflict`** · Compare controller UIDs. Leave foreign resources alone.
+- **`DependencyFailed` or `ApplyFailed`** · Check manager permissions and the owned Deployment and Service.
+- **`Progressing`** · Compare the target Deployment generation and new Pods.
+- **`Unschedulable`** · Check quota, capacity and placement. Allow for the extra rollout Pod.
+- **`ImagePullFailed`** · Check the reference and node access to the registry.
+- **`CrashLoopBackOff`** · Check exit reasons, resource limits and startup probes.
+- **`Ready=False`** · Check new Pods for `Unhealthy` events. Restore a path the image actually serves.
+
+For a stalled Stop or Start, check for a newer command, terminating Pods, missing parents or disconnected nodes. Never force-delete Pods or scale the Deployment manually. [Verify the operation](administration.md#verify-the-result) against the latest intent.
 
 ## Inspect the workload
 
-Use a separate authorized diagnostic context, `DIAG_CONTEXT`, with project read access. These commands show candidates for inspection. Labels alone cannot establish ownership. Follow controller references from the Application to the Deployment, ReplicaSets and Pods. Set `POD` to the verified Pod name before checking events.
+Use a trusted diagnostic context, `DIAG_CONTEXT`, with read access to the workloads, Services and events in the Project namespace. Follow controller references from the Application through the Deployment and ReplicaSets to the Pods. Labels alone cannot establish ownership.
 
 ```sh
-kubectl --context "$DIAG_CONTEXT" -n "$APP_NAMESPACE" get deployments,replicasets,services,pods \
-  -o custom-columns=KIND:.kind,NAME:.metadata.name,UID:.metadata.uid,OWNER:.metadata.ownerReferences[0].uid
+kubectl --context "$DIAG_CONTEXT" -n "$APP_NAMESPACE" \
+  get deployments,replicasets,services,pods \
+  -o json | jq -c '.items[] | {kind,name:.metadata.name,uid:.metadata.uid,
+    owner:[.metadata.ownerReferences[]? | select(.controller==true) | .uid]}'
+```
+
+Compare the image, resources and probe paths in the Deployment and owned ReplicaSets. The revision and template help distinguish the target from an old ReplicaSet. Follow its UID to the new Pod.
+
+```sh
+kubectl --context "$DIAG_CONTEXT" -n "$APP_NAMESPACE" get deployments,replicasets -o json |
+  jq -c '.items[] | {name:.metadata.name, uid:.metadata.uid,
+    revision:.metadata.annotations["deployment.kubernetes.io/revision"],
+    container:(.spec.template.spec.containers[0] |
+      {image,resources,startupProbe,readinessProbe})}'
+```
+
+Set `POD` to that verified name and check scheduling, pull and probe events.
+
+```sh
 kubectl --context "$DIAG_CONTEXT" -n "$APP_NAMESPACE" get events \
   --field-selector "involvedObject.kind=Pod,involvedObject.name=$POD" \
   -o custom-columns=REASON:.reason,COUNT:.count
 ```
 
-Inspect event messages privately if necessary. Share only relevant, redacted observations. Exclude credentials, complete objects, Secret contents and private application data.
+Inspect messages privately. Share only redacted observations. Exclude credentials, full objects, Secret contents and private application data.
 
-After correction, recheck the live control and current generation. For a web workload, [repeat the HTTP request](quickstart.md#check-the-http-response). The Operator does not roll back your changes automatically.
+## A ready workload has no HTTP response
+
+1. Check `spec.port`. A worker without a port has no Service. For a web workload, find the ClusterIP Service owned by this Application UID.
+2. Check the port, named target `app` and ready endpoints. Set `SERVICE` to that verified Service name. Use a diagnostic context with EndpointSlice read access.
+
+```sh
+kubectl --context "$DIAG_CONTEXT" -n "$APP_NAMESPACE" get service "$SERVICE" -o json |
+  jq -e --arg uid "$APP_UID" '
+    select(any(.metadata.ownerReferences[]?; .controller==true and .uid==$uid)) |
+    {type:.spec.type,ip:.spec.clusterIP,ports:.spec.ports}'
+kubectl --context "$DIAG_CONTEXT" -n "$APP_NAMESPACE" get endpointslices \
+  -l "kubernetes.io/service-name=$SERVICE" \
+  -o 'custom-columns=NAME:.metadata.name,READY:.endpoints[*].conditions.ready'
+```
+
+3. Verify that the container listens on the declared port and the client can reach it under network policy. Retry the actual port and path. For the tutorial sample, [repeat the internal HTTP request](quickstart.md#check-the-http-response).
+
+## After a correction
+
+Read both records again. Verify the latest generation and the expected conditions before reporting recovery. The Operator does not roll back changes automatically.
+
+After deletion, a retained control can require [guarded administrator cleanup](quickstart.md#check-for-a-retained-control). Never remove an object on an uncertain read.

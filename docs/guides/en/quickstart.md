@@ -1,59 +1,195 @@
-# Run nginx on a disposable cluster
+# Deploy your first application
 
-You’ll run two nginx replicas, check that the Operator has finished the rollout and request the welcome page through an internal Service. The [tested sample](../../../modules/operator/config/samples/application-internal.yaml) uses `nginx:latest` and port 80. It creates no public route.
+Run **two replicas** of a web application, confirm that the current version is ready and request a page through its internal Service. We’ll use nginx because it serves a familiar page. It’s an example container image.
 
-## Before you start
+1. [Prepare the cluster and roles](#prepare-your-cluster-and-roles)
+2. [Define the Application](#define-the-application)
+3. [Provision the sample](#provision-the-sample)
+4. [Check current readiness](#check-current-readiness)
+5. [Check the HTTP response](#check-the-http-response)
+6. [Clean up this Application](#clean-up-this-application)
 
-Use the [installed S02 candidate](installation.md) with admission verified. Ask your administrator for an empty Project namespace named `project-demo` and a trusted client Pod there with curl and network access to the Service. Use Bash, kubectl, jq and OpenSSL. Start from the repository root. Keep the same shell for the steps below.
+## Prepare your cluster and roles
 
-An **Application** describes the image and resources. A separate **ApplicationControl** in `paas-engine-system` binds an explicit running or stopped decision to the Application’s unique Kubernetes ID (UID). A manifest alone cannot start the workload.
+Ask a trusted cluster administrator for a [verified installation](installation.md) on a disposable single-node kind cluster, an empty `project-demo` namespace and a trusted test client Pod there. The client needs curl and network access to the Service. Use IPv4 for this exercise.
 
-Work with your administrator. Each person should use their own authorized context. The examples assume a trusted administrator coordinating the following distinct identities. Never share credentials.
+Use Bash 5, kubectl 1.37, jq and OpenSSL 3. Verify the same API endpoint and CA for each role, then check each identity and grant. Set these variables to the authorized contexts. Each person uses their own credentials.
 
-| Context variable | Access |
-| --- | --- |
-| `PROVISION_CONTEXT` | Trusted provisioner. Create, read and delete the Application and create and read its control. |
-| `OBSERVE_CONTEXT` | Read the Application. The configuration writer can use this context for the optional update exercise. |
-| `MANAGE_CONTEXT` | Read and patch only the named control. The administrator can grant this after provisioning. |
-| `DIAG_CONTEXT` | Inspect workloads and Services. Use only a trusted identity authorized to run curl in the test client Pod. |
+- **`PROVISION_CONTEXT`** · A trusted provisioner creates, reads and deletes this Application and creates and reads its control.
+- **`OBSERVE_CONTEXT`** · Read the Application. The optional exercise requires a configuration writer with patch access.
+- **`MANAGE_CONTEXT`** · Read this one control. The administrator grants access after provisioning.
+- **`DIAG_CONTEXT`** · Read workloads and Services and run curl in the approved test client. Set `CLIENT_POD` to its verified name.
 
-Set each variable to the verified context name for that role. Check the endpoint, CA and identity for each as in [Prepare the cluster](installation.md#prepare-the-cluster). Use the same disposable cluster throughout. If someone else performs a step, pass only the verified names, UIDs and expected revisions.
+Keep the same Bash session for each role. Use a trusted administrator to coordinate the examples. If you split the work, exchange verified names, UIDs, generations and intent through trusted inventory. Each person uses their own credentials. Stop on an unexpected result and check the [failure guide](troubleshooting.md) before continuing.
 
-## Provision the sample
+## Define the Application
 
-The commands below create a private working directory so that `application.yaml` cannot overwrite an existing manifest. The server dry-run checks the sample with your provisioner’s credentials. It should report creation without storing the object.
+An **Application** describes what to run. Here, each replica requests one tenth of a CPU and 64 MiB of memory. Port 80 asks for an internal ClusterIP Service. The [sample manifest](../../../modules/operator/config/samples/application-internal.yaml) uses `nginx:latest` for this exercise. Use a trusted digest for reproducible deployments.
+
+Create a fresh working directory and write `application.yaml`. The authorized initial intent is `running`. It belongs to a separate control.
 
 ```sh
 set -euo pipefail
+umask 077
 APP_NAMESPACE=project-demo
 APP_NAME=internal-web
 INITIAL_INTENT=running
 work=$(mktemp -d)
-cp modules/operator/config/samples/application-internal.yaml "$work/application.yaml"
 cd "$work"
-kubectl --context "$PROVISION_CONTEXT" -n "$APP_NAMESPACE" create --dry-run=server -f application.yaml
+cat >application.yaml <<'YAML'
+apiVersion: paas.mhmirzaei.ir/v1alpha1
+kind: Application
+metadata:
+  name: internal-web
+  namespace: project-demo
+spec:
+  image: nginx:latest
+  replicas: 2
+  port: 80
+  resources:
+    requests:
+      cpu: 100m
+      memory: 64Mi
+    limits:
+      cpu: 250m
+      memory: 128Mi
+YAML
 ```
 
-Now run [Provision a new instance](administration.md#provision-a-new-instance) in this shell. The provisioner creates the Application, reads its UID and creates the matching control with `running` intent. Record the Application UID, control name, control UID and generation. If either create fails, follow the recovery instructions there before retrying.
+Check the file before submitting it. No resources have been created yet.
+
+## Provision the sample
+
+The **provisioner** checks the manifest with a server dry run, creates the Application and reads its Kubernetes UID. An **ApplicationControl** in `paas-engine-system` ties the authorized decision to that exact instance. Until the matching running control exists, the Operator cannot start the workload.
+
+```sh
+set -euo pipefail
+: "${PROVISION_CONTEXT:?}" "${APP_NAMESPACE:?}" "${APP_NAME:?}"
+case "${INITIAL_INTENT:?}" in running|stopped) ;; *) exit 1 ;; esac
+app=applications.paas.mhmirzaei.ir
+resource=applicationcontrols.paas.mhmirzaei.ir
+provision() { kubectl --context "$PROVISION_CONTEXT" -n "$APP_NAMESPACE" "$@"; }
+system() { kubectl --context "$PROVISION_CONTEXT" -n paas-engine-system "$@"; }
+check_app() {
+  jq -ser --arg ns "$APP_NAMESPACE" --arg name "$APP_NAME" '
+    select(length == 1) | .[0] |
+    select(.kind=="Application" and .metadata.namespace==$ns and
+           .metadata.name==$name and .metadata.deletionTimestamp==null) |
+    .metadata.uid | strings | select(length>0)'
+}
+register_control() {
+  : "${APP_UID:?}"
+  case "${INITIAL_INTENT:?}" in running|stopped) ;; *) exit 1 ;; esac
+  live_uid=$(provision get "$app" "$APP_NAME" -o json | check_app)
+  test "$live_uid" = "$APP_UID"
+  hash=$(printf '%s' "$APP_UID" | openssl dgst -sha256 -r)
+  digest=${hash%% *}
+  test "${#digest}" -eq 64
+  CONTROL_NAME="app-${digest:0:32}.${digest:32}"
+  existing=$(system get "$resource" "$CONTROL_NAME" --ignore-not-found -o name)
+  test -z "$existing"
+  control=$(jq -n --arg ns "$APP_NAMESPACE" --arg name "$APP_NAME" --arg uid "$APP_UID" \
+    --arg control "$CONTROL_NAME" --arg intent "$INITIAL_INTENT" '
+    {apiVersion:"paas.mhmirzaei.ir/v1alpha1",kind:"ApplicationControl",
+     metadata:{namespace:"paas-engine-system",name:$control},
+     spec:{applicationRef:{namespace:$ns,name:$name,uid:$uid},intent:$intent}}')
+  check_control() {
+    jq -ser --argjson expected "$control" '
+      select(length==1) | .[0] | select(.kind==$expected.kind and .spec==$expected.spec and
+        .metadata.name==$expected.metadata.name and .metadata.namespace==$expected.metadata.namespace and
+        .metadata.deletionTimestamp==null) | .metadata.uid | strings | select(length>0)'
+  }
+  CONTROL_UID=$(printf '%s\n' "$control" | system create -f - -o json | check_control)
+  bound=$(system get "$resource" "$CONTROL_NAME" -o json)
+  test "$(check_control <<<"$bound")" = "$CONTROL_UID"
+  printf 'Application UID %s\nControl %s UID %s\n' "$APP_UID" "$CONTROL_NAME" "$CONTROL_UID"
+  jq -ce '{generation:.metadata.generation,intent:.spec.intent}' <<<"$bound"
+}
+provision create --dry-run=server -f application.yaml -o json |
+  jq -se --arg ns "$APP_NAMESPACE" --arg name "$APP_NAME" '
+    length==1 and (.[0] | .kind=="Application" and .metadata.name==$name and
+      .metadata.namespace==$ns)' >/dev/null
+APP_UID=$(provision create -f application.yaml -o json | check_app)
+register_control
+```
+
+Expect two distinct UIDs and a control name. Store these values and the initial intent and generation from `bound` in trusted inventory. The administrator can now grant the management identity read access to this control alone. If people split the steps, each uses their own context. Have the observer and manager [read their records separately](troubleshooting.md#check-the-current-request) and compare the same revisions and conditions below. The combined commands assume a trusted administrator coordinating the distinct contexts. For separate reads, use the recorded intent and generation in place of `bound` and compare the Application status to the manager's live control. Do not exchange kubeconfigs.
+
+> [!IMPORTANT]
+> If a create fails or its response is lost, check both objects against the trusted record. Never recreate a control from a failed read. Follow [recovery](administration.md#recover-a-missing-or-stale-control) before proceeding.
 
 ## Check current readiness
 
-Run [Identify an existing instance](administration.md#identify-an-existing-instance) to check both objects. For this new instance the control should have `running` intent. Run [Verify the result](administration.md#verify-the-result) and compare both revisions. Wait for `Ready=True` and `Stopped=False` for the current Application generation and control UID and generation. Allow up to five minutes for the first pull and rollout, then [investigate](troubleshooting.md) if it has not converged.
-
-The sample requests two replicas. Check the Pods and the Service. The selector below helps locate the Pods. Use the current status and the live control to confirm readiness.
+A Ready column can describe an earlier request. Read the live control and Application. Compare the two independent generations and the control UID. The check below waits up to five minutes for the Operator to report both conditions for this request. For separate reads, require `status.observedGeneration` and both condition generations to match the Application generation. Match `status.observedControl` to the live control UID and generation. Check that the authorized command still says `running`.
 
 ```sh
-kubectl --context "$DIAG_CONTEXT" -n "$APP_NAMESPACE" get pods \
-  -l "paas.mhmirzaei.ir/application-uid=$APP_UID"
+current() {
+  : "${OBSERVE_CONTEXT:?}" "${MANAGE_CONTEXT:?}"
+  local control app
+  control=$(kubectl --context "$MANAGE_CONTEXT" -n paas-engine-system \
+    get applicationcontrols.paas.mhmirzaei.ir "$CONTROL_NAME" -o json) || return 1
+  app=$(kubectl --context "$OBSERVE_CONTEXT" -n "$APP_NAMESPACE" \
+    get applications.paas.mhmirzaei.ir "$APP_NAME" -o json) || return 1
+  jq -ce --argjson c "$control" --arg ns "$APP_NAMESPACE" \
+    --arg name "$APP_NAME" \
+    --arg uid "$APP_UID" --arg id "$CONTROL_UID" --arg control "$CONTROL_NAME" '
+    select(.kind=="Application" and .metadata.name==$name and .metadata.namespace==$ns and
+      .metadata.uid==$uid and .metadata.deletionTimestamp==null and
+      $c.kind=="ApplicationControl" and $c.metadata.name==$control and
+      $c.metadata.namespace=="paas-engine-system" and $c.metadata.uid==$id and
+      $c.metadata.deletionTimestamp==null and
+      $c.spec.applicationRef=={namespace:$ns,name:$name,uid:$uid} and
+      ($c.spec.intent=="running" or $c.spec.intent=="stopped")) |
+    {uid:.metadata.uid, generation:.metadata.generation, replicas:(.spec.replicas // 1),
+     control:{uid:$c.metadata.uid,generation:$c.metadata.generation,intent:$c.spec.intent},
+     observedGeneration:.status.observedGeneration,
+     observedControl:.status.observedControl,conditions:.status.conditions}
+  ' <<<"$app"
+}
+current
+confirmed() {
+  jq -e --argjson request "$1" '
+    .control==$request and .observedGeneration==.generation and
+    .observedControl==(.control | {uid,generation}) and
+    (.generation as $g | .control.intent as $i |
+      any(.conditions[]?; .type=="Ready" and .observedGeneration==$g and
+        .status==(if $i=="running" then "True" else "False" end)) and
+      any(.conditions[]?; .type=="Stopped" and .observedGeneration==$g and
+        .status==(if $i=="running" then "False" else "True" end)))
+  ' >/dev/null
+}
+request=$(jq -ce '{uid:.metadata.uid,generation:.metadata.generation,
+  intent:.spec.intent}' <<<"$bound")
+for attempt in {1..60}; do
+  status=$(current)
+  jq -e --argjson expected "$request" '.control==$expected' \
+    <<<"$status" >/dev/null
+  if confirmed "$request" <<<"$status"; then break; fi
+  sleep 5
+done
+if ! confirmed "$request" <<<"$status"; then
+  echo 'Pending. Inspect the current request before proceeding.' >&2
+  exit 1
+fi
+jq -e '.generation==1 and .replicas==2' <<<"$status" >/dev/null
+printf '%s\n' 'Ready=True, Stopped=False' 'replicas=2'
 ```
 
-Expect two ready Pods. An older Pod or a stale Ready column cannot confirm the current revision. This sample has no HTTP readiness probe, so test the response directly.
+Expected result
+
+```text
+Ready=True, Stopped=False
+replicas=2
+```
+
+If the check stops, compare the latest intent and generations before retrying. A newer command, pending Pod or failed image pull needs [investigation](troubleshooting.md#check-the-current-request).
 
 ## Check the HTTP response
 
-Set `CLIENT_POD` to the administrator’s verified test client in `project-demo`. Find the one ClusterIP Service controlled by this Application UID. Use its address from inside the cluster. This example assumes an IPv4 cluster.
+With the diagnostic identity, find the Service owned by this Application UID. Request the page from the test client inside the cluster. The sample has no HTTP readiness probe, so check the response directly.
 
 ```sh
+: "${DIAG_CONTEXT:?}" "${CLIENT_POD:?}"
 service=$(kubectl --context "$DIAG_CONTEXT" -n "$APP_NAMESPACE" get services -o json |
   jq -er --arg uid "$APP_UID" --arg name "$APP_NAME" '
     [.items[] | select(.metadata.deletionTimestamp == null and
@@ -67,42 +203,42 @@ kubectl --context "$DIAG_CONTEXT" -n "$APP_NAMESPACE" exec "$CLIENT_POD" -- \
   curl -fsS --max-time 5 "http://$service:80/"
 ```
 
-Look for **Welcome to nginx!** in the response. If the request fails, [check the Service and ready endpoints](troubleshooting.md#find-the-symptom). A port-forward to a Pod would bypass the Service.
+Look for **Welcome to nginx!** in the response. If it fails, [check the Service and ready endpoints](troubleshooting.md#a-ready-workload-has-no-http-response). A direct Pod connection would bypass the Service.
 
-## Try a change
-
-Before cleanup, you can [stop and start the workload](administration.md#submit-a-conditional-request) with the management identity. A configuration writer can change the requested capacity while stopped. After confirming Stop, use the patch below with a positive value such as `3` instead of `0`. Check that the new generation is still stopped, then request Start and verify three ready replicas. For the rejection exercise, compare the stored count with the value immediately before that test.
-
-To practice a rejected update, use the configuration writer’s context for the following test. The UID test protects against replacement. The server must reject the zero count. A permissions error or missing object does not demonstrate the replica rule.
-
-```sh
-patch=$(jq -cn --arg uid "$APP_UID" '[
-  {op:"test",path:"/metadata/uid",value:$uid},
-  {op:"replace",path:"/spec/replicas",value:0}]')
-kubectl --context "$OBSERVE_CONTEXT" -n "$APP_NAMESPACE" patch \
-  applications.paas.mhmirzaei.ir "$APP_NAME" --type=json --patch "$patch"
-```
-
-Use a separate shell for this expected failure if your session exits on errors. Supply the verified variables again. Reread the Application. Its UID, generation and previous positive replica count should be intact. No rollback is needed. If the request unexpectedly succeeds, stop and have the administrator investigate admission before continuing.
+**Optional while it runs** · [Scale and test rejection](#try-a-change) or [try a failing readiness probe](application.md#try-a-failed-readiness-check) with a configuration writer. A manager with named patch access can [stop and start it](administration.md#stop-and-verify-drain). Return here for cleanup.
 
 ## Clean up this Application
 
-Ask the provisioner to remove only this instance. Verify the current binding and confirm the UID still matches your record. Coordinate with other writers before deletion. The following request uses a UID precondition so a replacement with the same name survives.
+Ask the provisioner to remove only this instance. Coordinate with other writers, confirm the UID and check for remaining dependents. The delete request protects a replacement with the same name.
 
 ```sh
 : "${APP_UID:?}" "${APP_NAMESPACE:?}" "${APP_NAME:?}" "${PROVISION_CONTEXT:?}"
+: "${DIAG_CONTEXT:?}"
 jq -n --arg uid "$APP_UID" '{apiVersion:"v1",kind:"DeleteOptions",preconditions:{uid:$uid}}' |
   kubectl --context "$PROVISION_CONTEXT" delete \
     --raw="/apis/paas.mhmirzaei.ir/v1alpha1/namespaces/$APP_NAMESPACE/applications/$APP_NAME" -f - >/dev/null
+kubectl --context "$PROVISION_CONTEXT" -n "$APP_NAMESPACE" wait \
+  --for=delete "applications.paas.mhmirzaei.ir/$APP_NAME" --timeout=90s
+for attempt in {1..30}; do
+  remaining=$(kubectl --context "$DIAG_CONTEXT" -n "$APP_NAMESPACE" \
+    get deployments,replicasets,pods,services -o json |
+    jq -ce --arg uid "$APP_UID" '
+      [.items[] | select(.metadata.labels["paas.mhmirzaei.ir/application-uid"]==$uid or
+        any(.metadata.ownerReferences[]?; .uid==$uid))] | length')
+  if [[ $remaining == 0 ]]; then break; fi
+  sleep 3
+done
+test "$remaining" = 0
+echo 'Owned resources gone'
 ```
 
-Check for absence with the provisioner. Use the diagnostic context to verify that the owned Deployment, ReplicaSets, Pods and Service are gone. Allow time for Kubernetes garbage collection and inspect any remaining objects by UID. Do not delete the namespace, the bundle or other workloads. Leave the administrator’s test client alone.
+Expect `Owned resources gone` after garbage collection. Allow time for cleanup. Inspect any remaining object by UID. Leave the test client, namespace and Operator alone.
 
 ### Check for a retained control
 
-In the S02 candidate, the control can remain after workload cleanup. It has no cross-namespace owner reference. The running manager does not automatically remove that record. A retained control cannot start a replacement Application with a different UID. See [the planned cleanup work](https://github.com/mirzawho/paas-engine/issues/54).
+The control lives in a different namespace and can remain after deletion. Have the administrator check the exact control name in `paas-engine-system`. If it is absent, cleanup is complete. Otherwise, record the retained control. Only a separately authorized administrator can remove a proven orphan in this disposable exercise.
 
-If the control is gone, no further cleanup is needed. Otherwise record the retained control and ask the cluster administrator to review it. The provisioner, configuration writer and management identity have no control-delete grant. In this disposable exercise only, a separately authorized cluster administrator can remove the proven orphan. Set `CLEANUP_CONTEXT` to that verified administrator context on the same cluster. This step requires permission to read the Application and control and delete this specific control. Verify that the original Application is absent, the control matches the trusted record and no other operation is in progress. Stop on a failed read, a replacement, an unexpected binding or an ambiguous result.
+Set `CLEANUP_CONTEXT` to that administrator's verified context on the same cluster. Confirm exclusive access and the original binding. Stop on a failed read, replacement or unexpected metadata.
 
 ```sh
 set -eu
@@ -129,6 +265,45 @@ kubectl --context "$CLEANUP_CONTEXT" -n paas-engine-system wait --for=delete \
   "applicationcontrols.paas.mhmirzaei.ir/$CONTROL_NAME" --timeout=90s
 ```
 
-The API server rejects the delete if the control UID or resource version changed. On a conflict, stop and inspect the live records again. Never delete by prefix or label.
+The API server rejects a changed UID or resource version. On a conflict, stop and inspect again. Never delete by prefix or label. [Automatic cleanup is pending](https://github.com/mirzawho/paas-engine/issues/54).
+
+## Try a change
+
+This optional exercise belongs **before cleanup**, while the same instance is running. Use the configuration writer's context for `OBSERVE_CONTEXT`. Choose a cluster with capacity for a third replica.
+
+```sh
+change_replicas() {
+  local live patch
+  live=$(kubectl --context "$OBSERVE_CONTEXT" -n "$APP_NAMESPACE" \
+    get "$app" "$APP_NAME" -o json) || return 1
+  patch=$(jq -ce --arg uid "$APP_UID" --argjson count "$1" '
+    select(.metadata.uid==$uid and .metadata.deletionTimestamp==null) |
+    [{op:"test",path:"/metadata/uid",value:$uid},
+     {op:"test",path:"/metadata/resourceVersion",value:.metadata.resourceVersion},
+     {op:"add",path:"/spec/replicas",value:$count}]' <<<"$live") || return 1
+  kubectl --context "$OBSERVE_CONTEXT" -n "$APP_NAMESPACE" patch "$app" "$APP_NAME" \
+    --type=json --patch "$patch"
+}
+change_replicas 3
+```
+
+Wait for the new generation to converge. Then verify three replicas and try zero. Admission must reject zero with a replica validation error. A permission failure tells you nothing about the replica rule.
+
+```sh
+status=$(current)
+confirmed "$request" <<<"$status"
+test "$(jq -r .replicas <<<"$status")" = 3
+if change_replicas 0; then
+  echo 'Unexpected acceptance. Stop and investigate admission.' >&2
+  exit 1
+fi
+after=$(current)
+jq -e --argjson before "$status" '
+  .uid==$before.uid and .generation==$before.generation and .replicas==3
+' <<<"$after"
+confirmed "$request" <<<"$after"
+```
+
+Expect the rejection followed by `true`. Check the stored UID, generation and count before continuing. To suspend the workload, use [protected Stop](administration.md#stop-and-verify-drain). Return to [cleanup](#clean-up-this-application) when done.
 
 Next, [choose the fields for your own workload](application.md).
