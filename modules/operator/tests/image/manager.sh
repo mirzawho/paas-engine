@@ -86,15 +86,93 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=$dns" -addext "subj
   -keyout "$dir/tls.key" -out "$dir/tls.crt" 2>"$dir/openssl.log"
 if [[ -n ${INSTALL_FILE:-} ]]; then
   test -n "$INSTALL_SHA256"
+  cmp "$INSTALL_FILE" ../../scripts/candidates/s02/install.yaml
   k get crd -o json | jq -e 'all(.items[]; .spec.group != "cert-manager.io" and .spec.group != "monitoring.coreos.com")'
   echo 'No optional certificate or monitoring CRDs present'
-  export INSTALL_IMAGE="$IMAGE" INSTALL_CONTEXT="kind-$cluster" ADMISSION_DIR="$dir"
-  cp "$dir/tls.crt" "$dir/ca.crt"
-  # Exercise the documented bootstrap, including the local policy and real CA.
-  awk '/^```bash$/ {inside=1; next} /^```$/ {inside=0; next} inside {print}' \
-    ../../docs/guides/en/installation.md > "$dir/install.sh"
-  test -s "$dir/install.sh"
-  bash "$dir/install.sh"
+  # Use only the sandbox created by this job. Compare the selected server
+  # and CA with kind's own config before passing its identity to the installer.
+  smoke_install() {
+    local target=$1 trust=$2 record=$dir/$1-record
+    local config=$KUBECONFIG context=kind-$1
+    local -a client=(kubectl --kubeconfig "$config" --context "$context")
+    local -a args=(--context "$context" --confirm-disposable --record "$record")
+    local uid file
+    test "$("${client[@]}" config current-context)" = "$context"
+    kind get kubeconfig --name "$target" >"$dir/expected-config"
+    for file in "$config" "$dir/expected-config"; do
+      kubectl --kubeconfig "$file" --context "$context" config view --raw --minify --flatten -o json |
+        jq -ce '.clusters[0].cluster | select(."insecure-skip-tls-verify"!=true and .["certificate-authority-data"]!=null)' >"$file.endpoint"
+    done
+    cmp "$config.endpoint" "$dir/expected-config.endpoint"
+    uid=$("${client[@]}" get namespace kube-system -o jsonpath='{.metadata.uid}')
+    args+=(--cluster-uid "$uid")
+    if [[ $trust == supplied ]]; then args+=(--admission-dir "$dir/trust"); else args+=(--dev-local-ca); fi
+    local installer=../../scripts/install.sh
+    bash "$installer" "${args[@]}" --dry-run
+    test ! -e "$record"
+    test -z "$("${client[@]}" get namespace "$ns" --ignore-not-found -o name)"
+    bash "$installer" "${args[@]}"
+    cp "$record" "$dir/first-record"
+    snapshot() {
+      "${client[@]}" -n "$ns" get deployment "$manager" -o jsonpath='{.metadata.uid} {.metadata.generation}'
+      "${client[@]}" -n "$ns" get pod -l app.kubernetes.io/name="$manager" -o json |
+        jq -ce '.items | select(length==1) | .[0] | [.metadata.uid,.status.containerStatuses[0].restartCount]'
+      "${client[@]}" -n "$ns" get secret paas-engine-webhook-tls -o json |
+        jq -cS '[.metadata.uid,.data]' | sha256sum
+      "${client[@]}" get validatingwebhookconfiguration paas-engine-webhook -o json |
+        jq -ce '[.metadata.uid,.webhooks[0].failurePolicy] | select(.[1]=="Fail")'
+    }
+    snapshot >"$dir/before"
+    bash "$installer" "${args[@]}"
+    snapshot >"$dir/after"
+    cmp "$dir/before" "$dir/after"
+    cmp "$record" "$dir/first-record"
+    jq -e '(.objects|length)==13 and (.caSHA256|length)==64 and (.leafSHA256|length)==64' "$record" >/dev/null
+    printf 'Installer %s: verified same 11 objects, Secret, registration, trust, manager and Pod on repeat\n' "$trust"
+    # A replaced identity must not permit adoption or a write.
+    jq '.objects[0].uid="foreign"' "$record" >"$dir/mismatch"
+    args[4]=$dir/mismatch
+    if bash "$installer" "${args[@]}" >"$dir/error" 2>&1; then exit 1; fi
+    grep -q "Installation identities, trust or resources changed" "$dir/error"
+    snapshot >"$dir/rejected"
+    cmp "$dir/before" "$dir/rejected"
+    echo 'Mismatched installation record rejected with identities intact'
+    # Exercise the actual admission route, independently of the local TLS check.
+    local -a operator=(--as="system:serviceaccount:$ns:$manager" --as-group=system:serviceaccounts
+      --as-group="system:serviceaccounts:$ns" --as-group=system:authenticated)
+    "${client[@]}" -n "$ns" auth can-i get applicationcontrols.paas.mhmirzaei.ir "${operator[@]}" --quiet
+    test "$("${client[@]}" -n "$ns" auth can-i get secrets "${operator[@]}" || true)" = no
+    if "${client[@]}" -n project-demo create --dry-run=server -f config/samples/application_minimal.yaml 2>"$dir/denied"; then
+      exit 1
+    fi
+    grep -q 'writer role required' "$dir/denied"
+    echo "Installer $trust: verified admission denial and scoped Operator authorization"
+  }
+
+  # The supplied-certificate mode gets its own fresh, isolated cluster.
+  mkdir "$dir/trust"
+  openssl req -new -x509 -newkey rsa:3072 -nodes -days 7 -subj '/CN=Fixture admission CA' \
+    -addext 'basicConstraints=critical,CA:TRUE,pathlen:0' -addext 'keyUsage=critical,keyCertSign' \
+    -keyout "$dir/issuer.key" -out "$dir/trust/ca.crt" 2>"$dir/openssl.log"
+  openssl req -new -newkey rsa:3072 -nodes -subj "/CN=$dns" -keyout "$dir/trust/tls.key" \
+    -out "$dir/request" 2>"$dir/openssl.log"
+  printf '%s\n' 'basicConstraints=critical,CA:FALSE' 'keyUsage=critical,digitalSignature,keyEncipherment' \
+    'extendedKeyUsage=serverAuth' "subjectAltName=DNS:$dns" >"$dir/extensions"
+  openssl x509 -req -in "$dir/request" -CA "$dir/trust/ca.crt" -CAkey "$dir/issuer.key" \
+    -set_serial 123 -days 5 -sha256 -extfile "$dir/extensions" -out "$dir/trust/tls.crt"
+  rm -f "$dir/issuer.key"
+  (
+    export KUBECONFIG="$dir/supplied-config"
+    supplied_cluster=$cluster-supplied
+    test -z "$(kind get clusters | grep -Fx "$supplied_cluster" || true)"
+    trap 'kind delete cluster --name "$supplied_cluster" --kubeconfig "$KUBECONFIG"' EXIT
+    kind create cluster --name "$supplied_cluster" --image "$NODE_IMAGE" --kubeconfig "$KUBECONFIG" --wait 120s
+    kubectl --kubeconfig "$KUBECONFIG" --context "kind-$supplied_cluster" create namespace project-demo
+    smoke_install "$supplied_cluster" supplied
+  )
+  k create namespace project-demo
+  smoke_install "$cluster" evaluation
+  k get secret paas-engine-webhook-tls -o 'jsonpath={.data.ca\.crt}' | base64 -d >"$dir/ca.crt"
   export PAAS_RBAC_FIXTURE_UID=$(k get namespace "$ns" -o jsonpath='{.metadata.uid}')
   test -n "$PAAS_RBAC_FIXTURE_UID"
   go run ./tests/image "$dir/ca.crt" | jq -S '.webhooks' > "$dir/expected"
@@ -138,7 +216,7 @@ verify_manager() {
     'split("\n") | map(fromjson? | select(type == "object")) | any(.[]; .msg == "starting manager" and .build.gitCommit == $sha and .build.arch == $arch and .build.buildDate == $date and .build.version == $version)'
 }
 verify_manager
-k create namespace project-demo
+if [[ -z ${INSTALL_FILE:-} ]]; then k create namespace project-demo; fi
 if kubectl --kubeconfig "$KUBECONFIG" --context "kind-$cluster" -n project-demo create --dry-run=server -f config/samples/application_minimal.yaml 2>"$dir/denial"; then
   echo 'Expected admission to reject a user without the provisioner role' >&2
   exit 1
