@@ -1,6 +1,6 @@
 # Operator development dependencies
 
-The [schema experiment](adr/0003-schema-and-admission.md) uses a disposable API server and etcd. The repository also contains initial Deployment reconciliation under verified running intent. The native image workflow exercises the baseline Deployment in disposable Kubernetes clusters. Full lifecycle and deployable bundle validation remain separate.
+The [schema experiment](adr/0003-schema-and-admission.md) uses a disposable API server and etcd. The native image workflow exercises workloads in disposable Kubernetes clusters. The separate [S02 bundle run](https://github.com/mirzawho/paas-engine/actions/runs/52799095340) tested installation and protected lifecycle operations with the published candidate. See the [validation limits](../yellow-paper.md#scope-and-validation-limits) for the tested environments.
 
 ## Toolchain
 
@@ -89,7 +89,7 @@ When upgrading, check upstream release tags and required Go versions. Resolve th
 
 ## Lifecycle control references
 
-The control design uses Kubernetes [custom resource generation](https://kubernetes.io/docs/tasks/extend-kubernetes/custom-resources/custom-resource-definitions/#status-subresource), [RBAC resource names](https://kubernetes.io/docs/reference/access-authn-authz/rbac/#referring-to-resources), [conditional API updates](https://kubernetes.io/docs/reference/using-api/api-concepts/#updates-to-existing-resources), [owner scope](https://kubernetes.io/docs/concepts/overview/working-with-objects/owners-dependents/) and [finalizers](https://kubernetes.io/docs/concepts/overview/working-with-objects/finalizers/). The [administrative procedure](../../guides/en/administration.md) uses kubectl, jq and openssl. These references describe platform behavior. Production control admission, recovery and workload convergence require separate tests.
+The control design uses Kubernetes [custom resource generation](https://kubernetes.io/docs/tasks/extend-kubernetes/custom-resources/custom-resource-definitions/#status-subresource), [RBAC resource names](https://kubernetes.io/docs/reference/access-authn-authz/rbac/#referring-to-resources), [conditional API updates](https://kubernetes.io/docs/reference/using-api/api-concepts/#updates-to-existing-resources), [owner scope](https://kubernetes.io/docs/concepts/overview/working-with-objects/owners-dependents/) and [finalizers](https://kubernetes.io/docs/concepts/overview/working-with-objects/finalizers/). The [administrative procedure](../../guides/en/administration.md) uses kubectl, jq and OpenSSL. These references describe platform behavior. Production control admission, recovery and workload convergence require separate tests.
 
 ### Isolated control probe
 
