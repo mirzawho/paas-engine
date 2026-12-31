@@ -513,6 +513,8 @@ The intended Alpha targets trusted, administratively managed clusters with one N
 
 Diagnose scheduling, image pulls, crashes, probe failures, missing dependencies, ownership conflicts and stalled rollouts using current conditions and safe workload observations. Report bounded reason codes and retry transient failures with backoff. Do not include environment values, credentials, raw provider errors, full objects or application logs in the bundle.
 
+**Evaluation installation.** The [evaluation installer decision](appendices/adr/0004-evaluation-installer.md) covers the fixed candidate and its admission trust. The [installation guide](../guides/en/installation.md) describes the available procedure.
+
 **Release path.** The planned `install.sh` selects an explicit GitHub Release version, fetches its published manifests and digest-pinned image references, and verifies integrity and provenance before applying. Check required tools, target context, permissions and prerequisites. Repeat installation of the same version must converge without unnecessary replacement. Use an explicit verified upgrade for version changes. No local Operator build is required. No installer or release exists yet.
 
 **Enforcement ordering.** Install CRDs, narrowly scoped permissions and admission dependencies first. Establish trusted serving certificates and a ready admission endpoint before registering fail-closed checks. Enable provisioning and workload reconciliation only after verifying protections. Keep admission available through upgrades. On a failure, suspend writes and restore the protected path before resuming. Never work around an outage with a fail-open policy.
