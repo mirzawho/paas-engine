@@ -14,7 +14,7 @@ Use a POSIX shell with kubectl, jq and OpenSSL. Verify the endpoint, cluster CA,
 | Configuration writer | Get and patch permitted Application configuration in the Project namespace with `paas-engine:configuration-writers`. No creation, deletion, status writes, direct workload mutation or control access. |
 | Observer, `OBSERVE_CONTEXT` | Read the Application and its status. A configuration writer can perform this read. |
 | Management, `MANAGE_CONTEXT` | Get and patch only the authorized control name. Admission checks `paas-engine:management` and permits only intent changes. |
-| Operator | Reconcile owned resources, write status and clean up proven orphan controls. It never chooses intent. |
+| Operator | Reconcile owned resources and write status. It never chooses intent. See the [retained control check](quickstart.md#check-for-a-retained-control) after Application deletion. |
 
 Keep these privileges separate. Kubernetes role-based access control (RBAC) limits access to resources. Admission enforces the field boundary. A trusted administrator must prevent writers from replacing Applications to bypass an administrative stop.
 
@@ -133,7 +133,7 @@ The patch checks the control UID, resource version and binding before changing i
 
 ## Verify the result
 
-The request response confirms intent. To check execution, read the control and Application again. Repeat the block at intervals for up to five minutes, then [investigate](troubleshooting.md) if the result is still pending. Reread both objects if another writer may have changed them during the check.
+The response confirms that Kubernetes recorded the intent. To check execution, read the control and Application again. Repeat the block at intervals for up to five minutes, then [investigate](troubleshooting.md) if the result is still pending. Reread both objects if another writer may have changed them during the check.
 
 ```sh
 latest=$(kubectl --context "$MANAGE_CONTEXT" -n paas-engine-system \

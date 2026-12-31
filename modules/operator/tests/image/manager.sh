@@ -236,7 +236,7 @@ export TEST_CONTEXT="kind-$cluster" TEST_DISPOSABLE=true OPERATOR_IMAGE="$IMAGE"
     awk '/^\x60\x60\x60sh$/ { ++block; inside=1; next }
          /^\x60\x60\x60$/ { inside=0; next }
          inside { print > (dir "/quick-" block) }
-         END { if (block != 5 || inside) exit 1 }' dir="$dir" docs/guides/en/quickstart.md
+         END { if (block != 6 || inside) exit 1 }' dir="$dir" docs/guides/en/quickstart.md
     DIAG_CONTEXT="kind-$cluster" CLIENT_POD=quickstart-client
     client() { kubectl --context "$DIAG_CONTEXT" -n project-demo "$@"; }
     client run "$CLIENT_POD" --restart=Never --overrides='{"spec":{"automountServiceAccountToken":false}}' \
@@ -262,9 +262,20 @@ export TEST_CONTEXT="kind-$cluster" TEST_DISPOSABLE=true OPERATOR_IMAGE="$IMAGE"
     verify_guide 1 True False
     source "$dir/quick-5"
     client wait --for=delete "$app/$APP_NAME" --timeout=90s
-    k wait --for=delete "$resource/$CONTROL_NAME" --timeout=90s
     client wait --for=delete deployments,replicasets,pods -l "paas.mhmirzaei.ir/application-uid=$APP_UID" --timeout=90s
     client get services -o json | jq -e --arg uid "$APP_UID" 'all(.items[].metadata.ownerReferences[]?; .uid != $uid)'
+    # A control has no cross-namespace owner reference. Only the isolated
+    # administrator can clean up a proven orphan with UID and version guards.
+    CLEANUP_CONTEXT="$DIAG_CONTEXT"
+    retained=$(k get "$resource" "$CONTROL_NAME" --ignore-not-found -o name)
+    if [[ -n $retained ]]; then
+      echo 'Quickstart guide: retained control requires explicit cleanup'
+      if (export CLEANUP_CONTEXT APP_NAMESPACE APP_NAME APP_UID CONTROL_NAME CONTROL_UID=wrong
+          bash -e "$dir/quick-6"); then exit 1; fi
+      source "$dir/quick-6"
+    fi
+    remaining=$(k get "$resource" "$CONTROL_NAME" --ignore-not-found -o name)
+    test -z "$remaining"
     client delete pod "$CLIENT_POD" --timeout=90s
     k delete rolebinding fixture-quick
     k delete role fixture-quick

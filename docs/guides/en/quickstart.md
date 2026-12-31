@@ -96,6 +96,39 @@ jq -n --arg uid "$APP_UID" '{apiVersion:"v1",kind:"DeleteOptions",preconditions:
     --raw="/apis/paas.mhmirzaei.ir/v1alpha1/namespaces/$APP_NAMESPACE/applications/$APP_NAME" -f - >/dev/null
 ```
 
-Check for absence with the provisioner. Use the diagnostic context to verify that the owned Deployment, ReplicaSets, Pods and Service are gone. Check the management context for the original control. Kubernetes collects owned resources and the Operator removes a proven orphan control. Allow time for cleanup and inspect any remaining objects by UID. Do not delete the namespace, the bundle or other workloads. Leave the administrator’s test client alone.
+Check for absence with the provisioner. Use the diagnostic context to verify that the owned Deployment, ReplicaSets, Pods and Service are gone. Allow time for Kubernetes garbage collection and inspect any remaining objects by UID. Do not delete the namespace, the bundle or other workloads. Leave the administrator’s test client alone.
+
+### Check for a retained control
+
+In the S02 candidate, the control can remain after workload cleanup. It has no cross-namespace owner reference. The running manager does not automatically remove that record. A retained control cannot start a replacement Application with a different UID. See [the planned cleanup work](https://github.com/mirzawho/paas-engine/issues/54).
+
+If the control is gone, no further cleanup is needed. Otherwise record the retained control and ask the cluster administrator to review it. The provisioner, configuration writer and management identity have no control-delete grant. In this disposable exercise only, a separately authorized cluster administrator can remove the proven orphan. Set `CLEANUP_CONTEXT` to that verified administrator context on the same cluster. This step requires permission to read the Application and control and delete this specific control. Verify that the original Application is absent, the control matches the trusted record and no other operation is in progress. Stop on a failed read, a replacement, an unexpected binding or an ambiguous result.
+
+```sh
+set -eu
+: "${CLEANUP_CONTEXT:?}" "${APP_NAMESPACE:?}" "${APP_NAME:?}" "${APP_UID:?}" "${CONTROL_NAME:?}" "${CONTROL_UID:?}"
+remaining=$(kubectl --context "$CLEANUP_CONTEXT" -n "$APP_NAMESPACE" get \
+  applications.paas.mhmirzaei.ir "$APP_NAME" --ignore-not-found -o name)
+test -z "$remaining"
+orphan=$(kubectl --context "$CLEANUP_CONTEXT" -n paas-engine-system get \
+  applicationcontrols.paas.mhmirzaei.ir "$CONTROL_NAME" -o json)
+options=$(printf '%s\n' "$orphan" | jq -ce --arg name "$CONTROL_NAME" --arg cid "$CONTROL_UID" \
+  --arg ns "$APP_NAMESPACE" --arg app "$APP_NAME" --arg uid "$APP_UID" '
+  select(.kind == "ApplicationControl" and .metadata.name == $name and
+         .metadata.namespace == "paas-engine-system" and .metadata.uid == $cid and
+         .metadata.deletionTimestamp == null and (.metadata.resourceVersion | strings | length > 0) and
+         .spec.applicationRef == {namespace:$ns,name:$app,uid:$uid} and
+         (.spec.intent == "running" or .spec.intent == "stopped") and
+         ([.metadata.ownerReferences,.metadata.finalizers,.metadata.labels,.metadata.annotations] |
+          all(.[]; length == 0))) |
+  {apiVersion:"v1",kind:"DeleteOptions",
+   preconditions:{uid:.metadata.uid,resourceVersion:.metadata.resourceVersion}}')
+printf '%s\n' "$options" | kubectl --context "$CLEANUP_CONTEXT" delete \
+  --raw="/apis/paas.mhmirzaei.ir/v1alpha1/namespaces/paas-engine-system/applicationcontrols/$CONTROL_NAME" -f - >/dev/null
+kubectl --context "$CLEANUP_CONTEXT" -n paas-engine-system wait --for=delete \
+  "applicationcontrols.paas.mhmirzaei.ir/$CONTROL_NAME" --timeout=90s
+```
+
+The API server rejects the delete if the control UID or resource version changed. On a conflict, stop and inspect the live records again. Never delete by prefix or label.
 
 Next, [choose the fields for your own workload](application.md).
