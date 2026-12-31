@@ -8,6 +8,14 @@ Keep repository write access limited to trusted maintainers and accept untrusted
 
 The publication job uses the run's short-lived GitHub token with package write access. The destination is `ghcr.io/mirzawho/paas-engine-operator`. Check that the package is linked to `mirzawho/paas-engine` and that the repository can write it. A new package can be private. The owner must explicitly decide any permanent change to public visibility. Public installation requires an anonymous pull on both native platforms.
 
+## Fixed evaluation snapshot
+
+The [generated bundle](../../../scripts/candidates/s02/install.yaml) and [provenance](../../../scripts/candidates/s02/candidate.json) preserve the reviewed evaluation candidate beyond the lifetime of the Actions artifacts. The snapshot is a distribution copy. The [bundle generator](../../../scripts/release/build-bundle.sh) and [selected image](../../../modules/operator/config/default/candidate.json) remain authoritative.
+
+The bundle came from [source 038cb1a](https://github.com/mirzawho/paas-engine/commit/038cb1a70a9587f49d6cbd0513fdde480d3db8225d5d22bdf2b3f2a533968ef9). Both independent renders matched the extracted artifact byte for byte. The SHA-256 of `install.yaml` is `b70f13c64574e3bc521439e534bce4abe84016878459fcf45938012a5553d667`. The bundle contains the inactive policy template and no serving Secret or live registration. Follow the [installation guide](../../guides/en/installation.md) for admission and access checks.
+
+The SHA-256 of `candidate.json` is `940dc4413c5e0ab295f85d84d8b2a0e37e8dceedf0f20daa03b6ca2a98d0d985`. Use the full reviewed snapshot commit for both downloads. The source link above identifies the generator revision. The [snapshot check](../../../scripts/release/verify-s02.py) compares both files to fixed independent hashes during `make check`. A checksum served with an untrusted download cannot authenticate its publisher. The [evaluation decision](adr/0004-evaluation-installer.md) describes separate verification of the executable. Future bundles can evolve independently. The [release assets](https://github.com/mirzawho/paas-engine/issues/68) and [release installer](https://github.com/mirzawho/paas-engine/issues/69) will replace this evaluation path.
+
 ## Identity and evidence
 
 The [Operator Makefile](../../../modules/operator/Makefile) validates the source, version and UTC commit timestamp. The default `dev` build uses `sha-<fullsha>`. A named build uses `<buildVersion>-sha-<fullsha>`. Use a tag-compatible version of up to 59 characters starting with a letter or digit. A change to the embedded version requires a separate identity.
