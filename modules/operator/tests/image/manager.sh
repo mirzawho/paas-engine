@@ -116,9 +116,11 @@ if [[ -n ${INSTALL_FILE:-} ]]; then
   cmp application.yaml "$bundle_module/config/samples/application_minimal.yaml"
   admission_sample=$PWD/application.yaml
   cd "$bundle_module"
-  # Use only the sandbox created by this job. Compare the selected server
-  # and CA with kind's own config before passing its identity to the installer.
-  smoke_install() {
+  # Keep the installer in the private download directory, outside the checkout.
+  # Compare the selected endpoint, CA, administrator and UID with kind's own
+  # config for this job's disposable cluster before using the selected context.
+  smoke_install() (
+    cd "$work"
     local target=$1 trust=$2 record=$dir/$1-record
     local config=$KUBECONFIG context=kind-$1
     local -a client=(kubectl --kubeconfig "$config" --context "$context")
@@ -131,7 +133,16 @@ if [[ -n ${INSTALL_FILE:-} ]]; then
         jq -ce '.clusters[0].cluster | select(."insecure-skip-tls-verify"!=true and .["certificate-authority-data"]!=null)' >"$file.endpoint"
     done
     cmp "$config.endpoint" "$dir/expected-config.endpoint"
-    uid=$("${client[@]}" get namespace kube-system -o jsonpath='{.metadata.uid}')
+    for file in "$dir/expected-config" "$config"; do
+      kubectl --kubeconfig "$file" --context "$context" auth whoami -o json |
+        jq -ceS '.status.userInfo | select(.username and .username!="system:anonymous")' >"$file.identity"
+    done
+    cmp "$dir/expected-config.identity" "$config.identity"
+    uid=$(kubectl --kubeconfig "$dir/expected-config" --context "$context" \
+      get namespace kube-system -o jsonpath='{.metadata.uid}')
+    test -n "$uid"
+    test "$("${client[@]}" get namespace kube-system -o jsonpath='{.metadata.uid}')" = "$uid"
+    echo "Installer $trust: verified endpoint, CA, administrator and cluster UID outside the checkout"
     local INSTALL_CONTEXT=$context CLUSTER_UID=$uid INSTALL_RECORD=$record ADMISSION_DIR=$dir/trust
     local APP_NAMESPACE=project-demo
     if [[ $trust == supplied ]]; then
@@ -254,7 +265,7 @@ if [[ -n ${INSTALL_FILE:-} ]]; then
     ) >"$dir/access"
     printf 'yes\nyes\nno\nno\n' | cmp - "$dir/access"
     echo "Installer $trust: verified admission denial and scoped Operator authorization"
-  }
+  )
 
   # The supplied-certificate mode gets its own fresh, isolated cluster.
   mkdir "$dir/trust"
