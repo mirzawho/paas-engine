@@ -185,6 +185,7 @@ Run this block to read the current state. The next block checks the request for 
 
 ```sh
 current() {
+  : "${OBSERVE_CONTEXT:?}" "${MANAGE_CONTEXT:?}"
   local control app
   control=$(kubectl --context "$MANAGE_CONTEXT" -n paas-engine-system \
     get applicationcontrols.paas.mhmirzaei.ir "$CONTROL_NAME" -o json) || return 1

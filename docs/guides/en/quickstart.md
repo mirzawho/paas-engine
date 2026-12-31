@@ -31,8 +31,6 @@ Create a fresh working directory and write `application.yaml`. The authorized in
 ```sh
 set -euo pipefail
 umask 077
-: "${PROVISION_CONTEXT:?}" "${OBSERVE_CONTEXT:?}" "${MANAGE_CONTEXT:?}"
-: "${DIAG_CONTEXT:?}" "${CLIENT_POD:?}"
 APP_NAMESPACE=project-demo
 APP_NAME=internal-web
 INITIAL_INTENT=running
@@ -126,6 +124,7 @@ A Ready column can describe an earlier request. Read the live control and Applic
 
 ```sh
 current() {
+  : "${OBSERVE_CONTEXT:?}" "${MANAGE_CONTEXT:?}"
   local control app
   control=$(kubectl --context "$MANAGE_CONTEXT" -n paas-engine-system \
     get applicationcontrols.paas.mhmirzaei.ir "$CONTROL_NAME" -o json) || return 1
@@ -190,6 +189,7 @@ If the check stops, compare the latest intent and generations before retrying. A
 With the diagnostic identity, find the Service owned by this Application UID. Request the page from the test client inside the cluster. The sample has no HTTP readiness probe, so check the response directly.
 
 ```sh
+: "${DIAG_CONTEXT:?}" "${CLIENT_POD:?}"
 service=$(kubectl --context "$DIAG_CONTEXT" -n "$APP_NAMESPACE" get services -o json |
   jq -er --arg uid "$APP_UID" --arg name "$APP_NAME" '
     [.items[] | select(.metadata.deletionTimestamp == null and
