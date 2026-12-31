@@ -46,9 +46,13 @@ The installation step below puts the files in a protected Secret for the manager
 
 ## Get the bundle
 
-Sign in to GitHub with repository read access. Download [artifact 18259119679](https://github.com/mirzawho/paas-engine/actions/runs/52799095340/artifacts/18259119679) from run **52799095340**, attempt 1. It contains one file, `install.yaml`, from revision `038cb1a70a9587f49d6cbd0513fdde480d3db8225d5d22bdf2b3f2a533968ef9`. The workflow retains this artifact for 30 days. GitHub lists January 29, 2027 as its expiry. If the file is unavailable, stop and request a reviewed copy. Do not substitute a file from a branch.
+Sign in to GitHub with repository read access. Download [artifact 18259119679](https://github.com/mirzawho/paas-engine/actions/runs/52799095340/artifacts/18259119679) from run **52799095340**, attempt 1. It contains one file, `install.yaml`, from revision `038cb1a70a9587f49d6cbd0513fdde480d3db8225d5d22bdf2b3f2a533968ef9`.
 
-The [image metadata](https://github.com/mirzawho/paas-engine/actions/runs/52782599394/artifacts/18255334127) identifies the `dev` build from `b389d3d5203b94748758db5dfb1c67d8f9bdf37736c26a63886a2ef631ee86f6`. The image reference below pins the multi-platform index. The checksum covers the extracted file, not the ZIP archive.
+The [image metadata](https://github.com/mirzawho/paas-engine/actions/runs/52782599394/artifacts/18255334127) identifies the `dev` build from `b389d3d5203b94748758db5dfb1c67d8f9bdf37736c26a63886a2ef631ee86f6`.
+
+Both the bundle and the image metadata are retained for 30 days. GitHub lists January 29, 2027 as the expiry date for both. If the bundle is unavailable, stop and request a reviewed copy. Do not substitute a file from a branch.
+
+The image reference below pins the multi-platform index. The checksum covers the extracted file, not the ZIP archive.
 
 From the directory containing the extracted file, set these values. Replace the certificate directory with your own. Compare the printed SHA-256 with `INSTALL_SHA256` before proceeding.
 
