@@ -415,6 +415,9 @@ export TEST_CONTEXT="kind-$cluster" TEST_DISPOSABLE=true OPERATOR_IMAGE="$IMAGE"
   control_uid=$CONTROL_UID
   verify_guide 1 False True
   if [[ -n ${INSTALL_FILE:-} ]]; then
+    result=$bound
+    source "$dir/step-6"
+    source "$dir/step-7"
     before=$(kubectl --context "$OBSERVE_CONTEXT" -n "$APP_NAMESPACE" \
       get "$app" "$APP_NAME" -o json)
     patch=$(jq -ce --arg uid "$APP_UID" '
@@ -424,6 +427,14 @@ export TEST_CONTEXT="kind-$cluster" TEST_DISPOSABLE=true OPERATOR_IMAGE="$IMAGE"
        {op:"add",path:"/spec/replicas",value:2}]' <<<"$before")
     kubectl --context "$OBSERVE_CONTEXT" -n "$APP_NAMESPACE" \
       patch "$app" "$APP_NAME" --type=json --patch "$patch"
+    for attempt in {1..60}; do
+      status=$(current)
+      if jq -e '.generation==2 and .replicas==2' <<<"$status" >/dev/null &&
+        confirmed "$request" <<<"$status"; then break; fi
+      sleep 5
+    done
+    jq -e '.generation==2 and .replicas==2' <<<"$status" >/dev/null
+    confirmed "$request" <<<"$status"
     before=$(kubectl --context "$OBSERVE_CONTEXT" -n "$APP_NAMESPACE" \
       get "$app" "$APP_NAME" -o json)
     patch=$(jq -ce --arg uid "$APP_UID" '

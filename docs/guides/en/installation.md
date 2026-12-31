@@ -192,9 +192,9 @@ Keep ordinary writers isolated. Use separate trusted test identities on a dispos
 - **Configuration writer** · Change a permitted field. Deny creation, deletion and changes to control intent.
 - **Manager** · Patch only the named control's intent. Reject a changed binding or a stale request.
 
-Use [provisioning](administration.md#provision-a-new-instance) in the same private directory with the verified test `APP_NAMESPACE`, `APP_NAME=web` and approved `INITIAL_INTENT=stopped`. The provisioning block sets `app` and records `APP_UID`. Grant the manager get and patch only on the returned control name. Use `result=$bound` and [verify the initial stop](administration.md#verify-the-result).
+Use [provisioning](administration.md#provision-a-new-instance) in the same private directory with the verified test `APP_NAMESPACE`, `APP_NAME=web` and approved `INITIAL_INTENT=stopped`. The provisioning block sets `app` and records `APP_UID`. Set `MANAGE_CONTEXT` to the verified management identity. Grant it get and patch only on the returned control name. Set `OBSERVE_CONTEXT` to the verified configuration writer with get and patch access. Use `result=$bound` and [verify the initial stop](administration.md#verify-the-result).
 
-Set `OBSERVE_CONTEXT` to the verified configuration writer with get and patch access. With the same test instance stopped, change its requested capacity to two. Verify that the count changes and the workload stays stopped. Then use the same guarded edit in a server dry run to try zero. Expect a replica validation error. Compare the UID, generation and configuration with the original read.
+With the same instance stopped, change its requested capacity to two. The [initial stop check](administration.md#verify-the-result) defines `current`, `confirmed` and `request` in the same shell. Wait for the Operator to observe the new generation before testing rejection. Otherwise the status update can change the resource version during the test. Expect a replica validation error. Compare the UID, generation and configuration with the original read.
 
 ```sh
 before=$(kubectl --context "$OBSERVE_CONTEXT" -n "$APP_NAMESPACE" \
@@ -206,6 +206,14 @@ patch=$(jq -ce --arg uid "$APP_UID" '
    {op:"add",path:"/spec/replicas",value:2}]' <<<"$before")
 kubectl --context "$OBSERVE_CONTEXT" -n "$APP_NAMESPACE" \
   patch "$app" "$APP_NAME" --type=json --patch "$patch"
+for attempt in {1..60}; do
+  status=$(current)
+  if jq -e '.generation==2 and .replicas==2' <<<"$status" >/dev/null &&
+    confirmed "$request" <<<"$status"; then break; fi
+  sleep 5
+done
+jq -e '.generation==2 and .replicas==2' <<<"$status" >/dev/null
+confirmed "$request" <<<"$status"
 before=$(kubectl --context "$OBSERVE_CONTEXT" -n "$APP_NAMESPACE" \
   get "$app" "$APP_NAME" -o json)
 patch=$(jq -ce --arg uid "$APP_UID" '
@@ -226,7 +234,7 @@ kubectl --context "$OBSERVE_CONTEXT" -n "$APP_NAMESPACE" \
 
 A conflict or permission denial cannot establish replica validation. [Verify the current stop](administration.md#verify-the-result) again. With authorized management, check [identity](administration.md#identify-an-existing-instance), [submit a conditional request](administration.md#submit-a-conditional-request) and [verify the result](administration.md#verify-the-result). Check that the writer lacks control access and that a management request with a stale resource version fails.
 
-[Delete the test instance](administration.md#delete-safely) and verify dependent cleanup. Then check for a [retained control](quickstart.md#check-for-a-retained-control) and use guarded administrator cleanup if needed. Revoke temporary grants before enabling verified scoped access.
+Set `DIAG_CONTEXT` to the authorized diagnostic reader with workload and Service access. [Delete the test instance](administration.md#delete-safely) and verify dependent cleanup. Then check for a [retained control](quickstart.md#check-for-a-retained-control) and use guarded administrator cleanup if needed. Revoke temporary grants before enabling verified scoped access.
 
 Next, [deploy your first application](quickstart.md) with a trusted provisioner. The tutorial includes its own manifest and checks HTTP through the internal Service.
 
