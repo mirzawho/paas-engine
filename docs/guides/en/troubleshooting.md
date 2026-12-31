@@ -1,11 +1,13 @@
 # Troubleshoot an Application
 
-Start with what you tried to do. A denied write leaves the previous configuration in place. A saved change can still stall during rollout or drain.
+[Guide index](README.md) · [Documentation home](../../README.md)
+
+A denied write leaves the previous configuration in place. A saved change can still stall. Follow the arrows for a running workload. For stopped intent, [check drain](administration.md#stop-and-verify-drain) instead of looking for ready Pods. Use steps 2–3 only. Do not issue a new Stop while diagnosing a previous request.
 
 ![Check whether Kubernetes saved the change, then verify control, current status, Pods and Service. Follow the first failure.](../../diagrams/diagnosis.svg)
 
 1. **Rejected write** · Check the role, manifest and admission response. If the manager is unavailable, ask an administrator to [check the installation](installation.md#recover-safely).
-2. **Saved change** · Verify the current binding and both generations. For Stop, follow the [drain checks](administration.md#stop-and-verify-drain).
+2. **Saved change** · Verify the current binding and both generations. For Stop, confirm the current intent and follow [drain checks](administration.md#stop-and-verify-drain) in steps 2–3. If a newer command superseded it, follow that command.
 3. **Running workload** · Check the latest Pods. Only then investigate Service traffic.
 
 ## Check the current request
@@ -101,6 +103,6 @@ kubectl --context "$DIAG_CONTEXT" -n "$APP_NAMESPACE" get endpointslices \
 
 ## After a correction
 
-Read both records again. Verify the latest generation and the expected conditions before reporting recovery. The Operator does not roll back changes automatically.
+Read both records again. [Verify the latest generation and conditions](administration.md#verify-the-result) before reporting recovery. For the sample, [repeat the Service check](quickstart.md#check-the-http-response). The Operator does not roll back changes automatically.
 
 After deletion, a retained control can require [guarded administrator cleanup](quickstart.md#check-for-a-retained-control). Never remove an object on an uncertain read.

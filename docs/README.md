@@ -9,11 +9,11 @@ Run an existing image on Kubernetes. The Operator manages the rollout and report
 
 ## Learn
 
-[How the Operator works](papers/white-paper.md) explains why an Application needs a control and how Kubernetes runs the workload. [Follow the English learning path](guides/en/README.md) if you're new to the project.
+[How the Operator works](papers/white-paper.md) explains why an Application needs a control and how Kubernetes runs the workload. [Follow the learning path](guides/en/README.md) if you’re new to the project.
 
 ## Get started
 
-1. **Administrator** · [Install the Operator](guides/en/installation.md) and verify access before enabling Project writers.
+1. **Administrator** · [Install the Operator](guides/en/installation.md) on a disposable cluster. Verify access before enabling Project writers.
 2. **Developer and provisioner** · [Deploy your first application](guides/en/quickstart.md). Check readiness and get a response through the internal Service.
 
 ## Use the Operator
@@ -24,10 +24,9 @@ Run an existing image on Kubernetes. The Operator manages the rollout and report
 
 ## Operate a workload
 
-- **Trusted provisioner** · [Create an Application and bind its control](guides/en/administration.md).
-- **Authorized management identity** · [Check the instance before Start or Stop](guides/en/administration.md#identify-an-existing-instance).
-- [Diagnose a failed rollout](guides/en/troubleshooting.md) or investigate a missing response.
-
+- **Trusted provisioner** · [Create an Application and bind its control](guides/en/administration.md#provision-a-new-instance).
+- **Authorized management identity** · [Stop and verify drain](guides/en/administration.md#stop-and-verify-drain) or [start with the latest settings](guides/en/administration.md#start-with-the-latest-settings). [Recover a missing control](guides/en/administration.md#recover-a-missing-or-stale-control) with a trusted provisioner.
+- **Troubleshooting** · [Diagnose a failed rollout](guides/en/troubleshooting.md) or [investigate a missing response](guides/en/troubleshooting.md#a-ready-workload-has-no-http-response).
 - [Check for a retained control](guides/en/quickstart.md#check-for-a-retained-control) after deleting an Application. Ask an administrator to review any orphan.
 
 <a name="technical-papers"></a>
@@ -45,6 +44,7 @@ Run an existing image on Kubernetes. The Operator manages the rollout and report
 - [Application design](papers/appendices/adr/0001-application-contract.md)
 - [Configuration revisions](papers/appendices/adr/0002-configuration-revisions.md)
 - [Schema and admission experiments](papers/appendices/adr/0003-schema-and-admission.md)
+- [Evaluation installer and admission trust](papers/appendices/adr/0004-evaluation-installer.md)
 
 <a name="contributing"></a>
 

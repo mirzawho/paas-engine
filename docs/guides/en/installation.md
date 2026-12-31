@@ -1,5 +1,7 @@
 # Install the Operator for evaluation
 
+[Guide index](README.md) · [Documentation home](../../README.md)
+
 Use a **trusted administrator** account on a dedicated disposable cluster. You’ll install the Operator, verify protected admission and check access before letting anyone deploy an Application.
 
 [Prepare](#prepare-the-cluster) · [Download](#get-the-bundle) · [Install](#install-in-order) · [Verify access](#verify-access) · [Repeat](#repeat-the-installation) · [Recover](#recover-safely)
@@ -232,11 +234,11 @@ kubectl --context "$OBSERVE_CONTEXT" -n "$APP_NAMESPACE" \
     .metadata.generation==$before.metadata.generation and .spec==$before.spec'
 ```
 
-A conflict or permission denial cannot establish replica validation. [Verify the current stop](administration.md#verify-the-result) again. With authorized management, check [identity](administration.md#identify-an-existing-instance), [submit a conditional request](administration.md#submit-a-conditional-request) and [verify the result](administration.md#verify-the-result). Check that the writer lacks control access and that a management request with a stale resource version fails.
+A conflict or permission denial cannot establish replica validation. [Verify the current stop](administration.md#verify-the-result) again. With authorized management, check [identity](administration.md#identify-an-existing-instance), then [submit a conditional request](administration.md#submit-a-conditional-request) with `intent=running`. [Verify the result](administration.md#verify-the-result). An equivalent request skips the patch. For a stale-request check, resubmit the original guarded patch as a server dry run after the new revision. The resource version test must fail. Use `kubectl auth can-i` with the verified configuration writer context and the correct namespaces to check patch access to the named control and delete access to the Application. Expect `no` for both. For a wrong binding, a provisioner can try a server dry-run create using a fresh, unused control name that deliberately mismatches the Application UID. Expect `invalid protected control binding` if the name no longer matches the UID. A transport error or unrelated denial leaves that check incomplete.
 
 Set `DIAG_CONTEXT` to the authorized diagnostic reader with workload and Service access. [Delete the test instance](administration.md#delete-safely) and verify dependent cleanup. Then check for a [retained control](quickstart.md#check-for-a-retained-control) and use guarded administrator cleanup if needed. Revoke temporary grants before enabling verified scoped access.
 
-Next, [deploy your first application](quickstart.md) with a trusted provisioner. The tutorial includes its own manifest and checks HTTP through the internal Service.
+For the [first deployment](quickstart.md#prepare-your-cluster-and-roles), the administrator prepares an empty Project namespace and a trusted client Pod with curl and network access. Give the diagnostic identity the verified client name and grant exec access only to that Pod. Use curl for the check. The grant also permits other commands in that client, so use a trusted identity. Include event and EndpointSlice reads for diagnosis. Then [deploy your first application](quickstart.md) with a trusted provisioner.
 
 ## Repeat the installation
 

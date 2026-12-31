@@ -1,5 +1,7 @@
 # Manage an Application
 
+[Guide index](README.md) · [Documentation home](../../README.md)
+
 A trusted **provisioner** creates the Application and its ApplicationControl. An authorized **manager** can then stop or start that instance. The configuration writer can still edit the image or replica count while it is stopped.
 
 [Provision](#provision-a-new-instance) · [Stop](#stop-and-verify-drain) · [Start](#start-with-the-latest-settings) · [Recover](#recover-a-missing-or-stale-control) · [Delete](#delete-safely)
@@ -11,7 +13,7 @@ Use Bash 5, kubectl 1.37, jq and OpenSSL 3 on a [verified disposable installatio
 - **`PROVISION_CONTEXT`** · Create, read and delete Applications in the Project namespace. Create and read controls in `paas-engine-system`. Admission checks `paas-engine:provisioners` on creation.
 - **`OBSERVE_CONTEXT`** · Read the Application. A configuration writer in `paas-engine:configuration-writers` can also patch supported configuration. Keep it separate from provisioning and lifecycle management.
 - **`MANAGE_CONTEXT`** · Read and patch the named control only. Admission limits `paas-engine:management` to intent changes.
-- **`DIAG_CONTEXT`** · Read Deployments, ReplicaSets, Pods and Services in this Project. Use a separately authorized identity.
+- **`DIAG_CONTEXT`** · Read Deployments, ReplicaSets, Pods and Services in this Project. Use a separately authorized identity. The HTTP exercise additionally needs permission to open a `pods/exec` session in the trusted test client.
 
 Kubernetes role-based access control (RBAC) grants resource operations. Admission restricts what can change. Keep creation, deletion and direct workload writes out of ordinary configuration access. Never share credentials.
 
@@ -210,7 +212,7 @@ current() {
 current
 ```
 
-Compare both independent revisions. The Application generation must match `observedGeneration` and both conditions. The control UID and generation must match `observedControl`. Check the request against the current status below in the same shell. For initial provisioning or recovery, use `result=$bound` instead of a patch response.
+Compare both independent revisions. The Application generation must match `observedGeneration` and both conditions. The control UID and generation must match `observedControl`. Check the request against the current status below in the same shell. For initial provisioning or recovery, use `result=$bound` instead of a patch response. In a fresh shell, [identify the existing instance](#identify-an-existing-instance). Match the control UID, generation and intent to trusted inventory, then set `result=$record` for this read-only check.
 
 ```sh
 confirmed() {
