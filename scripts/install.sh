@@ -198,7 +198,8 @@ check_grants() {
         then
           (.metadata.namespace==null and
             (.metadata.name=="system:discovery" or .metadata.name=="system:basic-user" or
-             .metadata.name=="system:public-info-viewer" or .metadata.name=="system:service-account-issuer-discovery")
+             .metadata.name=="system:public-info-viewer" or .metadata.name=="system:service-account-issuer-discovery" or
+             .metadata.name=="system:cluster-trust-bundle-discovery")
             and .roleRef.name==.metadata.name)
           or ($state=="repeat" and
               ((.metadata.name==$name and .metadata.namespace==null) or
@@ -206,9 +207,11 @@ check_grants() {
         else true end)
     ' >/dev/null || fail 'Unexpected role binding for the Operator or its groups'
   done
+  # Kubernetes 1.37 enables ClusterTrustBundle discovery for service accounts.
   k get clusterroles -o json | jq -e '
     all(.items[] | select(.metadata.name=="system:discovery" or .metadata.name=="system:basic-user" or
-       .metadata.name=="system:public-info-viewer" or .metadata.name=="system:service-account-issuer-discovery");
+       .metadata.name=="system:public-info-viewer" or .metadata.name=="system:service-account-issuer-discovery" or
+             .metadata.name=="system:cluster-trust-bundle-discovery");
        .metadata.name as $role |
        all(.rules[];
          ((.resources // [])==[] and .verbs==["get"] and (.nonResourceURLs|length)>0 and
@@ -221,6 +224,9 @@ check_grants() {
               (.nonResourceURLs - ["/.well-known/openid-configuration","/.well-known/openid-configuration/",
                 "/openid/v1/jwks","/openid/v1/jwks/"] | length)==0
             else false end)) or
+         ($role=="system:cluster-trust-bundle-discovery" and
+           .apiGroups==["certificates.k8s.io"] and .resources==["clustertrustbundles"] and
+           (.verbs|sort)==["get","list","watch"]) or
          ($role=="system:basic-user" and .verbs==["create"] and
            (if .apiGroups==["authorization.k8s.io"] then
               (.resources - ["selfsubjectaccessreviews","selfsubjectrulesreviews"] | length)==0

@@ -64,11 +64,11 @@ case "$1 $2" in
       echo '{"items":[{"metadata":{"name":"system:discovery"},"rules":[{"nonResourceURLs":["/metrics"],"verbs":["get"]}]}]}'
     elif [[ $scenario == broad ]]; then
       echo '{"items":[{"metadata":{"name":"system:discovery"},"rules":[{"resources":["pods"],"verbs":["create"]}]}]}'
-    else echo '{"items":[]}'; fi ;;
+    else echo '{"items":[{"metadata":{"name":"system:cluster-trust-bundle-discovery"},"rules":[{"apiGroups":["certificates.k8s.io"],"resources":["clustertrustbundles"],"verbs":["get","list","watch"]}]}]}'; fi ;;
   'get clusterrolebindings'|'get rolebindings')
     if [[ $scenario == external ]]; then
       echo '{"items":[{"metadata":{"name":"extra"},"subjects":[{"kind":"Group","name":"system:serviceaccounts"}]}]}'
-    else echo '{"items":[]}'; fi ;;
+    else echo '{"items":[{"metadata":{"name":"system:cluster-trust-bundle-discovery"},"roleRef":{"name":"system:cluster-trust-bundle-discovery"},"subjects":[{"kind":"Group","name":"system:serviceaccounts"}]}]}'; fi ;;
   'get '*)
     if [[ $scenario == foreign ]]; then echo 'clusterrole/foreign'; fi
     if [[ $scenario == unreadable ]]; then exit 1; fi ;;
