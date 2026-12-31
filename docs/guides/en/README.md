@@ -1,15 +1,24 @@
 # PaaS Engine guides
 
-Run an existing container image on Kubernetes. The [S02 candidate](installation.md) supports workers and internal web applications. A trusted provisioner creates the Application and a separate control that says whether it may run.
+[Documentation home](../../README.md)
 
-- **Cluster administrator** — [Install the Operator](installation.md) on a disposable cluster and verify admission.
-- **First deployment** — [Run nginx](quickstart.md) and check the response from inside the cluster.
-- **Application developer** — [Choose the image, resources, replicas, port and probes](application.md).
-- **Provisioner or administrator** — [Create an instance, stop it and start it again](administration.md).
-- **Something went wrong** — [Find the symptom and recover safely](troubleshooting.md).
+Bring an existing container image. For this evaluation, work with a trusted administrator on a disposable Kubernetes cluster. The Operator manages the rollout and reports whether the requested version is ready.
+
+## Your first deployment
+
+![From two records to a verified installation, then a first deployment and everyday operation](../../diagrams/learning-path.svg)
+
+1. **Learn** [how the Operator works](../../papers/white-paper.md). An Application describes the workload. Its separate control records permission to run.
+2. **Prepare** with your cluster administrator. [Install the Operator](installation.md) and verify admission and permissions before enabling writers.
+3. **Deploy** [your first application](quickstart.md) with a trusted provisioner. Follow the workload to readiness and test its internal Service.
+4. **Use and operate** the workload. Pick your next task below.
+
+## Already set up?
+
+- **Developer** · [Configure the workload](application.md). Choose a worker or an internal web application and set its resources.
+- **Provisioner or manager** · [Manage Start and Stop](administration.md). Check the binding and verify the outcome.
+- **Troubleshooter** · [Find the failure](troubleshooting.md). Start with the latest request and check what Kubernetes observed.
 
 ## How many copies would run?
 
-An Application with `replicas: 3` requests three copies when running. A configuration writer can scale it to four by changing `spec.replicas` to `4`. The fourth copy needs its own CPU and memory reservation. A stopped Application keeps the new count for its next Start. See [running capacity](application.md#choose-the-running-capacity) and [the scaling exercise](quickstart.md#try-a-change).
-
-The candidate is for evaluation. For the broader design, see the [White Paper](../../papers/white-paper.md) and the [Alpha specification](../../papers/yellow-paper.md). The [documentation index](../../README.md) also covers development and contributions.
+See [running capacity](application.md#choose-the-running-capacity) for replicas and resource reservations. Try the [scaling exercise](quickstart.md#try-a-change) after the first deployment.

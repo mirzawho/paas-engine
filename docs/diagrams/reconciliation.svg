@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="312" height="360" viewBox="0 0 312 360" role="img" aria-labelledby="title description">
+  <title id="title">A running Application on Kubernetes</title>
+  <desc id="description">Both records reach the API. The Operator reads them, reconciles the Deployment and optional Service, observes Kubernetes resources and reports status to the Application.</desc>
+  <rect width="312" height="360" rx="9" fill="#f3f8fc"/>
+  <g font-family="Arial, sans-serif" font-size="14" text-anchor="middle" fill="#153452">
+    <g fill="#e0efff" stroke="#32638a">
+      <rect x="6" y="9" width="145" height="49" rx="6"/>
+      <rect x="161" y="9" width="145" height="49" rx="6"/>
+      <rect x="46" y="86" width="220" height="35" rx="6"/>
+      <rect x="46" y="149" width="220" height="48" rx="6"/>
+      <rect x="46" y="225" width="220" height="48" rx="6"/>
+      <rect x="46" y="301" width="220" height="48" rx="6"/>
+    </g>
+    <g fill="none" stroke="#32638a" stroke-width="2">
+      <path d="M79 58v14h154V58M156 72v14m-5 -6 5 6 5 -6"/>
+      <path d="M156 121v28m-5 -6 5 6 5 -6M156 197v28m-5 -6 5 6 5 -6M156 273v28m-5 -6 5 6 5 -6"/>
+      <path d="M266 325h24V173h-24m6 -5 -6 5 6 5"/>
+      <path d="M46 173H22V102H46m-6 -5 6 5 -6 5"/>
+    </g>
+    <text x="78" y="29" font-weight="bold">Application</text>
+    <text x="78" y="48">What to run</text>
+    <text x="233" y="29" font-weight="bold">ApplicationControl</text>
+    <text x="233" y="48">May it run?</text>
+    <text x="156" y="109" font-weight="bold">Kubernetes API</text>
+    <text x="156" y="169" font-weight="bold">Operator</text>
+    <text x="156" y="187">Reconcile and report status</text>
+    <text x="156" y="245" font-weight="bold">Deployment</text>
+    <text x="156" y="263">Service when a port is set</text>
+    <text x="156" y="321" font-weight="bold">Kubernetes</text>
+    <text x="156" y="339">Roll out Pods, route traffic</text>
+    <text x="13" y="137" transform="rotate(-90 13 137)">Status</text>
+    <text x="302" y="250" transform="rotate(-90 302 250)">Observe</text>
+  </g>
+</svg>

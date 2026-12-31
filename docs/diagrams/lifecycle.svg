@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="312" height="446" viewBox="0 0 312 446" role="img" aria-labelledby="title description">
+  <title id="title">Stop and Start after a workload has run</title>
+  <desc id="description">Management requests Stop. The Operator scales the owned Deployment to zero and observes termination before reporting Stopped. A later Start checks the latest template at zero and restores the requested count.</desc>
+  <rect width="312" height="446" rx="9" fill="#f3f8fc"/>
+  <g font-family="Arial, sans-serif" font-size="14" text-anchor="middle" fill="#153452">
+    <rect x="10" y="10" width="292" height="51" rx="6" fill="#e0efff" stroke="#32638a"/>
+    <text x="156" y="31" font-weight="bold">Stop requested</text>
+    <text x="156" y="49">Control intent becomes stopped</text>
+    <path d="M156 63v18m-5 -6 5 6 5 -6" stroke="#32638a" fill="none" stroke-width="2"/>
+    <rect x="10" y="85" width="292" height="51" rx="6" fill="#ffffff" stroke="#32638a"/>
+    <text x="156" y="106" font-weight="bold">Draining</text>
+    <text x="156" y="124">Deployment at zero, Pods terminating</text>
+    <path d="M156 138v18m-5 -6 5 6 5 -6" stroke="#32638a" fill="none" stroke-width="2"/>
+    <rect x="10" y="160" width="292" height="51" rx="6" fill="#e0efff" stroke="#32638a"/>
+    <text x="156" y="181" font-weight="bold">Stopped observed</text>
+    <text x="156" y="199">Owned Pods are gone</text>
+    <path d="M156 213v18m-5 -6 5 6 5 -6" stroke="#32638a" fill="none" stroke-width="2"/>
+    <rect x="10" y="235" width="292" height="51" rx="6" fill="#ffffff" stroke="#32638a"/>
+    <text x="156" y="256" font-weight="bold">Start requested</text>
+    <text x="156" y="274">Control intent becomes running</text>
+    <path d="M156 288v18m-5 -6 5 6 5 -6" stroke="#32638a" fill="none" stroke-width="2"/>
+    <rect x="10" y="310" width="292" height="51" rx="6" fill="#e0efff" stroke="#32638a"/>
+    <text x="156" y="331" font-weight="bold">Preparing at zero</text>
+    <text x="156" y="349">Verify latest template and ReplicaSet</text>
+    <path d="M156 363v18m-5 -6 5 6 5 -6" stroke="#32638a" fill="none" stroke-width="2"/>
+    <rect x="10" y="385" width="292" height="51" rx="6" fill="#ffffff" stroke="#32638a"/>
+    <text x="156" y="406" font-weight="bold">Restore the requested count</text>
+    <text x="156" y="424">Check current rollout and readiness</text>
+  </g>
+</svg>
