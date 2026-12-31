@@ -235,6 +235,7 @@ if [[ -n ${INSTALL_FILE:-} ]]; then
     cmp "$dir/before" "$dir/rejected"
     echo 'Mismatched installation record rejected with identities intact'
     echo "Installer $trust: wrong UID, missing record and trust drift rejected without replacement"
+    "${client[@]}" create namespace "$APP_NAMESPACE"
     # Exercise the actual admission route, independently of the local TLS check.
     local -a operator=(--as="system:serviceaccount:$ns:$manager" --as-group=system:serviceaccounts
       --as-group="system:serviceaccounts:$ns" --as-group=system:authenticated)
@@ -285,10 +286,8 @@ if [[ -n ${INSTALL_FILE:-} ]]; then
     test -z "$(kind get clusters | grep -Fx "$supplied_cluster" || true)"
     trap 'kind delete cluster --name "$supplied_cluster" --kubeconfig "$KUBECONFIG"' EXIT
     kind create cluster --name "$supplied_cluster" --image "$NODE_IMAGE" --kubeconfig "$KUBECONFIG" --wait 120s
-    kubectl --kubeconfig "$KUBECONFIG" --context "kind-$supplied_cluster" create namespace project-demo
     smoke_install "$supplied_cluster" supplied
   )
-  k create namespace project-demo
   smoke_install "$cluster" evaluation
   k get secret paas-engine-webhook-tls -o 'jsonpath={.data.ca\.crt}' | base64 -d >"$dir/ca.crt"
   export PAAS_RBAC_FIXTURE_UID=$(k get namespace "$ns" -o jsonpath='{.metadata.uid}')
@@ -533,7 +532,7 @@ export TEST_CONTEXT="kind-$cluster" TEST_DISPOSABLE=true OPERATOR_IMAGE="$IMAGE"
     source_record="$dir/$cluster-record"
     cp "$source_record" "$dir/running-record"
     bash "$installer" --context "kind-$cluster" \
-      --cluster-uid "$(k get namespace kube-system -o jsonpath='{.metadata.uid}')" \
+      --cluster-uid "$(jq -er .clusterUID "$source_record")" \
       --confirm-disposable --record "$source_record" --dev-local-ca
     cmp "$source_record" "$dir/running-record"
     workload_snapshot >"$dir/repeated"
