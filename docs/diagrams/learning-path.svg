@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="312" height="296" viewBox="0 0 312 296" role="img" aria-labelledby="title description">
+  <title id="title">Learning path</title>
+  <desc id="description">Learn the two records, have an administrator install and check admission, deploy with a provisioner, then configure or operate.</desc>
+  <rect width="312" height="296" rx="9" fill="#d8e6f4"/>
+  <g font-family="Arial, sans-serif" font-size="14" text-anchor="middle" fill="#153452">
+    <rect x="10" y="10" width="292" height="51" rx="6" fill="#dcecff" stroke="#32638a"/>
+    <text x="156" y="31" font-weight="bold">Learn</text>
+    <text x="156" y="49">Understand the two records</text>
+    <path d="M156 63v18m-5 -6 5 6 5 -6" stroke="#32638a" fill="none" stroke-width="2"/>
+    <rect x="10" y="85" width="292" height="51" rx="6" fill="#edf4fa" stroke="#32638a"/>
+    <text x="156" y="106" font-weight="bold">Prepare</text>
+    <text x="156" y="124">Administrator verifies installation</text>
+    <path d="M156 138v18m-5 -6 5 6 5 -6" stroke="#32638a" fill="none" stroke-width="2"/>
+    <rect x="10" y="160" width="292" height="51" rx="6" fill="#dcecff" stroke="#32638a"/>
+    <text x="156" y="181" font-weight="bold">Deploy</text>
+    <text x="156" y="199">Provision and test a first workload</text>
+    <path d="M156 213v18m-5 -6 5 6 5 -6" stroke="#32638a" fill="none" stroke-width="2"/>
+    <rect x="10" y="235" width="292" height="51" rx="6" fill="#edf4fa" stroke="#32638a"/>
+    <text x="156" y="256" font-weight="bold">Use and operate</text>
+    <text x="156" y="274">Configure, manage or troubleshoot</text>
+  </g>
+</svg>

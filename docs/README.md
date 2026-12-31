@@ -1,35 +1,55 @@
 # PaaS Engine documentation
 
-The S02 candidate runs existing images on Kubernetes in a trusted, disposable environment. Start with the [English guides](guides/en/README.md) or choose a task below.
+Run an existing image on Kubernetes. The Operator manages the rollout and reports readiness. An Application describes the workload. A separate ApplicationControl lets an authorized management identity stop it without losing its configuration.
 
-## User guides
+> [!IMPORTANT]
+> Use a disposable cluster with trusted administrators. The evaluation requires protected admission and separate permissions for configuration and lifecycle changes.
 
-- [Run nginx](guides/en/quickstart.md) on an installed Operator. Check the current rollout and get an HTTP response through the internal Service.
-- [Configure an Application](guides/en/application.md) with the supported image, resource, replica, port and probe fields.
-- [Troubleshoot a workload](guides/en/troubleshooting.md) by checking the current request, conditions and Pod events.
+<a name="user-guides"></a>
 
-## Administration
+## Learn
 
-- [Install the candidate](guides/en/installation.md) using the reviewed bundle, administrator-supplied certificates and protected admission.
-- [Provision, stop and start an Application](guides/en/administration.md) with separate authorized identities. Verify the binding, drain and resumption.
-- [Check a retained control](guides/en/quickstart.md#check-for-a-retained-control) after deleting the tutorial Application. Automatic orphan cleanup is still planned.
-- [Review the security model](../SECURITY.md) and [report a suspected vulnerability privately](../.github/SECURITY.md).
+[How the Operator works](papers/white-paper.md) explains why an Application needs a control and how Kubernetes runs the workload. [Follow the English learning path](guides/en/README.md) if you're new to the project.
 
-## Technical papers
+## Get started
 
-- [White Paper](papers/white-paper.md) explains why configuration and lifecycle control are separate and how the Operator works with Kubernetes.
-- [Yellow Paper](papers/yellow-paper.md) defines the Alpha contract. Start with [baseline coverage](papers/yellow-paper.md#baseline-api-coverage) for available fields and [validation limits](papers/yellow-paper.md#scope-and-validation-limits) for the evidence.
+1. **Administrator** · [Install the Operator](guides/en/installation.md) and verify access before enabling Project writers.
+2. **Developer and provisioner** · [Deploy your first application](guides/en/quickstart.md). Check readiness and get a response through the internal Service.
+
+## Use the Operator
+
+[Configure an Application](guides/en/application.md) to run a worker or a web service. Choose a replica count, CPU and memory, and optional HTTP probes.
+
+<a name="administration"></a>
+
+## Operate a workload
+
+- **Trusted provisioner** · [Create an Application and bind its control](guides/en/administration.md).
+- **Authorized management identity** · [Check the instance before Start or Stop](guides/en/administration.md#identify-an-existing-instance).
+- [Diagnose a failed rollout](guides/en/troubleshooting.md) or investigate a missing response.
+
+- [Check for a retained control](guides/en/quickstart.md#check-for-a-retained-control) after deleting an Application. Ask an administrator to review any orphan.
+
+<a name="technical-papers"></a>
+
+## Reference
+
+[Supported fields](papers/yellow-paper.md#baseline-api-coverage) · [Alpha contract](papers/yellow-paper.md) · [Validation limits](papers/yellow-paper.md#scope-and-validation-limits)
+
+[Security model](../SECURITY.md) · [Report a vulnerability privately](../.github/SECURITY.md)
 
 ### Technical appendices
 
-- [Dependencies and verification](papers/appendices/dependencies.md) lists pinned tools, test platforms, checksums and commands.
-- [Operator candidates](papers/appendices/releases.md) explains how to verify image identity and recover an interrupted publication.
-- [ADR 0001 — Application contract](papers/appendices/adr/0001-application-contract.md) records the API choices and alternatives.
-- [ADR 0002 — Configuration revisions](papers/appendices/adr/0002-configuration-revisions.md) explains the planned immutable snapshots.
-- [ADR 0003 — Schema and admission](papers/appendices/adr/0003-schema-and-admission.md) records the original API-server experiment and its limits.
+- [Tools and test environments](papers/appendices/dependencies.md)
+- [Image and installation evidence](papers/appendices/releases.md)
+- [Application design](papers/appendices/adr/0001-application-contract.md)
+- [Configuration revisions](papers/appendices/adr/0002-configuration-revisions.md)
+- [Schema and admission experiments](papers/appendices/adr/0003-schema-and-admission.md)
 
-## Contributing
+<a name="contributing"></a>
 
-Follow [Contributing](../CONTRIBUTING.md) to run local checks and submit a change. For agent-assisted work, see the [engineering workflow](engineering.md).
+## Contribute
 
-English is canonical. Use the [writing guide](writing-style.md) and [glossary](glossary.md) when editing. The [localization guide](localization.md) covers reviewed translations of the root README and user guides.
+[Make a change](../CONTRIBUTING.md) · [Engineering workflow](engineering.md) · [Translate a guide](localization.md)
+
+For documentation, use the [writing guide](writing-style.md), [glossary](glossary.md) and [reader map](reader-map.md).
