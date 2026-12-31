@@ -6,24 +6,56 @@ A Kubernetes developer opening PaaS Engine for the first time should be able to 
 
 | Reader's question | Form | Example |
 | --- | --- | --- |
+| What is this product and who needs it? | Overview | Explain the problem, current capability and first useful route. |
+| What does a control do? | Concept | Show how the Application and its control determine what the Operator runs. |
 | How can I learn this safely? | Tutorial | Walk through a disposable nginx deployment. Start with known inputs and show the result of each step. |
 | How do I do this now? | How-to guide | Show an authorized administrator how to stop one Application and verify the drain. |
 | Which values are valid? | Reference | Link to the [field table](papers/yellow-paper.md#field-table-and-decision-state) for types, defaults and constraints. |
 | Why does this work this way? | Explanation | Use the [White Paper](papers/white-paper.md) to explain the separation of configuration and lifecycle control. |
+| What was actually tested? | Maintainer evidence | Record the exact candidate, environment, commands, limitations and outcomes in the technical appendices. |
 
 Choose the main purpose before drafting. Link to related material when a second question arises. Use the existing [documentation index](README.md) and English guides. Keep normative requirements in the [Yellow Paper](papers/yellow-paper.md), design rationale in the decision records and experimental evidence in the technical appendices.
+
+## Map the knowledge and the routes
+
+For a small edit, check who uses the page, where they arrive and what they do next. For a new section or redesign, sketch the structure before drafting.
+
+1. **Map the concepts.** Start with what the reader knows. For example, a Kubernetes user knows a Deployment. Introduce an Application and its protected control before explaining how the Operator reconciles a Deployment. Identify which concepts depend on others and which features are still planned.
+2. **Assign a home to each topic.** Inventory existing pages and inbound anchors. For each page record the audience, question, type, prerequisites, outcome and next step. Pick one authoritative explanation. Keep, move or merge existing material and repair links to moved sections.
+3. **Trace different routes.** A first-time visitor may need an overview. An experienced administrator can go straight to installation. A developer who already has a verified installation can begin the tutorial. A directory tree cannot show these choices.
+4. **Label the links.** Sketch each connection as *source → relationship → destination*. Distinguish a prerequisite from a next step, related explanation, reference or recovery path. Check that required steps form a complete route without loops.
+
+For example, a reader deploying an application needs a verified installation. Understanding the architectural rationale can wait.
+
+| From | Relationship | Destination |
+| --- | --- | --- |
+| First deployment | Required first | [Verify admission](guides/en/installation.md#verify-access) |
+| First deployment | Next step | [Choose capacity](guides/en/application.md#choose-the-running-capacity) |
+| First deployment | Related explanation | [Why control is separate](papers/white-paper.md#starting-and-stopping-an-application) |
+| First deployment | Reference | [Supported fields](papers/yellow-paper.md#baseline-api-coverage) |
+| First deployment | Recovery | [Diagnose a failed rollout](guides/en/troubleshooting.md#find-the-symptom) |
+
+Review the map and rendered prototypes before a broad rewrite. Record the revision, unresolved questions and corrections. Follow the project's delivery rules for authority and stage acceptance.
+
+## Design the page before writing
+
+Open with the outcome and the mental model the reader needs. Keep critical availability, authorization and safety conditions beside the actions they constrain. Link advanced mechanics, rare cases and detailed evidence from the relevant step. Reserve implementation history and CI records for maintainers.
+
+- Use one descriptive H1, H2s for the main questions or tasks and H3s for their parts. Leave space between short sections. Use **bold** for a key decision or action and *italics* sparingly for a term or distinction.
+- Use bullets for parallel choices, numbered steps for dependent actions and narrow tables for comparisons. Label code fences with the language. Show expected output separately. Reserve GitHub alerts for important context or a concrete danger.
+- Put a visual next to the explanation when it makes a relationship easier to follow. Use a component diagram for responsibilities, a flowchart for decisions, a sequence diagram for ordered interaction or a state diagram for lifecycle. A short explanation may be enough.
+
+Prefer GitHub-compatible Mermaid or a small repository-owned SVG or PNG with maintainable source. Label actors, arrows and states. Distinguish current behavior from plans and explain important omissions. Provide a caption or text equivalent and useful image alt text. Check reading order, contrast and legibility at narrow and wide widths in both themes. Never rely on color alone or invent measurements.
 
 ## Give readers a path through the task
 
 1. **State the outcome and scope.** Say who can do the task, what they will have at the end and which version or environment the instructions cover.
 2. **Put prerequisites before commands.** Name the working directory, Kubernetes context, namespace, identity and permissions that matter. Explain each variable and placeholder before use. Give readers a way to check the target before a write.
-3. **Show the steps in order.** Use a working example and say why a consequential step matters. Keep safety checks, identity tests and failure handling with the action they protect. Separate commands from sample output.
+3. **Show the steps in order.** Keep the essential sequence on one page. Link a genuine prerequisite once and keep optional exercises separate. Reuse a single authoritative script or sample and test the documented route. Use a working example and say why a consequential step matters. Keep safety checks, identity tests and failure handling with the action they protect. Separate commands from sample output.
 4. **Show what success looks like.** A successful request may only acknowledge a change. For Stop, direct readers to the [current control and conditions](guides/en/administration.md#verify-the-result) and the [termination evidence](papers/yellow-paper.md#stopping-and-termination-evidence).
 5. **Help readers recover.** Pair an observable symptom with a safe check and the next action. For example, if the control is missing, verify the Application's identity and follow the [recovery policy](papers/yellow-paper.md#registration-loss-and-cleanup) before requesting a start.
 
 Use headings that describe a task or answer a question. Explain unfamiliar terms where they first matter. Write directly to the reader and name the actor when permissions differ. Prefer “The provisioner creates the control” to “Control creation must be performed.” Use short paragraphs, familiar words and the [glossary](glossary.md). Define an unfamiliar abbreviation on first use.
-
-Use numbered steps for sequences and tables for comparisons. Keep tables narrow enough to scan. Give links descriptive names and meaningful images useful alternative text. Keep essential instructions in text. Cut filler, repeated summaries, marketing claims and warnings that give the reader no action. Judge clarity by whether someone can follow the instructions.
 
 ## Check the claim before publishing
 
@@ -41,7 +73,7 @@ For a README, lead with the product's purpose, current availability and a useful
 
 ## Example from the installation guide
 
-**Before** — an excerpt from [Install in order](guides/en/installation.md#install-in-order).
+**Before** — an earlier version of [Install in order](guides/en/installation.md#install-in-order).
 
 > The manager must serve HTTPS before registration, and its readiness requires the matching fail-closed registration.
 
@@ -51,7 +83,7 @@ An Application describes what to run. Its separate ApplicationControl records wh
 
 The API server uses the public certificate authority (CA) bundle to verify the webhook's identity. Once registered, the webhook must respond for Kubernetes to accept a matching request.
 
-Withhold permission to create or update Applications and controls until the checks pass. Set `ADMISSION_DIR` to the protected directory supplied by your trusted issuer. It contains the serving certificate and chain in `tls.crt`, its private key in `tls.key` and the public CA certificates in `ca.crt`. Keep the key out of the bundle and logs.
+Withhold permission to create or update Applications and controls until the checks pass. Set `ADMISSION_DIR` to the protected directory prepared by the administrator. Keep the serving key private and obtain the signed certificate and public CA bundle from the trusted issuer. It contains the serving certificate and chain in `tls.crt`, its private key in `tls.key` and the public CA certificates in `ca.crt`. Keep the key out of the bundle and logs.
 
 In the installation shell, check the certificate chain and the Service name with OpenSSL.
 
@@ -71,6 +103,12 @@ Verify admission and role-based access control before enabling writers. [Grant e
 
 ## Final read
 
-Follow the page as a new reader. Check that the first action is clear, each command has its inputs, the result is observable and failure advice is safe. Check links, headings and examples in rendered Markdown. For translations, use the [localization guide](localization.md).
+Separate the technical check from the reader review. Before delivery, give an independent reader the rendered public entry page and the intended audience’s starting knowledge. Withhold the implementation report and expected answers.
+
+Ask the reader to find the product's purpose, current capabilities and first action. Have them trace prerequisites, complete the tutorial in the authorized environment where applicable, recognize success and find recovery and the next task. Ask what they think a diagram means before explaining it.
+
+Record each question, answer, section and route. Note misleading impressions, undefined terms, repeated jumps, missing prerequisites, unclear visuals and any blocked action. Fix actionable problems and repeat affected checks. A useful result is an accurate answer and a safe route the reader can follow. Counts and scores cannot establish comprehension.
+
+Label an agent cold-read as a simulation. Record human feedback only when someone actually participated. Report untested commands, missing evidence and rendering limits. For translations, use the [localization guide](localization.md).
 
 These practices draw on the [Google developer documentation style guide](https://developers.google.com/style) and [Diátaxis](https://diataxis.fr/).
