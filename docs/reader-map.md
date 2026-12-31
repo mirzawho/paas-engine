@@ -24,7 +24,7 @@ Read each arrow as a named relationship. The current evaluation uses the Operato
 - **Writes → depend on** Kubernetes RBAC and fail-closed admission. The API server checks the serving certificate against the registered CA before calling the webhook. This trust is for admission.
 - **Operator → reconciles** the two API records into an owned Deployment and, for a port, an internal Service. Kubernetes rolls out ReplicaSets and Pods and routes to ready endpoints. The Operator observes convergence and reports status against both independent revisions.
 - **Stop → requests** zero effective replicas. Observed drain precedes Stopped. **Start → depends on** completed drain and the latest verified target at zero after an applied stop. Missing control blocks activation and growth. Neither status nor a Service proves physical isolation.
-- **Planned** builds, registry hosting, commercial policy, shared configuration, public routes and application TLS belong outside the current evaluation. The [baseline coverage](papers/yellow-paper.md#baseline-api-coverage) distinguishes the supported fields from the wider design.
+- **Accepted beyond the evaluation** · The wider Alpha contract covers shared configuration, public routes and opt-in application TLS. **Planned platform services** · Core, builds, registry hosting and commercial policy are future work. The [baseline coverage](papers/yellow-paper.md#baseline-api-coverage) distinguishes the supported fields from the wider design.
 
 ## Routes and visuals
 
@@ -56,10 +56,11 @@ Keep the existing paths. Rework the root, both indexes and White Paper. Move the
 
 ### Reference routes
 
-All of these pages stay in place. Their section inventory and inbound links are recorded in the [blueprint issue](https://github.com/mirzawho/paas-engine/issues/139) delivery. Treat that inventory as a snapshot.
+All of these pages stay in place. The [blueprint issue](https://github.com/mirzawho/paas-engine/issues/139) links the starting heading inventory and reference routes. Read the rows as reference pages with existing tables or text unless marked as a guide or decision. The named starting point is the reader's prerequisite. The result names the topic the page owns.
 
 | Reader and page | Starting point → answer | Next or optional |
 | --- | --- | --- |
+| Contributor · [contribution guide](../CONTRIBUTING.md) | Git basics → run checks, find an issue and submit a pull request | Engineering workflow |
 | Administrator · [security](../SECURITY.md) | Trust boundary → decide who may run code | Admission reference |
 | Maintainer · [admission](../modules/operator/config/webhook/README.md) | Manager configuration → understand serving and registration | Installation recovery |
 | Implementer · [application decision](papers/appendices/adr/0001-application-contract.md) | Field table → understand lifecycle and resource choices | Configuration decision |
@@ -72,3 +73,24 @@ All of these pages stay in place. Their section inventory and inbound links are 
 | Editor · [writing](writing-style.md) | Reader goal → select a form and test the route | Glossary |
 | Translator · [localization](localization.md) | English source revision → preserve meaning, links and access rules | Glossary and review |
 | Reader or editor · [glossary](glossary.md) | Unfamiliar term → choose consistent wording | Concepts or translation |
+
+### Section and anchor changes
+
+**Default** · Keep every other section on its current page and fragment. This includes all contract, reference, evidence and contributor headings. Rework prose and add diagrams in place. For the following exceptions, paths are relative to the repository root. Retain a short link under the old heading when a fragment moves. Update all in-tree links to the destination in the same change.
+
+| Source | Action and destination | Incoming links |
+| --- | --- | --- |
+| README.md#try-it-on-a-disposable-cluster | Rework as README.md#get-started, with setup in docs/guides/en/installation.md | Retain old trial link |
+| README.md#what-an-application-looks-like | Move examples to docs/guides/en/application.md#start-with-a-worker | Leave link to examples |
+| README.md#beyond-the-baseline | Merge into README.md#roadmap | Keep route to roadmap |
+| docs/README.md#user-guides | Split into #learn, #get-started and #use-the-operator on the same page | Link to the three routes |
+| docs/README.md#administration | Split into #get-started and #operate-a-workload | Link to install and manage |
+| docs/README.md#technical-papers | Merge into #reference, keep #technical-appendices | Link to reference |
+| docs/guides/en/README.md#how-many-copies-would-run | Move example to docs/guides/en/application.md#choose-the-running-capacity | Keep bridge for Yellow Paper |
+| docs/guides/en/quickstart.md#run-nginx-on-a-disposable-cluster | Use #deploy-your-first-application as title | Retain sample route at old heading if needed |
+| docs/guides/en/administration.md#provision-a-new-instance | Inline tutorial steps at docs/guides/en/quickstart.md#provision-the-sample | Keep original procedure and anchor |
+| docs/guides/en/administration.md#identify-an-existing-instance and #verify-the-result | Inline basic checks at docs/guides/en/quickstart.md#check-current-readiness | Keep administration anchors for troubleshooting and writing examples |
+| docs/guides/en/installation.md#get-the-bundle | Merge download and verification into the same section for the installer | Keep old fragment and local links |
+| docs/guides/en/installation.md#install-in-order | Rework in place for the executable | Keep writing-example links |
+
+Keep #prepare-the-cluster, #verify-access and #recover-safely in installation. Keep #check-the-http-response, #try-a-change and #check-for-a-retained-control in quickstart. Keep #find-the-symptom in troubleshooting and #submit-a-conditional-request in administration. Preserve links from the contract, index and guides to those sections. The White Paper keeps all anchors with a new architecture visual at #system-architecture and lifecycle transitions at #starting-and-stopping-an-application.
