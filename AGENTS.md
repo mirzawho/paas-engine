@@ -16,7 +16,7 @@ Use [github-task](.agents/skills/github-task/SKILL.md) for selection, recovery, 
 
 The interactive agent coordinates. Use [Planner](.agents/roles/planner.md) for scope and tests, [Implementer](.agents/roles/implementer.md) for the change, [Verifier](.agents/roles/verifier.md) for independent acceptance evidence and [Reviewer](.agents/roles/reviewer.md) for independent quality review. Keep planning brief for small tasks. Use separate execution contexts for verification and review. Without subagents use separate sessions or human reviewers. Never certify your own work as independent.
 
-Use [technical-writing](.agents/skills/technical-writing/SKILL.md) for writing, editing, reviewing or translating documentation. Keep English canonical and limit reviewed translations to user guides.
+Use [technical-writing](.agents/skills/technical-writing/SKILL.md) for writing, editing, reviewing or translating documentation. Keep English canonical and limit reviewed translations to the root README and user guides.
 
 Load only relevant skills from `.agents/skills/<name>/SKILL.md`. Use native skill discovery or read the file directly. See [harness setup](docs/engineering.md) for adapters and limitations.
 

@@ -92,6 +92,10 @@
 /.agents/skills/technical-writing/*
 !/.agents/skills/technical-writing/SKILL.md
 !/.claude/skills/technical-writing
+!/.agents/skills/readme-writing/
+/.agents/skills/readme-writing/*
+!/.agents/skills/readme-writing/SKILL.md
+!/.claude/skills/readme-writing
 /CLAUDE.local.md
 /AGENTS.override.md
 /.agents-private/
