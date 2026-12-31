@@ -108,7 +108,15 @@ if [[ -n ${INSTALL_FILE:-} ]]; then
     args+=(--cluster-uid "$uid")
     if [[ $trust == supplied ]]; then args+=(--admission-dir "$dir/trust"); else args+=(--dev-local-ca); fi
     local installer=../../scripts/install.sh
+    cp "$config" "$dir/unmodified"
+    if bash "$installer" --context "missing-$target" --cluster-uid "$uid" --confirm-disposable \
+      --record "$record" --dev-local-ca >"$dir/error" 2>&1; then exit 1; fi
+    grep -q 'Keep writers isolated' "$dir/error"
+    if bash "$installer" --context "$context" --cluster-uid 00000000-0000-0000-0000-000000000000 \
+      --confirm-disposable --record "$record" --dev-local-ca >"$dir/error" 2>&1; then exit 1; fi
+    grep -q 'Unexpected kube-system UID' "$dir/error"
     bash "$installer" "${args[@]}" --dry-run
+    cmp "$config" "$dir/unmodified"
     test ! -e "$record"
     test -z "$("${client[@]}" get namespace "$ns" --ignore-not-found -o name)"
     bash "$installer" "${args[@]}"
@@ -129,14 +137,35 @@ if [[ -n ${INSTALL_FILE:-} ]]; then
     cmp "$record" "$dir/first-record"
     jq -e '(.objects|length)==13 and (.caSHA256|length)==64 and (.leafSHA256|length)==64' "$record" >/dev/null
     printf 'Installer %s: verified same 11 objects, Secret, registration, trust, manager and Pod on repeat\n' "$trust"
+    # Repeating without the original record must never adopt live objects.
+    args[4]=$dir/absent-record
+    if bash "$installer" "${args[@]}" >"$dir/error" 2>&1; then exit 1; fi
+    # A fresh attempt sees the existing bindings before the namespace check.
+    grep -q 'Unexpected role binding for the Operator or its groups' "$dir/error"
+    test ! -e "$dir/absent-record"
     # A replaced identity must not permit adoption or a write.
     jq '.objects[0].uid="foreign"' "$record" >"$dir/mismatch"
     args[4]=$dir/mismatch
     if bash "$installer" "${args[@]}" >"$dir/error" 2>&1; then exit 1; fi
     grep -q "Installation identities, trust or resources changed" "$dir/error"
+    jq '.leafSHA256=("0"*64)' "$record" >"$dir/mismatch"
+    if bash "$installer" "${args[@]}" >"$dir/error" 2>&1; then exit 1; fi
+    grep -q 'Installation identities, trust or resources changed' "$dir/error"
+    if [[ $trust == supplied ]]; then
+      args[4]=$record
+      mkdir "$dir/other-trust"
+      cp "$dir/trust/"* "$dir/other-trust/"
+      cp "$dir/tls.crt" "$dir/other-trust/tls.crt"
+      args[8]=$dir/other-trust
+      if bash "$installer" "${args[@]}" >"$dir/error" 2>&1; then exit 1; fi
+      grep -q 'Supplied trust differs: tls.crt' "$dir/error"
+    fi
+    cmp "$config" "$dir/unmodified"
+    cmp "$record" "$dir/first-record"
     snapshot >"$dir/rejected"
     cmp "$dir/before" "$dir/rejected"
     echo 'Mismatched installation record rejected with identities intact'
+    echo "Installer $trust: wrong UID, missing record and trust drift rejected without replacement"
     # Exercise the actual admission route, independently of the local TLS check.
     local -a operator=(--as="system:serviceaccount:$ns:$manager" --as-group=system:serviceaccounts
       --as-group="system:serviceaccounts:$ns" --as-group=system:authenticated)
@@ -333,6 +362,34 @@ export TEST_CONTEXT="kind-$cluster" TEST_DISPOSABLE=true OPERATOR_IMAGE="$IMAGE"
     verify_guide 1 True False
     source "$dir/quick-2"
     source "$dir/quick-3" | grep -F 'Welcome to nginx!'
+    # Check a repeat with traffic-bearing replicas. The same Deployment,
+    # Pods and Service must survive, and the live webhook must still reject.
+    workload_snapshot() {
+      client get deployments,replicasets,pods,services -o json |
+        jq -ceS --arg uid "$APP_UID" '
+          [.items[] | select(.metadata.labels["paas.mhmirzaei.ir/application-uid"]==$uid or
+            any(.metadata.ownerReferences[]?; .uid==$uid)) |
+            {kind, uid:.metadata.uid, generation:.metadata.generation, ip:.spec.clusterIP,
+             restarts:.status.containerStatuses[0].restartCount}] |
+          select((map(select(.kind=="Pod"))|length)==2 and
+            any(.[]; .kind=="Deployment") and any(.[]; .kind=="Service")) | sort_by(.uid)'
+    }
+    workload_snapshot >"$dir/running"
+    source_record="$dir/$cluster-record"
+    cp "$source_record" "$dir/running-record"
+    bash "$module/../../scripts/install.sh" --context "kind-$cluster" \
+      --cluster-uid "$(k get namespace kube-system -o jsonpath='{.metadata.uid}')" \
+      --confirm-disposable --record "$source_record" --dev-local-ca
+    cmp "$source_record" "$dir/running-record"
+    workload_snapshot >"$dir/repeated"
+    cmp "$dir/running" "$dir/repeated"
+    verify_guide 1 True False
+    source "$dir/quick-3" | grep -F 'Welcome to nginx!'
+    if client create --dry-run=server -f "$module/config/samples/application_minimal.yaml" 2>"$dir/denied"; then
+      exit 1
+    fi
+    grep -q 'writer role required' "$dir/denied"
+    echo 'Active repeat preserved workload, Service, HTTP and admission'
     if source "$dir/quick-4" 2>"$dir/rejection"; then exit 1; fi
     grep -q 'replicas' "$dir/rejection"
     kubectl --context "$OBSERVE_CONTEXT" -n "$APP_NAMESPACE" get "$app" "$APP_NAME" -o json |
