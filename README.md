@@ -1,50 +1,56 @@
 # PaaS Engine
 
-Run an existing container image on Kubernetes with a short Application manifest. The Operator manages the rollout and reports whether the requested version is ready. Administrators can stop and start the workload separately.
+**Run an existing container image on Kubernetes and see when your latest change is ready.**
+
+PaaS Engine is a Kubernetes Operator for developers and platform teams. Developers describe a workload in one short manifest. A separate control lets an administrator stop it. Updating the image while it’s stopped leaves it stopped.
+
+**Evaluation only** · Use a disposable cluster with a trusted administrator.
+
+[Documentation](docs/README.md) · [Learn the concepts](docs/papers/white-paper.md) · [Architecture](docs/papers/white-paper.md#system-architecture) · [Contribute](CONTRIBUTING.md)
+
+**Administrator** · [Getting started](#get-started)
+
+**Developer** · [Deploy your first application](docs/guides/en/quickstart.md)
 
 [![Product validation](https://github.com/mirzawho/paas-engine/actions/workflows/ci.yml/badge.svg)](https://github.com/mirzawho/paas-engine/actions/workflows/ci.yml) [![Apache License 2.0](https://img.shields.io/github/license/mirzawho/paas-engine)](LICENSE)
 
-**S02 candidate · Evaluation only**
+## What you can do today
 
-[Install the Operator](docs/guides/en/installation.md) · [Deploy your first application](docs/guides/en/quickstart.md) · [Troubleshooting](docs/guides/en/troubleshooting.md) · [Documentation](docs/README.md) · [Architecture](docs/papers/white-paper.md) · [Contributing](CONTRIBUTING.md)
-
-## Try it on a disposable cluster
-
-A trusted administrator can [prepare a disposable cluster](docs/guides/en/installation.md#prepare-the-cluster), download and verify the evaluation installer and choose admission trust. Use the guide to check permissions and live admission before provisioning an Application.
-
-The [native evaluation](https://github.com/mirzawho/paas-engine/actions/runs/53036582265) used single-node kind clusters running Kubernetes 1.37.0 on Linux amd64 and arm64. This is a fixed candidate for trusted administrators. The production release is planned separately.
-
-## What an Application looks like
-
-This [minimal example](modules/operator/config/samples/application_minimal.yaml) requests one nginx replica in an existing Project namespace. It omits the port, so the Operator creates no Service.
-
-```yaml
-apiVersion: paas.mhmirzaei.ir/v1alpha1
-kind: Application
-metadata:
-  name: web
-  namespace: project-demo
-spec:
-  image: nginx
-  resources:
-    requests:
-      cpu: "100m"
-      memory: "64Mi"
-    limits:
-      cpu: "250m"
-      memory: "128Mi"
-```
-
-A trusted provisioner creates the Application and a separate **ApplicationControl** bound to the Application’s Kubernetes UID. The Operator starts the workload only when the control requests `running`. To see nginx respond, follow the [quickstart](docs/guides/en/quickstart.md). Its two-replica sample adds port 80 and checks HTTP through the internal Service.
+- **Run a worker or an internal web application.** Set a port for an internal Service.
+- **Choose capacity.** Set a positive replica count and CPU and memory requests and limits per replica.
+- **Check a rollout.** Add optional HTTP startup and readiness probes. See whether the latest request is ready even when an older version still serves traffic.
+- **Stop and start safely.** An authorized manager can stop a workload and check that its Pods have terminated. Start restores the requested capacity with the latest settings.
 
 ## How it works
 
-- **Configure.** Choose an image, CPU and memory requests and limits, and a positive replica count. Add a port for an internal ClusterIP Service and optional HTTP startup and readiness probes. [Supported fields](docs/guides/en/application.md)
-- **Run.** The Operator keeps the Deployment in sync with the authorized request. Kubernetes schedules Pods and handles rolling updates. The Operator reports readiness for the current Application and control revisions. [Troubleshooting](docs/guides/en/troubleshooting.md)
-- **Stop and start.** An authorized Stop drains the workload and preserves the requested count. Editing the manifest while stopped cannot start it. Start uses the latest settings. [Administration](docs/guides/en/administration.md)
+A trusted provisioner creates two Kubernetes records. The **Application** describes what to run. The **ApplicationControl** records whether this instance may run. It points to the Application by namespace, name and Kubernetes UID.
 
-## Beyond the baseline
+![The Application and its control reach the Operator through the Kubernetes API. The Operator reconciles the Deployment and optional Service, observes the rollout and reports status.](docs/diagrams/reconciliation.svg)
 
-The [Alpha specification](docs/papers/yellow-paper.md) includes planned environment configuration, registry credentials, selectable deployment strategies, Ingress and optional application HTTPS. Core, Builder and Registry are planned for project management, image builds and hosting.
+The **Operator** checks both records and keeps the Deployment and optional Service in sync. Kubernetes schedules the Pods and routes traffic. The Operator reports readiness for the current configuration and control. A manifest alone cannot start a workload.
 
-[Contribute](CONTRIBUTING.md) · [Security and reporting](SECURITY.md) · [Apache License 2.0](LICENSE)
+<a name="try-it-on-a-disposable-cluster"></a>
+
+## Get started
+
+1. **Administrator** · [Install the Operator](docs/guides/en/installation.md) on a disposable cluster. Choose admission trust and verify access before enabling writers.
+2. **Developer and provisioner** · [Deploy your first application](docs/guides/en/quickstart.md). The tutorial uses nginx as a sample image. Run two replicas and request the welcome page through the internal Service.
+
+<a name="what-an-application-looks-like"></a>
+
+## Documentation
+
+- [Configure an Application](docs/guides/en/application.md) · Choose an image, resources, probes and capacity. See the [minimal example](docs/guides/en/application.md#start-with-a-worker).
+- [Manage Start and Stop](docs/guides/en/administration.md) · Verify the instance, request a change and confirm the result.
+- [Troubleshoot a workload](docs/guides/en/troubleshooting.md) · Trace a rejected write, a stalled rollout or a missing response.
+- [Technical reference](docs/README.md#reference) · Find the API contract, security model and [candidate evidence](docs/papers/appendices/releases.md).
+
+<a name="beyond-the-baseline"></a>
+
+## Roadmap
+
+The Operator is available for evaluation. **Core** for project management, **Builder** for image builds and **Registry** for hosting images are planned. The [Alpha specification](docs/papers/yellow-paper.md) also covers future environment configuration, public routes and application HTTPS.
+
+## Contribute
+
+[Contribution guide](CONTRIBUTING.md) · [Report a security issue](.github/SECURITY.md) · [Apache License 2.0](LICENSE)

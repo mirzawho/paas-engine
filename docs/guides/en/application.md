@@ -1,5 +1,7 @@
 # Configure an Application
 
+[Guide index](README.md) · [Documentation home](../../README.md)
+
 Choose an image, set the resources for one replica and decide whether the container needs a Service. A configuration writer can update these settings in an existing Project. A separate [ApplicationControl](administration.md) decides whether the workload runs.
 
 [Image](#choose-an-image) · [Resources and replicas](#choose-the-running-capacity) · [Internal HTTP](#serve-http-inside-the-cluster) · [Updates](#update-a-running-application)

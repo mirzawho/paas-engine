@@ -1,5 +1,7 @@
 # Troubleshoot an Application
 
+[Guide index](README.md) · [Documentation home](../../README.md)
+
 Start with what you tried to do. A denied write leaves the previous configuration in place. A saved change can still stall during rollout or drain.
 
 ![Check whether Kubernetes saved the change, then verify control, current status, Pods and Service. Follow the first failure.](../../diagrams/diagnosis.svg)
@@ -101,6 +103,6 @@ kubectl --context "$DIAG_CONTEXT" -n "$APP_NAMESPACE" get endpointslices \
 
 ## After a correction
 
-Read both records again. Verify the latest generation and the expected conditions before reporting recovery. The Operator does not roll back changes automatically.
+Read both records again. [Verify the latest generation and conditions](administration.md#verify-the-result) before reporting recovery. For the sample, [repeat the Service check](quickstart.md#check-the-http-response). The Operator does not roll back changes automatically.
 
 After deletion, a retained control can require [guarded administrator cleanup](quickstart.md#check-for-a-retained-control). Never remove an object on an uncertain read.

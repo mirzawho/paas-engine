@@ -1,5 +1,7 @@
 # Deploy your first application
 
+[Guide index](README.md) · [Documentation home](../../README.md)
+
 Run **two replicas** of a web application, confirm that the current version is ready and request a page through its internal Service. We’ll use nginx because it serves a familiar page. It’s an example container image.
 
 1. [Prepare the cluster and roles](#prepare-your-cluster-and-roles)
@@ -205,7 +207,7 @@ kubectl --context "$DIAG_CONTEXT" -n "$APP_NAMESPACE" exec "$CLIENT_POD" -- \
 
 Look for **Welcome to nginx!** in the response. If it fails, [check the Service and ready endpoints](troubleshooting.md#a-ready-workload-has-no-http-response). A direct Pod connection would bypass the Service.
 
-**Optional while it runs** · [Scale and test rejection](#try-a-change) or [try a failing readiness probe](application.md#try-a-failed-readiness-check) with a configuration writer. A manager with named patch access can [stop and start it](administration.md#stop-and-verify-drain). Return here for cleanup.
+**Optional before cleanup** · [Scale and test rejection](#try-a-change) or [try a failing readiness probe](application.md#try-a-failed-readiness-check) with a configuration writer. A manager with named patch access can [stop and start it](administration.md#stop-and-verify-drain). Return here for cleanup.
 
 ## Clean up this Application
 
@@ -266,6 +268,8 @@ kubectl --context "$CLEANUP_CONTEXT" -n paas-engine-system wait --for=delete \
 ```
 
 The API server rejects a changed UID or resource version. On a conflict, stop and inspect again. Never delete by prefix or label. [Automatic cleanup is pending](https://github.com/mirzawho/paas-engine/issues/54).
+
+[Configure your own workload](application.md) or return to the [guide index](README.md).
 
 ## Try a change
 
