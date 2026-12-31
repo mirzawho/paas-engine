@@ -206,6 +206,17 @@ check_grants() {
         else true end)
     ' >/dev/null || fail 'Unexpected role binding for the Operator or its groups'
   done
+  k get clusterroles -o json | jq -e '
+    all(.items[] | select(.metadata.name=="system:discovery" or .metadata.name=="system:basic-user" or
+       .metadata.name=="system:public-info-viewer" or .metadata.name=="system:service-account-issuer-discovery");
+       all(.rules[];
+         ((.resources // [])==[] and .verbs==["get"] and (.nonResourceURLs|length)>0) or
+         (.verbs==["create"] and
+           (if .apiGroups==["authorization.k8s.io"] then
+              (.resources - ["selfsubjectaccessreviews","selfsubjectrulesreviews"] | length)==0
+            elif .apiGroups==["authentication.k8s.io"] then .resources==["selfsubjectreviews"]
+            else false end))))
+  ' >/dev/null || fail 'Unexpected default role grants'
   local result
   for verb in get list watch create update patch delete; do
     if result=$(system auth can-i "$verb" secrets "${as_operator[@]}"); then
@@ -213,19 +224,35 @@ check_grants() {
     fi
     [[ $result == no ]] || fail 'Unable to verify effective Operator permissions'
   done
+  if result=$(system auth can-i create pods "${as_operator[@]}"); then
+    fail 'Operator has unexpected Pod creation permission'
+  fi
+  [[ $result == no ]] || fail 'Unable to verify effective Pod permissions'
 }
 check_grants
-for resource in namespaces customresourcedefinitions.apiextensions.k8s.io clusterroles.rbac.authorization.k8s.io \
-  clusterrolebindings.rbac.authorization.k8s.io validatingwebhookconfigurations.admissionregistration.k8s.io \
-  serviceaccounts rolebindings.rbac.authorization.k8s.io configmaps services deployments.apps secrets; do
-  system auth can-i get "$resource" --quiet || fail "Missing read permission: $resource"
-  if [[ $state == fresh ]]; then
-    system auth can-i create "$resource" --quiet || fail "Missing create permission: $resource"
-  fi
-done
-for resource in pods endpointslices.discovery.k8s.io replicasets.apps; do
+check_permissions() {
+  local scope=$1 resource
+  shift
+  for resource in "$@"; do
+    "$scope" auth can-i get "$resource" --quiet || fail "Missing read permission: $resource"
+    if [[ $state == fresh ]]; then
+      "$scope" auth can-i create "$resource" --quiet || fail "Missing create permission: $resource"
+    fi
+  done
+}
+check_permissions k namespaces customresourcedefinitions.apiextensions.k8s.io \
+  clusterroles.rbac.authorization.k8s.io clusterrolebindings.rbac.authorization.k8s.io \
+  validatingwebhookconfigurations.admissionregistration.k8s.io
+check_permissions system serviceaccounts rolebindings.rbac.authorization.k8s.io configmaps services deployments.apps secrets
+for resource in pods endpointslices.discovery.k8s.io; do
   system auth can-i list "$resource" --quiet || fail "Missing inspection permission: $resource"
 done
+for resource in pods replicasets.apps; do
+  system auth can-i get "$resource" --quiet || fail "Missing named read permission: $resource"
+done
+k auth can-i watch customresourcedefinitions.apiextensions.k8s.io --quiet || fail 'Missing CRD watch permission'
+system auth can-i watch deployments.apps --quiet || fail 'Missing rollout watch permission'
+system auth can-i list deployments.apps --quiet || fail 'Missing rollout list permission'
 system auth can-i create pods --subresource=portforward --quiet || fail 'Missing port-forward permission'
 
 if [[ $state == fresh ]]; then
@@ -276,8 +303,24 @@ elif [[ $state == fresh && -z $dry ]]; then
 fi
 check_trust() {
   local cert
+  # The parsers accept trailing data. Restrict each file to exactly one PEM.
+  for cert in "$tmp/ca.crt" "$tmp/tls.crt" "$tmp/tls.key"; do
+    awk -v key="$([[ $cert == *.key ]] && echo yes || echo no)" '
+      NR==1 {
+        if (key=="yes" && $0 ~ /^-----BEGIN (RSA |EC )?PRIVATE KEY-----$/) {
+          end=$0; sub("BEGIN","END",end)
+        } else if (key=="no" && $0=="-----BEGIN CERTIFICATE-----") {
+          end="-----END CERTIFICATE-----"
+        } else exit 1
+        next
+      }
+      done { exit 1 }
+      $0==end {done=1; next}
+      !/^[a-zA-Z0-9+\/=]+$/ {exit 1}
+      END {if (!done || NR<3) exit 1}
+    ' "$cert" || fail 'Expected one complete PEM per file'
+  done
   for cert in "$tmp/ca.crt" "$tmp/tls.crt"; do
-    [[ $(grep -c '^-----BEGIN CERTIFICATE-----$' "$cert") == 1 ]] || fail 'Expected one certificate per file'
     openssl x509 -in "$cert" -noout -checkend 86400 >/dev/null || fail 'Certificate expires within 24 hours'
   done
   openssl x509 -in "$tmp/ca.crt" -noout -ext basicConstraints | grep -q 'CA:TRUE' ||
@@ -330,26 +373,31 @@ inventory() {
     --slurpfile objects "$tmp/uids" \
     '{clusterUID:$uid,bundleSHA256:$hash,trustMode:$mode,caSHA256:$ca,leafSHA256:$leaf,
       resourceSHA256:$spec,objects:$objects[0]}' >"$tmp/record"
-  if [[ $state == repeat ]]; then
+  if [[ $state == fresh ]]; then
+    jq -r '.[].uid' "$tmp/uids" | sort >"$tmp/observed-uids"
+    sort "$tmp/created-uids" | cmp -s - "$tmp/observed-uids" || fail 'Replaced installation resource'
+    cmp -s "$tmp/live-secret" "$tmp/secret-live" || fail 'Serving Secret changed during installation'
+  else
     cmp -s "$tmp/record" "$record" || fail 'Installation identities, trust or resources changed'
     cmp -s "$tmp/secret" "$tmp/secret-live" || fail 'Serving Secret changed during verification'
   fi
 }
 registration_template() {
-  system get configmap paas-engine-admission -o json | jq -ce --arg ca "$(openssl base64 -A -in "$tmp/ca.crt")" \
+  system get configmap paas-engine-admission -o json >"$tmp/template"
+  jq -ce --arg ca "$(openssl base64 -A -in "$tmp/ca.crt")" \
     --arg ns "$ns" --arg service "$service" '
       .data["registration.json"] | fromjson |
       select(.kind=="ValidatingWebhookConfiguration" and .metadata.name==$service and
         (.webhooks|length)==1 and .webhooks[0].failurePolicy=="Fail" and
         .webhooks[0].clientConfig=={service:{name:$service,namespace:$ns,path:"/validate",port:443}}) |
       .webhooks[0].clientConfig.caBundle=$ca
-    ' >"$tmp/policy" || fail 'Invalid admission template'
+    ' "$tmp/template" >"$tmp/policy" || fail 'Invalid admission template'
 }
 check_policy() {
   k get "$webhook" -o json | jq -e --slurpfile policy "$tmp/policy" '
     .metadata.deletionTimestamp==null and
     ([.webhooks[] | del(.matchPolicy,.namespaceSelector,.objectSelector)]==$policy[0].webhooks) and
-    all(.webhooks[]; (.matchPolicy=="Equivalent" or .matchPolicy=="Exact") and
+    all(.webhooks[]; (.matchPolicy=="Equivalent") and
         (.namespaceSelector // {})=={} and (.objectSelector // {})=={})
   ' >/dev/null || fail 'Unexpected live registration'
 }
@@ -364,9 +412,63 @@ if [[ $dry ]]; then
   exit 0
 fi
 
+# Compare the API response with the pinned input before using the object.
+# Allow only Kubernetes defaults for the tested version, never extra RBAC
+# rules, webhook selectors, Policy data, container arguments or mounts.
 create() {
+  local file=$1
+  system create --dry-run=client --validate=false -f "$file" -o json >"$tmp/expected"
   verify_target
-  system create --field-manager=paas-engine-install -f "$1" -o name
+  system create --field-manager=paas-engine-install -f "$file" -o json >"$tmp/created"
+  jq -e --slurpfile wanted "$tmp/expected" '
+    def relevant:
+      {apiVersion,kind,metadata:{name:.metadata.name,namespace:.metadata.namespace},
+       rules,subjects,roleRef,data,webhooks,spec};
+    def normalize:
+      if .kind=="Namespace" then .spec=null
+      elif .kind=="CustomResourceDefinition" then
+        if .spec.conversion=={strategy:"None"} then del(.spec.conversion) else . end
+      elif .kind=="Service" then
+        del(.spec.clusterIP,.spec.clusterIPs,.spec.ipFamilies,.spec.ipFamilyPolicy) |
+        if .spec.type=="ClusterIP" and .spec.sessionAffinity=="None" and
+           .spec.internalTrafficPolicy=="Cluster" and .spec.ports[0].protocol=="TCP" then
+          del(.spec.type,.spec.sessionAffinity,.spec.internalTrafficPolicy,.spec.ports[0].protocol)
+        else . end
+      elif .kind=="Deployment" then
+        .spec |= (
+          if .strategy=={type:"RollingUpdate",rollingUpdate:{maxUnavailable:"25%",maxSurge:"25%"}} and
+              .revisionHistoryLimit==10 and .progressDeadlineSeconds==600 then
+            del(.strategy,.revisionHistoryLimit,.progressDeadlineSeconds)
+          else . end |
+          .template.spec |= (
+            if .dnsPolicy=="ClusterFirst" and .restartPolicy=="Always" and .schedulerName=="default-scheduler" and
+               .serviceAccount==.serviceAccountName and .volumes[0].secret.defaultMode==420 then
+              del(.dnsPolicy,.restartPolicy,.schedulerName,.serviceAccount,.volumes[0].secret.defaultMode)
+            else . end |
+            .containers[0] |= (
+              if .terminationMessagePath=="/dev/termination-log" and .terminationMessagePolicy=="File" and
+                 all(.ports[]; .protocol=="TCP") then
+                del(.terminationMessagePath,.terminationMessagePolicy,.ports[].protocol)
+              else . end |
+              (.livenessProbe,.readinessProbe) |= (
+                if .failureThreshold==3 and .periodSeconds==10 and .timeoutSeconds==1 and
+                   .successThreshold==1 and .httpGet.scheme=="HTTP" then
+                  del(.failureThreshold,.periodSeconds,.timeoutSeconds,.successThreshold,.httpGet.scheme)
+                else . end))))
+      elif .kind=="ValidatingWebhookConfiguration" then
+        if .webhooks[0].matchPolicy=="Equivalent" and (.webhooks[0].namespaceSelector // {})=={} and
+           (.webhooks[0].objectSelector // {})=={} then
+          del(.webhooks[0].matchPolicy,.webhooks[0].namespaceSelector,.webhooks[0].objectSelector)
+        else . end
+      else . end;
+    .metadata.uid and .metadata.deletionTimestamp==null and
+      ((relevant|normalize)==($wanted[0]|relevant))
+  ' "$tmp/created" >/dev/null || fail "Server changed the requested object: $(basename "$file")"
+  jq -cr '.metadata.uid' "$tmp/created" >>"$tmp/created-uids"
+  if [[ $file == "$tmp/object-9.yaml" ]]; then
+    cp "$tmp/created" "$tmp/configmap"
+  fi
+  jq -r '.kind+"/"+.metadata.name' "$tmp/created"
 }
 if [[ $state == fresh ]]; then
   phase='creating the namespace and CRDs'
@@ -378,14 +480,22 @@ if [[ $state == fresh ]]; then
   for i in {4..10}; do create "$tmp/object-$i.yaml"; done
   check_grants repeat
   registration_template
+  jq -e --slurpfile original "$tmp/configmap" '
+    .metadata.uid==$original[0].metadata.uid and .data==$original[0].data
+  ' "$tmp/template" >/dev/null || fail 'Registration template changed'
   verify_target
   system create secret generic "$secret" --from-file="ca.crt=$tmp/ca.crt" \
-    --from-file="tls.crt=$tmp/tls.crt" --from-file="tls.key=$tmp/tls.key" -o name
-  system get secret "$secret" -o json | jq -e --arg ca "$(openssl base64 -A -in "$tmp/ca.crt")" \
+    --from-file="tls.crt=$tmp/tls.crt" --from-file="tls.key=$tmp/tls.key" -o json >"$tmp/created-secret"
+  jq -er '.metadata.uid | strings | select(length>0)' "$tmp/created-secret" >>"$tmp/created-uids"
+  system get secret "$secret" -o json >"$tmp/live-secret"
+  jq -e --slurpfile created "$tmp/created-secret" --arg ca "$(openssl base64 -A -in "$tmp/ca.crt")" \
     --arg leaf "$(openssl base64 -A -in "$tmp/tls.crt")" '
       .type=="Opaque" and (.data|keys)==["ca.crt","tls.crt","tls.key"] and
+      .metadata.uid==$created[0].metadata.uid and .data==$created[0].data and
       .data["ca.crt"]==$ca and .data["tls.crt"]==$leaf
-    ' >/dev/null || fail 'Unexpected live serving trust'
+    ' "$tmp/live-secret" >/dev/null || fail 'Unexpected live serving trust'
+  jq -er '.data["tls.key"]' "$tmp/live-secret" | openssl base64 -A -d | cmp -s - "$tmp/tls.key" ||
+    fail 'Serving key changed'
   create "$tmp/object-11.yaml"
 fi
 
@@ -419,7 +529,8 @@ while (( SECONDS < end )); do
   sleep 1
 done
 (( SECONDS < end )) || fail 'Webhook Service endpoint unavailable'
-system port-forward --address 127.0.0.1 "pod/$pod" :9443 >"$tmp/forward" 2>&1 &
+kubectl --kubeconfig "$tmp/config" --context "$context" -n "$ns" port-forward \
+  --address 127.0.0.1 "pod/$pod" :9443 >"$tmp/forward" 2>&1 &
 forward=$!
 while (( SECONDS < end )); do
   kill -0 "$forward" 2>/dev/null || fail 'Port-forward failed'

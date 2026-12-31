@@ -52,11 +52,17 @@ case "$1 $2" in
       if [[ $scenario == excess ]]; then echo yes; exit; fi
       echo no; exit 1
     fi
-    if [[ $scenario == forbidden ]]; then exit 1; fi ;;
+    if [[ $scenario == forbidden ]]; then exit 1; fi
+    if [[ $scenario == named-denied && $3 == get && $4 == replicasets.apps ]]; then exit 1; fi
+    if [[ $scenario == watch-denied && $3 == watch && $4 == deployments.apps ]]; then exit 1; fi ;;
   'version -o') echo '{"clientVersion":{"gitVersion":"v1.37.4"},"serverVersion":{"gitVersion":"v1.37.0"}}' ;;
   'get namespace')
     if [[ $3 == kube-system ]]; then printf %s "$uid"; fi ;;
   'get nodes') echo '{"items":[{"status":{"nodeInfo":{"operatingSystem":"linux","kubeletVersion":"v1.37.0","architecture":"arm64"},"conditions":[{"type":"Ready","status":"True"}]}}]}' ;;
+  'get clusterroles')
+    if [[ $scenario == broad ]]; then
+      echo '{"items":[{"metadata":{"name":"system:discovery"},"rules":[{"resources":["pods"],"verbs":["create"]}]}]}'
+    else echo '{"items":[]}'; fi ;;
   'get clusterrolebindings'|'get rolebindings')
     if [[ $scenario == external ]]; then
       echo '{"items":[{"metadata":{"name":"extra"},"subjects":[{"kind":"Group","name":"system:serviceaccounts"}]}]}'
@@ -65,9 +71,14 @@ case "$1 $2" in
     if [[ $scenario == foreign ]]; then echo 'clusterrole/foreign'; fi
     if [[ $scenario == unreadable ]]; then exit 1; fi ;;
   'create '*)
+    if [[ $* == *--dry-run=client* ]]; then
+      echo '{"kind":"Namespace","apiVersion":"v1","metadata":{"name":"paas-engine-system"}}'
+      exit
+    fi
     printf '%s\n' "$1" >>"$fixture/writes"
     if [[ $scenario != partial || -e $fixture/created ]]; then exit 1; fi
-    touch "$fixture/created" ;;
+    touch "$fixture/created"
+    echo '{"kind":"Namespace","apiVersion":"v1","metadata":{"name":"paas-engine-system","uid":"test-namespace"}}' ;;
   *)
     printf '%s\n' "$1" >>"$fixture/writes"; exit 1 ;;
 esac
@@ -94,7 +105,7 @@ run 2 "${args[@]}" --dev-local-ca --unknown
 run 2 "${args[@]}" --context fixture --dev-local-ca
 run 0 "${args[@]}" --dev-local-ca --dry-run
 grep -q 'Read-only plan' "$work/output"
-for scenario in http redirect truncation provenance drift signal forbidden excess external foreign unreadable; do
+for scenario in http redirect truncation provenance drift signal forbidden excess external broad foreign unreadable named-denied watch-denied; do
   run 1 "${args[@]}" --dev-local-ca
   printf 'Rejected %s without writes\n' "$scenario"
 done
@@ -112,6 +123,16 @@ printf '%s\n' 'basicConstraints=critical,CA:FALSE' 'extendedKeyUsage=serverAuth'
 openssl x509 -req -in "$work/leaf" -CA "$work/ca.crt" -CAkey "$work/issuer" \
   -days 5 -set_serial 123 -extfile "$work/extensions" -out "$work/tls.crt" 2>"$work/openssl"
 run 0 "${args[@]}" --admission-dir "$work" --dry-run
+cp "$work/tls.key" "$work/key-copy"
+cat "$work/key-copy" >>"$work/tls.key"
+run 1 "${args[@]}" --admission-dir "$work"
+grep -q 'Expected one complete PEM' "$work/output"
+cp "$work/key-copy" "$work/tls.key"
+printf 'trailing data\n' >>"$work/tls.crt"
+run 1 "${args[@]}" --admission-dir "$work"
+grep -q 'Expected one complete PEM' "$work/output"
+sed '$d' "$work/tls.crt" >"$work/leaf-copy"
+mv "$work/leaf-copy" "$work/tls.crt"
 cp "$work/issuer" "$work/tls.key"
 run 1 "${args[@]}" --admission-dir "$work"
 grep -q 'Serving key mismatch' "$work/output" || { cat "$work/output"; exit 1; }
