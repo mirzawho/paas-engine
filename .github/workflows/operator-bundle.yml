@@ -70,6 +70,7 @@ jobs:
             test "$GITHUB_SHA" = "$(git rev-parse origin/main)"
           fi
           python3 -m pip install --disable-pip-version-check PyYAML==6.0.3
+          bash tests/image/fixtures_test.sh
           candidate=config/default/candidate.json
           image=$(jq -er '.imageRepository + "@" + .indexDigest' "$candidate")
           version=$(jq -er .buildVersion "$candidate")
@@ -80,6 +81,9 @@ jobs:
           cmp "$RUNNER_TEMP/first.yaml" dist/install.yaml
           git diff --exit-code HEAD
           checksum=$(sha256sum dist/install.yaml | cut -d' ' -f1)
+          source tests/image/preflight.sh
+          IMAGE="$image" VERSION="$version" GIT_COMMIT="$commit" INSTALL_FILE=dist/install.yaml \
+            INSTALL_SHA256="$checksum" verify_bundle
           printf 'image=%s\nversion=%s\ncommit=%s\nchecksum=%s\n' "$image" "$version" "$commit" "$checksum" >> "$GITHUB_OUTPUT"
           printf 'Bundle %s, image %s, build %s at %s, install.yaml SHA256 %s\n' \
             "$SOURCE" "$image" "$version" "$commit" "$checksum" | tee -a "$GITHUB_STEP_SUMMARY"

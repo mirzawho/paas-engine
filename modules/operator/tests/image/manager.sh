@@ -2,6 +2,20 @@
 # Run only on a fresh native CI runner. This fixture uses temporary RBAC identities.
 set -euo pipefail
 umask 077
+source tests/image/preflight.sh
+if [[ -n ${INSTALL_FILE:-} || -n ${INSTALL_SHA256:-} ]]; then
+  verify_bundle
+else
+  test "${GIT_COMMIT:?}" = "$(git rev-parse HEAD)"
+fi
+security_suite='TestOperatorRBACPositive|TestOperatorRBACNegative|TestOwnerReferenceAuthorization|TestOperatorSecurityContext|TestOperatorReadOnlyFilesystem|TestOperatorDebugExposure'
+bundle_suite='TestBundleInstall|TestNewNamespace|TestUnsupportedFieldRejected|TestBundleOwnership'
+verify_tests "$security_suite"
+if [[ -n ${INSTALL_FILE:-} ]]; then
+  verify_tests "$bundle_suite"
+elif [[ $IMAGE == ghcr.io/mirzawho/paas-engine-operator@sha256:* ]]; then
+  verify_tests TestApplicationStopStart
+fi
 dir=$(mktemp -d)
 cluster="image-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
 ns=paas-engine-system
@@ -85,8 +99,6 @@ dns="paas-engine-webhook.$ns.svc"
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=$dns" -addext "subjectAltName=DNS:$dns" \
   -keyout "$dir/tls.key" -out "$dir/tls.crt" 2>"$dir/openssl.log"
 if [[ -n ${INSTALL_FILE:-} ]]; then
-  test -n "$INSTALL_SHA256"
-  cmp "$INSTALL_FILE" ../../scripts/candidates/s02/install.yaml
   k get crd -o json | jq -e 'all(.items[]; .spec.group != "cert-manager.io" and .spec.group != "monitoring.coreos.com")'
   echo 'No optional certificate or monitoring CRDs present'
   # Exercise the public download in an empty directory. Compare both files
@@ -165,7 +177,7 @@ if [[ -n ${INSTALL_FILE:-} ]]; then
     test -z "$("${client[@]}" get namespace "$ns" --ignore-not-found -o name)"
     bash "$installer" "${args[@]}"
     cp "$record" "$dir/first-record"
-    # Confirm the live output of the guide's manager/readiness checks.
+    # Confirm live manager readiness, image identity and registration.
     (
       kubectl --context "$INSTALL_CONTEXT" -n paas-engine-system \
         rollout status deployment/paas-engine-operator --timeout=180s
@@ -362,17 +374,25 @@ for actor in provisioners configuration-writers management; do
   k get csr "$request" -o jsonpath='{.status.certificate}' | base64 -d > "$dir/$actor.crt"
   openssl x509 -in "$dir/$actor.crt" -noout -checkend 1800
 done
-PAAS_RBAC_E2E_CONTEXT="kind-$cluster" go test -v -tags=e2e ./tests/e2e -run 'TestOperatorRBACPositive|TestOperatorRBACNegative|TestOwnerReferenceAuthorization|TestOperatorSecurityContext|TestOperatorReadOnlyFilesystem|TestOperatorDebugExposure' -count=1 -timeout=15m
 export TEST_CONTEXT="kind-$cluster" TEST_DISPOSABLE=true OPERATOR_IMAGE="$IMAGE" PAAS_RBAC_E2E_CONTEXT="kind-$cluster"
-# Exercise the exact published shell blocks on this disposable cluster.
-# Use a private copy of the fixture config and the existing scoped identities.
+run_checked() {
+  "$@" | tee "$dir/result"
+  if grep -Eq '^[[:space:]]*--- SKIP:' "$dir/result"; then
+    echo 'Unexpected skipped workload test' >&2
+    return 1
+  fi
+}
+run_suite() {
+  local suite=$1 timeout=$2
+  GOTOOLCHAIN=go1.27.5 run_checked go test -v -tags=e2e ./tests/e2e -run "^($suite)$" -count=1 -timeout="$timeout"
+}
+run_suite "$security_suite" 15m
+# Exercise the historical provisioning and recovery path with scoped identities.
 (
   module=$PWD
-  guide=../../docs/guides/en/administration.md
-  awk '/^\x60\x60\x60sh$/ { ++block; inside=1; next }
-       /^\x60\x60\x60$/ { inside=0; next }
-       inside { print > (dir "/step-" block) }
-       END { if (block != 8 || inside) exit 1 }' dir="$dir" "$guide"
+  source tests/image/legacy.sh
+  app=applications.paas.mhmirzaei.ir
+  resource=applicationcontrols.paas.mhmirzaei.ir
   if [[ -n ${INSTALL_FILE:-} ]]; then
     cp "$admission_sample" "$dir/application.yaml"
   else
@@ -388,7 +408,7 @@ export TEST_CONTEXT="kind-$cluster" TEST_DISPOSABLE=true OPERATOR_IMAGE="$IMAGE"
   done
   PROVISION_CONTEXT=provisioners OBSERVE_CONTEXT=configuration-writers MANAGE_CONTEXT=management
   DIAG_CONTEXT="kind-$cluster"
-  APP_NAMESPACE=project-demo APP_NAME=web INITIAL_INTENT=stopped
+  APP_NAMESPACE=project-demo APP_NAME=web
   kubectl --context "$PROVISION_CONTEXT" -n "$APP_NAMESPACE" create --dry-run=server -f application.yaml
   if [[ -n ${INSTALL_FILE:-} ]]; then
     INSTALL_CONTEXT="kind-$cluster"
@@ -399,35 +419,32 @@ export TEST_CONTEXT="kind-$cluster" TEST_DISPOSABLE=true OPERATOR_IMAGE="$IMAGE"
     grep -F 'writer role required' denied.log
     kubectl --context "$PROVISION_CONTEXT" -n "$APP_NAMESPACE" \
       create --dry-run=server -f application.yaml
-    echo 'Installer guide: denied and authorized server dry-runs passed'
+    echo 'Historical installer: denied and authorized server dry-runs passed'
   fi
   echo 'Provisioner dry-run passed after protected registration'
-  source ./step-1
-  k create role fixture-guide --verb=get,patch --resource=applicationcontrols.paas.mhmirzaei.ir --resource-name="$CONTROL_NAME"
-  k create rolebinding fixture-guide --role=fixture-guide --group=paas-engine:management
-  verify_guide() {
+  provision_application stopped
+  k create role fixture-lifecycle --verb=get,patch --resource=applicationcontrols.paas.mhmirzaei.ir --resource-name="$CONTROL_NAME"
+  k create rolebinding fixture-lifecycle --role=fixture-lifecycle --group=paas-engine:management
+  verify_lifecycle() {
     local generation=$1 ready=$2 stopped=$3 result
     for attempt in {1..60}; do
-      result=$(source "$dir/step-6")
-      if jq -e --argjson generation "$generation" --arg uid "$control_uid" --arg ready "$ready" --arg stopped "$stopped" '
+      result=$(current)
+      if jq -e --argjson generation "$generation" --arg uid "$CONTROL_UID" --arg ready "$ready" --arg stopped "$stopped" '
         .generation as $appGen | $appGen == .observedGeneration and
         .observedControl == {uid:$uid, generation:$generation} and
         any(.conditions[]; .type == "Ready" and .observedGeneration == $appGen and .status == $ready) and
         any(.conditions[]; .type == "Stopped" and .observedGeneration == $appGen and .status == $stopped)
       ' <<<"$result" >/dev/null; then
-        echo "Administration guide: $result"
+        echo "Historical lifecycle: $result"
         return
       fi
       sleep 1
     done
     return 1
   }
-  control_uid=$CONTROL_UID
-  verify_guide 1 False True
+  verify_lifecycle 1 False True
   if [[ -n ${INSTALL_FILE:-} ]]; then
-    result=$bound
-    source "$dir/step-6"
-    source "$dir/step-7"
+    wait_for_request
     before=$(kubectl --context "$OBSERVE_CONTEXT" -n "$APP_NAMESPACE" \
       get "$app" "$APP_NAME" -o json)
     patch=$(jq -ce --arg uid "$APP_UID" '
@@ -461,61 +478,47 @@ export TEST_CONTEXT="kind-$cluster" TEST_DISPOSABLE=true OPERATOR_IMAGE="$IMAGE"
       jq -e --argjson before "$before" '
         .metadata.uid==$before.metadata.uid and
         .metadata.generation==$before.metadata.generation and .spec==$before.spec'
-    verify_guide 1 False True
-    echo 'Installer guide: denied replica update preserved the stored Application'
+    verify_lifecycle 1 False True
+    echo 'Historical installer: denied replica update preserved the stored Application'
   fi
   for intent in running stopped stopped; do
-    source ./step-4
-    source ./step-5
+    set_intent "$intent"
     generation=$(jq -er '.metadata.generation' <<<"$result")
     if [[ $intent == running ]]; then
       test "$generation" = 2
-      verify_guide "$generation" True False
+      verify_lifecycle "$generation" True False
     else
       test "$generation" = 3
-      verify_guide "$generation" False True
+      verify_lifecycle "$generation" False True
     fi
-    source "$dir/step-6"
-    source "$dir/step-7"
-    if [[ $intent == running ]]; then source "$dir/step-3"; else source "$dir/step-2"; fi
+    wait_for_request
+    verify_workload "$intent"
   done
-  source "$dir/step-8"
-  k delete rolebinding fixture-guide
-  k delete role fixture-guide
-  echo 'Administration guide: provisioning, Start, Stop and repeated Stop passed'
+  delete_application
+  k delete rolebinding fixture-lifecycle
+  k delete role fixture-lifecycle
+  echo 'Historical lifecycle: provisioning, Start, Stop and repeated Stop passed'
 
-  # Run the tutorial before the Go suite reuses the same sample name.
+  # Check the two-replica workload before the Go suite reuses its name.
   if [[ -n ${INSTALL_FILE:-} ]]; then
-    cd "$module/../.."
-    awk '/^\x60\x60\x60sh$/ { ++block; inside=1; next }
-         /^\x60\x60\x60$/ { inside=0; next }
-         inside { print > (dir "/quick-" block) }
-         END { if (block != 8 || inside) exit 1 }' dir="$dir" docs/guides/en/quickstart.md
-    awk '/^\x60\x60\x60sh$/ { ++block; inside=1; next }
-         /^\x60\x60\x60$/ { inside=0; next }
-         inside { print > (dir "/probe-" block) }
-         END { if (block != 2 || inside) exit 1 }' dir="$dir" docs/guides/en/application.md
-    cmp "$dir/step-1" "$dir/quick-2"
-    cmp "$dir/step-8" "$dir/quick-5"
-    head -n "$(wc -l <"$dir/step-6")" "$dir/quick-3" | cmp - "$dir/step-6"
     CLIENT_POD=quickstart-client
     client() { kubectl --context "$DIAG_CONTEXT" -n project-demo "$@"; }
     client run "$CLIENT_POD" --restart=Never --overrides='{"spec":{"automountServiceAccountToken":false}}' \
       --image=nginx@sha256:3365b0811db5367912f2591c660ec6b4ec3795f3a9e02f675104d1bd25bbb652 --command -- sleep 600
     client wait --for=condition=Ready "pod/$CLIENT_POD" --timeout=120s
-    TMPDIR="$dir" source "$dir/quick-1"
-    cmp application.yaml "$module/config/samples/application-internal.yaml"
-    source "$dir/quick-2"
+    APP_NAME=internal-web
+    cp "$module/config/samples/application-internal.yaml" application.yaml
+    provision_application running
     k create role fixture-quick --verb=get,patch --resource="$resource" --resource-name="$CONTROL_NAME"
     k create rolebinding fixture-quick --role=fixture-quick --group=paas-engine:management
     for attempt in {1..20}; do
       if kubectl --context "$MANAGE_CONTEXT" -n "$ns" auth can-i get "$resource/$CONTROL_NAME" --quiet; then break; fi
       sleep 1
     done
-    control_uid=$CONTROL_UID
-    source "$dir/quick-3"
-    verify_guide 1 True False
-    source "$dir/quick-4" | grep -F 'Welcome to nginx!'
+    wait_for_request
+    jq -e '.generation==1 and .replicas==2' <<<"$status" >/dev/null
+    verify_lifecycle 1 True False
+    verify_http
     # Check a repeat with traffic-bearing replicas. The same Deployment,
     # Pods and Service must survive, and the live webhook must still reject.
     workload_snapshot() {
@@ -537,90 +540,91 @@ export TEST_CONTEXT="kind-$cluster" TEST_DISPOSABLE=true OPERATOR_IMAGE="$IMAGE"
     cmp "$source_record" "$dir/running-record"
     workload_snapshot >"$dir/repeated"
     cmp "$dir/running" "$dir/repeated"
-    verify_guide 1 True False
-    source "$dir/quick-4" | grep -F 'Welcome to nginx!'
+    verify_lifecycle 1 True False
+    verify_http
     if client create --dry-run=server -f "$module/config/samples/application_minimal.yaml" 2>"$dir/denied"; then
       exit 1
     fi
     grep -q 'writer role required' "$dir/denied"
     echo 'Active repeat preserved workload, Service, HTTP and admission'
-    source "$dir/quick-7"
-    verify_guide 1 True False
-    source "$dir/quick-8" 2>"$dir/rejection"
+    change_replicas 3
+    verify_lifecycle 1 True False
+    status=$(current)
+    confirmed "$request" <<<"$status"
+    test "$(jq -r .replicas <<<"$status")" = 3
+    if change_replicas 0 2>"$dir/rejection"; then exit 1; fi
+    after=$(current)
+    jq -e --argjson before "$status" '
+      .uid == $before.uid and .generation == $before.generation and .replicas == 3' <<<"$after"
+    confirmed "$request" <<<"$after"
     grep -q 'replicas' "$dir/rejection"
     kubectl --context "$OBSERVE_CONTEXT" -n "$APP_NAMESPACE" get "$app" "$APP_NAME" -o json |
       jq -e --arg uid "$APP_UID" '.metadata.uid == $uid and .metadata.generation == 2 and .spec.replicas == 3'
-    verify_guide 1 True False
-    echo 'Quickstart guide: scaling and invalid update preservation passed'
-    source "$dir/probe-1"
-    verify_guide 1 False False
+    verify_lifecycle 1 True False
+    echo 'Historical workload: scaling and invalid update preservation passed'
+    set_readiness /missing
+    verify_lifecycle 1 False False
+    observed_failure=false
     for attempt in {1..60}; do
       failed=$(client get pods -l "paas.mhmirzaei.ir/application-uid=$APP_UID" -o json |
         jq -r '.items[] | select(.spec.containers[0].readinessProbe.httpGet.path=="/missing" and
           .status.containerStatuses[0].ready==false) | .metadata.uid')
       if [[ -n $failed ]] && client get events --field-selector "involvedObject.uid=$failed" -o json |
         jq -e 'any(.items[]; .reason=="Unhealthy" and (.message | ascii_downcase | contains("readiness probe failed")))' >/dev/null; then
+        observed_failure=true
         break
       fi
       sleep 1
     done
-    test "$attempt" -lt 60
-    source "$dir/probe-2"
-    verify_guide 1 True False
-    source "$dir/quick-4" | grep -F 'Welcome to nginx!'
-    echo 'Application guide: failed readiness and recovery passed'
+    test "$observed_failure" = true
+    set_readiness /
+    verify_lifecycle 1 True False
+    verify_http
+    echo 'Historical probes: failed readiness and recovery passed'
     intent=stopped
-    source "$dir/step-4"
-    source "$dir/step-5"
-    verify_guide 2 False True
-    source "$dir/step-7"
-    source "$dir/step-2"
+    set_intent "$intent"
+    verify_lifecycle 2 False True
+    wait_for_request
+    verify_workload stopped
     change_replicas 1
-    verify_guide 2 False True
-    source "$dir/step-7"
-    source "$dir/step-2"
+    verify_lifecycle 2 False True
+    wait_for_request
+    verify_workload stopped
     intent=running
-    source "$dir/step-4"
-    source "$dir/step-5"
-    verify_guide 3 True False
-    source "$dir/step-7"
-    source "$dir/step-3"
+    set_intent "$intent"
+    verify_lifecycle 3 True False
+    wait_for_request
+    verify_workload running
     test "$(jq -r .replicas <<<"$status")" = 1
-    source "$dir/quick-4" | grep -F 'Welcome to nginx!'
-    echo 'Administration guide: drain, stopped edit and latest settings on Start passed'
-    source "$dir/quick-5"
+    verify_http
+    echo 'Historical lifecycle: drain, stopped edit and latest settings on Start passed'
+    delete_application
     client wait --for=delete "$app/$APP_NAME" --timeout=90s
     client wait --for=delete deployments,replicasets,pods -l "paas.mhmirzaei.ir/application-uid=$APP_UID" --timeout=90s
     client get services -o json | jq -e --arg uid "$APP_UID" 'all(.items[].metadata.ownerReferences[]?; .uid != $uid)'
     # A control has no cross-namespace owner reference. Only the isolated
     # administrator can clean up a proven orphan with UID and version guards.
-    CLEANUP_CONTEXT="$DIAG_CONTEXT"
     retained=$(k get "$resource" "$CONTROL_NAME" --ignore-not-found -o name)
     if [[ -n $retained ]]; then
-      echo 'Quickstart guide: retained control requires explicit cleanup'
-      if (export CLEANUP_CONTEXT APP_NAMESPACE APP_NAME APP_UID CONTROL_NAME CONTROL_UID=wrong
-          bash -e "$dir/quick-6"); then exit 1; fi
-      source "$dir/quick-6"
+      echo 'Historical workload: retained control requires explicit cleanup'
+      if delete_orphan wrong; then exit 1; fi
+      delete_orphan "$CONTROL_UID"
     fi
     remaining=$(k get "$resource" "$CONTROL_NAME" --ignore-not-found -o name)
     test -z "$remaining"
     client delete pod "$CLIENT_POD" --timeout=90s
     k delete rolebinding fixture-quick
     k delete role fixture-quick
-    echo 'Quickstart guide: running nginx, current readiness, internal HTTP, invalid update and cleanup passed'
+    echo 'Historical workload: running nginx, current readiness, internal HTTP, invalid update and cleanup passed'
   fi
 )
 if [[ -n ${INSTALL_FILE:-} ]]; then
-  suite='^(TestBundleInstall|TestNewNamespace|TestUnsupportedFieldRejected|TestBundleOwnership)$'
-  selected=$(go test -tags=e2e ./tests/e2e -list "$suite" | grep -Ec "$suite")
-  test "$selected" -eq 4
-  go test -v -tags=e2e ./tests/e2e -run "$suite" -count=1 -timeout=10m
-  make test-e2e
+  run_suite "$bundle_suite" 10m
+  run_checked make test-e2e
 elif [[ $IMAGE == ghcr.io/mirzawho/paas-engine-operator@sha256:* ]]; then
-  go test -tags=e2e ./tests/e2e -list '^TestApplicationStopStart$' | grep -Fx 'TestApplicationStopStart'
-  go test -v -tags=e2e ./tests/e2e -run '^TestApplicationStopStart$' -count=1 -timeout=15m
+  run_suite TestApplicationStopStart 15m
 else
-  make test-e2e
+  run_checked make test-e2e
 fi
 # Lifecycle tests restart the manager. Verify the replacement before
 # correlating shutdown with the live watches.
