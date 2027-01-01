@@ -1,5 +1,5 @@
-# Baseline schema example only. A trusted provisioner must also create the
-# protected control. Do not install the CRDs without strict admission.
+# One Application requests one replica when replicas is omitted.
+# Install the CRD with strict admission before applying this sample.
 # This trusted-writer example uses the fixed workload security profile; see
 # docs/papers/yellow-paper.md for its privileges and validation limits.
 # Watch the current Application generation, status.observedGeneration and Ready:

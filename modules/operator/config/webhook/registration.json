@@ -20,7 +20,13 @@
       "operations": ["CREATE", "UPDATE"],
       "apiGroups": ["paas.mhmirzaei.ir"],
       "apiVersions": ["v1alpha1"],
-      "resources": ["applications", "applicationcontrols"],
+      "resources": ["applications"],
+      "scope": "Namespaced"
+    }, {
+      "operations": ["UPDATE"],
+      "apiGroups": ["paas.mhmirzaei.ir"],
+      "apiVersions": ["v1alpha1"],
+      "resources": ["applications/scale"],
       "scope": "Namespaced"
     }]
   }]

@@ -2,9 +2,9 @@ package integration
 
 import (
 	"context"
-	"crypto/sha256"
+
 	"encoding/json"
-	"fmt"
+
 	"os"
 	"reflect"
 	"strings"
@@ -38,8 +38,7 @@ func checkBaseline(req admission.Request) string {
 	switch req.Kind.Kind {
 	case "Application":
 		obj = &api.Application{}
-	case "ApplicationControl":
-		obj = &api.ApplicationControl{}
+
 	default:
 		return "unknown kind"
 	}
@@ -100,7 +99,7 @@ func TestApplicationAPI(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	installAdmission(t, cfg, []string{"applications", "applicationcontrols"}, checkBaseline)
+	installAdmission(t, cfg, []string{"applications"}, checkBaseline)
 	data, err := os.ReadFile("../../config/samples/application_minimal.yaml")
 	if err != nil {
 		t.Fatal(err)
@@ -126,7 +125,7 @@ func TestApplicationAPI(t *testing.T) {
 	if err := c.List(ctx, &list, client.InNamespace(app.Namespace)); err != nil {
 		t.Fatal(err)
 	}
-	if len(list.Items) != 1 || list.Items[0].UID != app.UID || list.Items[0].Spec.Port != nil || list.Items[0].Spec.Replicas != nil {
+	if len(list.Items) != 1 || list.Items[0].UID != app.UID || list.Items[0].Spec.Port != nil || list.Items[0].Spec.Replicas == nil || *list.Items[0].Spec.Replicas != 1 {
 		t.Fatal("namespace or omitted fields lost")
 	}
 	stream, err := c.Watch(ctx, &api.ApplicationList{}, client.InNamespace(app.Namespace), &client.ListOptions{Raw: &metav1.ListOptions{ResourceVersion: list.ResourceVersion}})
@@ -151,56 +150,14 @@ func TestApplicationAPI(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
-	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(app.UID)))
-	control := &api.ApplicationControl{
-		ObjectMeta: metav1.ObjectMeta{Namespace: systemNamespace, Name: "app-" + digest[:32] + "." + digest[32:]},
-		Spec:       api.ApplicationControlSpec{ApplicationRef: api.ApplicationReference{Namespace: app.Namespace, Name: app.Name, UID: app.UID}, Intent: api.IntentStopped},
+	if _, err := kube.Discovery().RESTClient().Get().AbsPath("/apis/" + api.GroupVersion.String() + "/namespaces/" + app.Namespace + "/applicationcontrols").DoRaw(ctx); !apierrors.IsNotFound(err) {
+		t.Fatalf("legacy API exists: %v", err)
 	}
-	if err := c.Create(ctx, control); err != nil {
-		t.Fatal(err)
-	}
-	if control.Generation != 1 || control.UID == "" {
-		t.Fatal("missing control identity")
-	}
-	var controls api.ApplicationControlList
-	if err := c.List(ctx, &controls, client.InNamespace(systemNamespace)); err != nil {
-		t.Fatal(err)
-	}
-	if len(controls.Items) != 1 || controls.Items[0].Spec != control.Spec {
-		t.Fatal("control did not round trip")
-	}
-	for name, change := range map[string]func(*api.ApplicationControlSpec){
-		"uid":            func(s *api.ApplicationControlSpec) { s.ApplicationRef.UID = other.UID },
-		"name":           func(s *api.ApplicationControlSpec) { s.ApplicationRef.Name = "other" },
-		"namespace":      func(s *api.ApplicationControlSpec) { s.ApplicationRef.Namespace = other.Namespace },
-		"missing-intent": func(s *api.ApplicationControlSpec) { s.Intent = "" },
-		"missing-uid":    func(s *api.ApplicationControlSpec) { s.ApplicationRef.UID = "" },
-	} {
-		bad := control.DeepCopy()
-		change(&bad.Spec)
-		if err := c.Update(ctx, bad); !apierrors.IsInvalid(err) {
-			t.Fatalf("%s: expected schema rejection, got %v", name, err)
-		}
-	}
-	var stored api.ApplicationControl
-	if err := c.Get(ctx, client.ObjectKeyFromObject(control), &stored); err != nil {
-		t.Fatal(err)
-	}
-	if stored.Spec != control.Spec || stored.Generation != 1 {
-		t.Fatal("rejected update changed control")
-	}
-	checkAccess(t, ctx, env, kube, c, control, &app)
-	control.Spec.Intent = api.IntentRunning
-	if err := c.Update(ctx, control); err != nil {
-		t.Fatal(err)
-	}
-	if control.Generation != 2 {
-		t.Fatal("control generation did not advance")
-	}
+	checkAccess(t, ctx, env, kube, c, &app)
 	spec := app.Spec
 	app.Status = api.ApplicationStatus{
 		ObservedGeneration: app.Generation,
-		ObservedControl:    &api.ControlObservation{UID: control.UID, Generation: control.Generation},
+		Replicas:           new(int32(2)),
 		Conditions:         []metav1.Condition{{Type: "Ready", Status: metav1.ConditionFalse, ObservedGeneration: app.Generation, Reason: "Starting", Message: "Waiting for the target", LastTransitionTime: metav1.Now()}},
 	}
 	app.Spec.Image = "ignored-status-write"
@@ -214,7 +171,7 @@ func TestApplicationAPI(t *testing.T) {
 	if !reflect.DeepEqual(current.Spec, spec) || current.Generation != 2 {
 		t.Fatal("status update changed spec or generation")
 	}
-	if !reflect.DeepEqual(current.Status, app.Status) || current.Status.ObservedGeneration != 2 || current.Status.ObservedControl == nil || len(current.Status.Conditions) != 1 {
+	if !reflect.DeepEqual(current.Status, app.Status) || current.Status.ObservedGeneration != 2 || current.Status.Replicas == nil || len(current.Status.Conditions) != 1 {
 		t.Fatal("status did not round trip")
 	}
 	for field, patch := range map[string]string{
@@ -229,26 +186,6 @@ func TestApplicationAPI(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "unknown field at admission") {
 			t.Fatalf("%s: raw field did not reach admission: %v", field, err)
 		}
-	}
-	// An update to the binding is already rejected by CEL. Exercise unknown
-	// nested fields on create, before the immutability rule applies.
-	rawControl := &unstructured.Unstructured{}
-	rawControl.SetGroupVersionKind(api.GroupVersion.WithKind("ApplicationControl"))
-	rawControl.SetNamespace(systemNamespace)
-	rawControl.SetName("invalid-control")
-	ref := map[string]any{"namespace": app.Namespace, "name": app.Name, "uid": string(app.UID), "extra": true}
-	rawControl.Object["spec"] = map[string]any{"intent": "stopped", "applicationRef": ref}
-	if err := c.Create(ctx, rawControl); !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), "unknown field at admission") {
-		t.Fatalf("nested control field did not reach admission: %v", err)
-	}
-	delete(ref, "extra")
-	for _, key := range []string{"name", "namespace", "uid"} {
-		value := ref[key]
-		delete(ref, key)
-		if err := c.Create(ctx, rawControl); !apierrors.IsInvalid(err) {
-			t.Fatalf("missing %s: %v", key, err)
-		}
-		ref[key] = value
 	}
 	// Ordinary JSON preserves explicit null, unlike a merge patch.
 	raw := &unstructured.Unstructured{}
@@ -280,7 +217,7 @@ func TestApplicationAPI(t *testing.T) {
 	if !reflect.DeepEqual(again.Spec, spec) || again.Generation != current.Generation {
 		t.Fatal("rejected update changed the Application")
 	}
-	for _, obj := range []client.Object{control, &again, other} {
+	for _, obj := range []client.Object{&again, other} {
 		if err := c.Delete(ctx, obj); err != nil {
 			t.Fatal(err)
 		}
@@ -290,7 +227,7 @@ func TestApplicationAPI(t *testing.T) {
 	}
 }
 
-func checkAccess(t *testing.T, ctx context.Context, env *envtest.Environment, kube *kubernetes.Clientset, admin client.Client, control *api.ApplicationControl, app *api.Application) {
+func checkAccess(t *testing.T, ctx context.Context, env *envtest.Environment, kube *kubernetes.Clientset, admin client.Client, app *api.Application) {
 	t.Helper()
 	actor, err := env.AddUser(envtest.User{Name: "fixture-author"}, nil)
 	if err != nil {
@@ -323,11 +260,8 @@ func checkAccess(t *testing.T, ctx context.Context, env *envtest.Environment, ku
 	if err := author.Update(ctx, app.DeepCopy()); err != nil {
 		t.Fatalf("author update: %v", err)
 	}
-	if err := author.Update(ctx, control.DeepCopy()); !apierrors.IsForbidden(err) {
-		t.Fatalf("expected control write denied, got %v", err)
-	}
 	if err := author.Status().Update(ctx, app.DeepCopy()); !apierrors.IsForbidden(err) {
 		t.Fatalf("expected status write denied, got %v", err)
 	}
-	t.Log("fixture-author could update Application but could not update status or control")
+	t.Log("fixture-author could update Application but could not update status")
 }

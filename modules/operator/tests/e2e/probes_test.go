@@ -4,45 +4,31 @@ package e2e
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"os"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
-	api "github.com/mirzawho/paas-engine/modules/operator/api/v1alpha1"
 	operator "github.com/mirzawho/paas-engine/modules/operator/internal/controller"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/apimachinery/pkg/watch"
-	"k8s.io/client-go/dynamic"
-	"k8s.io/client-go/tools/clientcmd"
 )
 
 func TestSimpleProbes(t *testing.T) {
 	deploymentFixture(t)
-	admin, _, _, provision := clients(t)
+	admin, _, _, writer := clients(t)
 	ctx := t.Context()
-	app := createApplication(t, provision, "simple-probes")
-	loading := clientcmd.NewDefaultClientConfigLoadingRules()
-	loading.ExplicitPath = os.Getenv("KUBECONFIG")
-	cfg, err := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(loading, &clientcmd.ConfigOverrides{CurrentContext: os.Getenv("TEST_CONTEXT")}).ClientConfig()
-	if err != nil {
-		t.Fatal(err)
-	}
-	writer, err := dynamic.NewForConfig(actorConfig(t, cfg, "configuration-writers"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	app := createApplicationIn(t, writer, "simple-probes", "project-demo", map[string]any{
+		"image": "paas-engine/probe-fixture:v1", "port": int64(80),
+		"probe": map[string]any{"startup": map[string]any{"path": "/startup"}, "readiness": map[string]any{"path": "/ready"}},
+	})
 	objects := writer.Resource(apps).Namespace(app.GetNamespace())
 	apply := func(patch string) *unstructured.Unstructured {
 		t.Helper()
@@ -51,13 +37,6 @@ func TestSimpleProbes(t *testing.T) {
 			t.Fatal(e)
 		}
 		return v
-	}
-	app = apply(`{"spec":{"image":"paas-engine/probe-fixture:v1","port":80,"probe":{"startup":{"path":"/startup"},"readiness":{"path":"/ready"}}}}`)
-	controls := schema.GroupVersionResource{Group: apps.Group, Version: apps.Version, Resource: "applicationcontrols"}
-	control := &unstructured.Unstructured{Object: map[string]interface{}{"apiVersion": api.GroupVersion.String(), "kind": "ApplicationControl", "metadata": map[string]interface{}{"name": api.ControlName(app.GetUID()), "namespace": systemNS}, "spec": map[string]interface{}{"applicationRef": map[string]interface{}{"name": app.GetName(), "namespace": app.GetNamespace(), "uid": string(app.GetUID())}, "intent": "running"}}}
-	control, err = provision.Resource(controls).Namespace(systemNS).Create(ctx, control, metav1.CreateOptions{})
-	if err != nil {
-		t.Fatal(err)
 	}
 	name, err := operator.ResourceName(app.GetName(), "deployment")
 	if err != nil {
@@ -104,17 +83,21 @@ func TestSimpleProbes(t *testing.T) {
 		}
 		return false
 	}
-	noFalseReady := func(currentApp, currentControl *unstructured.Unstructured) {
+	noFalseReady := func(currentApp *unstructured.Unstructured) {
 		t.Helper()
 		live, err := objects.Get(ctx, app.GetName(), metav1.GetOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}
 		observedGeneration, hasGeneration, _ := unstructured.NestedInt64(live.Object, "status", "observedGeneration")
-		controlUID, hasControlUID, _ := unstructured.NestedString(live.Object, "status", "observedControl", "uid")
-		controlGeneration, hasControlGeneration, _ := unstructured.NestedInt64(live.Object, "status", "observedControl", "generation")
-		if !hasGeneration || observedGeneration != currentApp.GetGeneration() || !hasControlUID || controlUID != string(currentControl.GetUID()) || !hasControlGeneration || controlGeneration != currentControl.GetGeneration() {
+		if live.GetUID() != currentApp.GetUID() || live.GetGeneration() != currentApp.GetGeneration() {
+			t.Fatal("unexpected Application identity during probe observation")
+		}
+		if !hasGeneration || observedGeneration != currentApp.GetGeneration() {
 			return
+		}
+		if _, ok, err := unstructured.NestedInt64(live.Object, "status", "replicas"); !ok || err != nil {
+			t.Fatal("missing current replica observation", err)
 		}
 		conditions, _, err := unstructured.NestedSlice(live.Object, "status", "conditions")
 		if err != nil {
@@ -231,7 +214,7 @@ func TestSimpleProbes(t *testing.T) {
 		t.Fatal("availability interval or liveness unexpected")
 	}
 	t.Logf("startup failure then PodReady=True for Pod=%s", initialPod)
-	t.Logf("delayed startup observed; ready after %s, available after %s; Application generation=%d control UID=%s generation=%d Deployment generation=%d", readyAt.Sub(start), observedAvailable.Sub(start), app.GetGeneration(), control.GetUID(), control.GetGeneration(), d.Generation)
+	t.Logf("delayed startup observed; ready after %s, available after %s; Application generation=%d UID=%s Deployment generation=%d", readyAt.Sub(start), observedAvailable.Sub(start), app.GetGeneration(), app.GetUID(), d.Generation)
 	original := d.DeepCopy()
 	sameInput := apply(`{"spec":{"probe":{"startup":{"path":"/startup"},"readiness":{"path":"/ready"}}}}`)
 	if sameInput.GetGeneration() != app.GetGeneration() {
@@ -263,7 +246,7 @@ func TestSimpleProbes(t *testing.T) {
 		if e != nil {
 			return false, nil
 		}
-		noFalseReady(failing, control)
+		noFalseReady(failing)
 		readiness := d.Spec.Template.Spec.Containers[0].ReadinessProbe
 		if d.UID != original.UID || d.Generation <= original.Generation || d.Status.ObservedGeneration < d.Generation || readiness == nil || readiness.HTTPGet == nil || readiness.HTTPGet.Path != "/missing" {
 			return false, nil
@@ -283,13 +266,18 @@ func TestSimpleProbes(t *testing.T) {
 		}
 		return false, nil
 	})
+	service := waitService(t, admin, failing, 80)
+	waitEndpoints(t, admin, failing, service, 80)
+	clientPod := newClientPod(t, admin, failing)
+	probe(t, failing, clientPod, service, "Welcome to nginx")
+	waitLifecycle(t, objects, failing, "False", "False")
 	failedSince := time.Now()
 	poll(time.Minute, func(ctx context.Context) (bool, error) {
 		pods, e := admin.CoreV1().Pods(app.GetNamespace()).List(ctx, metav1.ListOptions{LabelSelector: selector})
 		if e != nil {
 			return false, e
 		}
-		noFalseReady(failing, control)
+		noFalseReady(failing)
 		current, err := ds.Get(ctx, name, metav1.GetOptions{})
 		if err != nil || current.UID != original.UID || current.Status.AvailableReplicas != 1 || current.Status.ReadyReplicas != 1 {
 			return false, fmt.Errorf("old capacity disappeared during failed readiness")
@@ -341,6 +329,10 @@ func TestSimpleProbes(t *testing.T) {
 		}
 		return false, nil
 	})
+	waitLifecycle(t, objects, recovered, "True", "False")
+	sameAllocation(t, service, waitService(t, admin, recovered, 80))
+	waitEndpoints(t, admin, recovered, service, 80)
+	probe(t, recovered, clientPod, service, "Welcome to nginx")
 	t.Logf("readiness recovered Application generation=%d", recovered.GetGeneration())
 	removed := apply(`{"spec":{"probe":{"readiness":null}}}`)
 	poll(3*time.Minute, func(ctx context.Context) (bool, error) {
@@ -359,7 +351,7 @@ func TestSimpleProbes(t *testing.T) {
 		if e != nil {
 			return false, e
 		}
-		noFalseReady(failed, control)
+		noFalseReady(failed)
 		d, err := ds.Get(ctx, name, metav1.GetOptions{})
 		if err != nil || d.UID != original.UID || d.Status.ObservedGeneration < d.Generation {
 			return false, nil
@@ -372,38 +364,12 @@ func TestSimpleProbes(t *testing.T) {
 		}
 		return false, nil
 	})
-	t.Logf("startup failure Application generation=%d control generation=%d", failed.GetGeneration(), control.GetGeneration())
-	role := &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: "fixture-probes-manager"}, Rules: []rbacv1.PolicyRule{{APIGroups: []string{apps.Group}, Resources: []string{"applicationcontrols"}, ResourceNames: []string{control.GetName()}, Verbs: []string{"get", "patch"}}}}
-	if _, err = admin.RbacV1().Roles(systemNS).Create(ctx, role, metav1.CreateOptions{}); err != nil {
-		t.Fatal(err)
-	}
-	binding := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: role.Name}, RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: role.Name}, Subjects: []rbacv1.Subject{{Kind: "Group", APIGroup: rbacv1.GroupName, Name: "paas-engine:management"}}}
-	if _, err = admin.RbacV1().RoleBindings(systemNS).Create(ctx, binding, metav1.CreateOptions{}); err != nil {
-		t.Fatal(err)
-	}
-	manager, err := dynamic.NewForConfig(actorConfig(t, cfg, "management"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	managed := manager.Resource(controls).Namespace(systemNS)
-	var current *unstructured.Unstructured
-	poll(15*time.Second, func(ctx context.Context) (bool, error) {
-		var e error
-		current, e = managed.Get(ctx, control.GetName(), metav1.GetOptions{})
-		return e == nil, nil
-	})
-	if current.GetUID() != control.GetUID() {
-		t.Fatal("control identity changed")
-	}
-	patch, err := json.Marshal([]map[string]any{{"op": "test", "path": "/metadata/uid", "value": current.GetUID()}, {"op": "test", "path": "/metadata/resourceVersion", "value": current.GetResourceVersion()}, {"op": "test", "path": "/spec/applicationRef", "value": current.Object["spec"].(map[string]any)["applicationRef"]}, {"op": "replace", "path": "/spec/intent", "value": "stopped"}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	t.Logf("startup failure Application generation=%d", failed.GetGeneration())
 	beforeStop, err := ds.Get(ctx, name, metav1.GetOptions{})
 	if err != nil || beforeStop.UID != original.UID || beforeStop.Spec.Template.Spec.TerminationGracePeriodSeconds == nil || *beforeStop.Spec.Template.Spec.TerminationGracePeriodSeconds != 30 {
 		t.Fatal("invalid drain target or grace period")
 	}
-	noFalseReady(failed, current)
+	noFalseReady(failed)
 	// Track both live revisions and their current container instances. Read
 	// the entire namespace so a label change cannot hide an owned Pod.
 	var pending *corev1.PodList
@@ -465,10 +431,7 @@ func TestSimpleProbes(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer stream.Stop()
-	stopped, err := managed.Patch(ctx, control.GetName(), types.JSONPatchType, patch, metav1.PatchOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	stopped := scaleApplication(t, objects, failed, 0)
 	timer := time.NewTimer(90 * time.Second)
 	defer timer.Stop()
 	exits := 0
@@ -501,7 +464,7 @@ func TestSimpleProbes(t *testing.T) {
 		}
 	}
 	poll(3*time.Minute, func(ctx context.Context) (bool, error) {
-		noFalseReady(failed, stopped)
+		noFalseReady(stopped)
 		d, e := ds.Get(ctx, name, metav1.GetOptions{})
 		if e != nil {
 			return false, e
@@ -543,11 +506,10 @@ func TestSimpleProbes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	current, err = managed.Get(ctx, control.GetName(), metav1.GetOptions{})
-	if err != nil || current.GetUID() != stopped.GetUID() || current.GetGeneration() != stopped.GetGeneration() || stored.GetUID() != failed.GetUID() || stored.GetGeneration() != failed.GetGeneration() {
-		t.Fatal("Application or control changed during drain")
+	if stored.GetUID() != failed.GetUID() || stored.GetGeneration() != stopped.GetGeneration() || !reflect.DeepEqual(stored.Object["spec"], stopped.Object["spec"]) {
+		t.Fatal("Application changed during drain")
 	}
-	waitReadyObservation(t, objects, failed, stopped, "False")
-	noFalseReady(failed, stopped)
-	t.Logf("drained startup-failing workload Application generation=%d control UID=%s generation=%d", failed.GetGeneration(), stopped.GetUID(), stopped.GetGeneration())
+	waitLifecycle(t, objects, stopped, "False", "True")
+	noFalseReady(stopped)
+	t.Logf("drained startup-failing workload Application UID=%s generation=%d", stopped.GetUID(), stopped.GetGeneration())
 }

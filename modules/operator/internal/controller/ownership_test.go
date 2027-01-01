@@ -90,6 +90,8 @@ func TestOwnership(t *testing.T) {
 	ref := metav1.OwnerReference{APIVersion: api.GroupVersion.String(), Kind: "Application", Name: "a", UID: app.UID, Controller: &yes}
 	old := ref
 	old.UID = "old"
+	wrongVersion := ref
+	wrongVersion.APIVersion = api.GroupVersion.Group + "/v2"
 	foreign := ref
 	foreign.Name = "foreign"
 	noncontroller := ref
@@ -99,7 +101,13 @@ func TestOwnership(t *testing.T) {
 		refs     []metav1.OwnerReference
 		valid    bool
 	}{
-		{"valid", "ns", []metav1.OwnerReference{ref}, true}, {"unowned", "ns", nil, false}, {"namespace", "other", []metav1.OwnerReference{ref}, false}, {"old", "ns", []metav1.OwnerReference{old}, false}, {"foreign", "ns", []metav1.OwnerReference{foreign}, false}, {"noncontroller", "ns", []metav1.OwnerReference{noncontroller}, false},
+		{"valid", "ns", []metav1.OwnerReference{ref}, true},
+		{"unowned", "ns", nil, false},
+		{"namespace", "other", []metav1.OwnerReference{ref}, false},
+		{"old", "ns", []metav1.OwnerReference{old}, false},
+		{"foreign", "ns", []metav1.OwnerReference{foreign}, false},
+		{"noncontroller", "ns", []metav1.OwnerReference{noncontroller}, false},
+		{"unserved owner version", "ns", []metav1.OwnerReference{wrongVersion}, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -164,51 +172,5 @@ func TestOwnershipCreatedReferenceDoesNotBlockDeletion(t *testing.T) {
 	ref := metav1.GetControllerOf(child)
 	if ref == nil || ref.BlockOwnerDeletion == nil || *ref.BlockOwnerDeletion {
 		t.Fatal("expected non-blocking controller owner reference")
-	}
-}
-
-func TestOwnershipControlBinding(t *testing.T) {
-	app := &api.Application{ObjectMeta: metav1.ObjectMeta{Name: "app", Namespace: "project", UID: "current"}}
-	control := &api.ApplicationControl{ObjectMeta: metav1.ObjectMeta{Name: api.ControlName(app.UID), Namespace: api.SystemNamespace}, Spec: api.ApplicationControlSpec{ApplicationRef: api.ApplicationReference{Name: app.Name, Namespace: app.Namespace, UID: app.UID}, Intent: api.IntentStopped}}
-	if err := VerifyControl(control, app); err != nil {
-		t.Fatal(err)
-	}
-	tests := map[string]func(*api.ApplicationControl){
-		"name": func(c *api.ApplicationControl) { c.Name = "other" }, "namespace": func(c *api.ApplicationControl) { c.Namespace = "project" },
-		"uid": func(c *api.ApplicationControl) { c.Spec.ApplicationRef.UID = "old" }, "application name": func(c *api.ApplicationControl) { c.Spec.ApplicationRef.Name = "other" },
-		"application namespace": func(c *api.ApplicationControl) { c.Spec.ApplicationRef.Namespace = "other" }, "owner reference": func(c *api.ApplicationControl) { c.OwnerReferences = []metav1.OwnerReference{{Name: "app"}} },
-	}
-	for name, change := range tests {
-		t.Run(name, func(t *testing.T) {
-			candidate := control.DeepCopy()
-			change(candidate)
-			if err := VerifyControl(candidate, app); err == nil {
-				t.Fatal("accepted invalid binding")
-			}
-		})
-	}
-}
-
-func TestOwnershipOrphanReadFailureAndAmbiguity(t *testing.T) {
-	s := runtime.NewScheme()
-	_ = api.AddToScheme(s)
-	ref := api.ApplicationReference{Name: "gone", Namespace: "project", UID: "old"}
-	control := &api.ApplicationControl{ObjectMeta: metav1.ObjectMeta{Name: api.ControlName(ref.UID), Namespace: api.SystemNamespace, UID: "control", ResourceVersion: "1"}, Spec: api.ApplicationControlSpec{ApplicationRef: ref, Intent: api.IntentStopped}}
-	c := fake.NewClientBuilder().WithScheme(s).WithObjects(control).Build()
-	reader := failingReader{Reader: c, key: client.ObjectKey{Namespace: ref.Namespace, Name: ref.Name}}
-	if err := CleanupOrphanControl(t.Context(), c, reader, control.Name); err == nil {
-		t.Fatal("failed read treated as absence")
-	}
-	var stored api.ApplicationControl
-	if err := c.Get(t.Context(), client.ObjectKeyFromObject(control), &stored); err != nil {
-		t.Fatal("control removed after failed read")
-	}
-	stored.Finalizers = []string{"example.test/ambiguous"}
-	if err := c.Update(t.Context(), &stored); err != nil {
-		t.Fatal(err)
-	}
-	var collision *OwnershipConflict
-	if err := CleanupOrphanControl(t.Context(), c, c, control.Name); !errors.As(err, &collision) {
-		t.Fatalf("ambiguous control not quarantined: %v", err)
 	}
 }

@@ -4,8 +4,6 @@ package e2e
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -19,50 +17,31 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
-	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
-	"k8s.io/client-go/tools/clientcmd"
 )
 
 const fixtureNginx = "nginx@sha256:3365b0811db5367912f2591c660ec6b4ec3795f3a9e02f675104d1bd25bbb652"
 
-func serviceFixture(t *testing.T, name string, port int64, image string) (*kubernetes.Clientset, dynamic.Interface, *unstructured.Unstructured, *unstructured.Unstructured) {
+func serviceFixture(t *testing.T, name string, port int64, image string) (*kubernetes.Clientset, dynamic.Interface, *unstructured.Unstructured) {
 	t.Helper()
 	deploymentFixture(t)
-	admin, _, _, provision := clients(t)
+	admin, _, _, writer := clients(t)
 	ctx := t.Context()
 	managers, err := admin.CoreV1().Pods(systemNS).List(ctx, metav1.ListOptions{LabelSelector: "app.kubernetes.io/name=paas-engine-operator"})
 	if err != nil || len(managers.Items) != 1 || len(managers.Items[0].Spec.Containers) != 1 || managers.Items[0].Spec.Containers[0].Image != os.Getenv("OPERATOR_IMAGE") {
 		t.Fatal("installed operator image does not match fixture")
 	}
-	app := createApplication(t, provision, name)
-	loading := clientcmd.NewDefaultClientConfigLoadingRules()
-	loading.ExplicitPath = os.Getenv("KUBECONFIG")
-	cfg, err := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(loading, &clientcmd.ConfigOverrides{CurrentContext: os.Getenv("TEST_CONTEXT")}).ClientConfig()
-	if err != nil {
-		t.Fatal(err)
-	}
-	writer, err := dynamic.NewForConfig(actorConfig(t, cfg, "configuration-writers"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	patch := fmt.Sprintf(`{"spec":{"port":%d,"image":%q}}`, port, image)
-	app, err = writer.Resource(apps).Namespace(app.GetNamespace()).Patch(ctx, app.GetName(), types.MergePatchType, []byte(patch), metav1.PatchOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	control := provisionControl(t, provision, app, "running")
-	t.Logf("application=%s generation=%d control=%s generation=%d", app.GetUID(), app.GetGeneration(), control.GetUID(), control.GetGeneration())
-	return admin, writer, app, control
+	app := createApplicationIn(t, writer, name, "project-demo", map[string]any{"port": port, "image": image})
+	t.Logf("application=%s generation=%d", app.GetUID(), app.GetGeneration())
+	return admin, writer, app
 }
 
 func waitService(t *testing.T, admin *kubernetes.Clientset, app *unstructured.Unstructured, port int32) *corev1.Service {
@@ -241,133 +220,17 @@ func probe(t *testing.T, app *unstructured.Unstructured, name string, svc *corev
 	}
 }
 
-var lifecycleControls = schema.GroupVersionResource{Group: apps.Group, Version: apps.Version, Resource: "applicationcontrols"}
-
-func provisionControl(t *testing.T, provision dynamic.Interface, app *unstructured.Unstructured, intent string) *unstructured.Unstructured {
-	t.Helper()
-	ctx := t.Context()
-	live, err := provision.Resource(apps).Namespace(app.GetNamespace()).Get(ctx, app.GetName(), metav1.GetOptions{})
-	if err != nil || live.GetUID() != app.GetUID() || live.GetGeneration() != app.GetGeneration() || live.GetDeletionTimestamp() != nil {
-		t.Fatal("Application identity changed before provisioning", err)
-	}
-	control := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": api.GroupVersion.String(), "kind": "ApplicationControl",
-		"metadata": map[string]any{"name": api.ControlName(live.GetUID()), "namespace": systemNS},
-		"spec": map[string]any{
-			"applicationRef": map[string]any{"name": live.GetName(), "namespace": live.GetNamespace(), "uid": string(live.GetUID())},
-			"intent":         intent,
-		},
-	}}
-	created, err := provision.Resource(lifecycleControls).Namespace(systemNS).Create(ctx, control, metav1.CreateOptions{})
-	if err != nil || created.GetUID() == "" || created.GetName() != control.GetName() || !reflect.DeepEqual(created.Object["spec"], control.Object["spec"]) {
-		t.Fatal("protected control was not bound to the provisioned Application", err)
-	}
-	return created
-}
-
-func managementResource(t *testing.T, admin *kubernetes.Clientset, app *unstructured.Unstructured, roleName string) dynamic.ResourceInterface {
-	t.Helper()
-	ctx := t.Context()
-	controlName := api.ControlName(app.GetUID())
-	role := &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: roleName}, Rules: []rbacv1.PolicyRule{{APIGroups: []string{apps.Group}, Resources: []string{"applicationcontrols"}, ResourceNames: []string{controlName}, Verbs: []string{"get", "patch"}}}}
-	if _, err := admin.RbacV1().Roles(systemNS).Create(ctx, role, metav1.CreateOptions{}); err != nil {
-		t.Fatal(err)
-	}
-	binding := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: role.Name}, RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: role.Name}, Subjects: []rbacv1.Subject{{Kind: "Group", APIGroup: rbacv1.GroupName, Name: "paas-engine:management"}}}
-	if _, err := admin.RbacV1().RoleBindings(systemNS).Create(ctx, binding, metav1.CreateOptions{}); err != nil {
-		t.Fatal(err)
-	}
-	loading := clientcmd.NewDefaultClientConfigLoadingRules()
-	loading.ExplicitPath = os.Getenv("KUBECONFIG")
-	cfg, err := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(loading, &clientcmd.ConfigOverrides{CurrentContext: os.Getenv("TEST_CONTEXT")}).ClientConfig()
-	if err != nil {
-		t.Fatal(err)
-	}
-	manager, err := dynamic.NewForConfig(actorConfig(t, cfg, "management"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	resource := manager.Resource(lifecycleControls).Namespace(systemNS)
-	err = wait.PollUntilContextTimeout(ctx, time.Second, 30*time.Second, true, func(ctx context.Context) (bool, error) {
-		_, e := resource.Get(ctx, controlName, metav1.GetOptions{})
-		return e == nil, nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return resource
-}
-
-// Submit the conditional request only after two independent, authoritative
-// reads. A committed request is separate from the observed workload result.
-func patchIntent(ctx context.Context, observer, management dynamic.ResourceInterface, target, previous *unstructured.Unstructured, intent string) (*unstructured.Unstructured, error) {
-	live, err := observer.Get(ctx, target.GetName(), metav1.GetOptions{})
-	if err != nil {
-		return nil, err
-	}
-	if live == nil || live.GetKind() != "Application" || live.GetName() != target.GetName() ||
-		live.GetNamespace() != target.GetNamespace() || live.GetUID() == "" || live.GetUID() != target.GetUID() ||
-		live.GetGeneration() != target.GetGeneration() || live.GetDeletionTimestamp() != nil {
-		return nil, errors.New("Application identity changed before command")
-	}
-	name := api.ControlName(live.GetUID())
-	current, err := management.Get(ctx, name, metav1.GetOptions{})
-	if err != nil {
-		return nil, err
-	}
-	if current == nil || current.GetKind() != "ApplicationControl" || current.GetNamespace() != systemNS ||
-		current.GetName() != name || current.GetUID() != previous.GetUID() || current.GetUID() == "" ||
-		current.GetResourceVersion() != previous.GetResourceVersion() || current.GetResourceVersion() == "" ||
-		current.GetDeletionTimestamp() != nil || !reflect.DeepEqual(current.Object["spec"], previous.Object["spec"]) {
-		return nil, errors.New("invalid or stale control identity")
-	}
-	ref, found, err := unstructured.NestedMap(current.Object, "spec", "applicationRef")
-	if err != nil || !found || ref["uid"] != string(live.GetUID()) || ref["name"] != live.GetName() || ref["namespace"] != live.GetNamespace() {
-		return nil, errors.New("unexpected binding")
-	}
-	if currentIntent, _, _ := unstructured.NestedString(current.Object, "spec", "intent"); currentIntent == intent {
-		return current, nil
-	}
-	return submitIntent(ctx, management, current, intent)
-}
-
-func submitIntent(ctx context.Context, management dynamic.ResourceInterface, current *unstructured.Unstructured, intent string) (*unstructured.Unstructured, error) {
-	ref, _, _ := unstructured.NestedMap(current.Object, "spec", "applicationRef")
-	patch, err := json.Marshal([]map[string]any{
-		{"op": "test", "path": "/metadata/uid", "value": current.GetUID()},
-		{"op": "test", "path": "/metadata/resourceVersion", "value": current.GetResourceVersion()},
-		{"op": "test", "path": "/spec/applicationRef", "value": ref},
-		{"op": "replace", "path": "/spec/intent", "value": intent},
-	})
-	if err != nil {
-		return nil, err
-	}
-	result, err := management.Patch(ctx, current.GetName(), types.JSONPatchType, patch, metav1.PatchOptions{})
-	if err != nil {
-		return nil, err
-	}
-	got, _, _ := unstructured.NestedString(result.Object, "spec", "intent")
-	gotRef, _, _ := unstructured.NestedMap(result.Object, "spec", "applicationRef")
-	if result.GetUID() != current.GetUID() || result.GetGeneration() <= current.GetGeneration() || got != intent || !reflect.DeepEqual(gotRef, ref) {
-		return nil, errors.New("unexpected committed control revision")
-	}
-	return result, nil
-}
-
 func TestInternalService(t *testing.T) {
-	admin, writer, app, initial := serviceFixture(t, "internal-service", 80, "nginx:latest")
+	admin, writer, app := serviceFixture(t, "internal-service", 80, "nginx:latest")
 	svc := waitService(t, admin, app, 80)
 	waitEndpoints(t, admin, app, svc, 80)
 	clientPod := newClientPod(t, admin, app)
 	probe(t, app, clientPod, svc, "Welcome to nginx")
 	ctx := t.Context()
 	checkNewNamespace(t, admin, writer, app, svc)
-	resource := managementResource(t, admin, app, "fixture-service-manager")
 	objects := writer.Resource(apps).Namespace(app.GetNamespace())
-	control, err := patchIntent(ctx, objects, resource, app, initial, "stopped")
-	if err != nil {
-		t.Fatal(err)
-	}
+	app = scaleApplication(t, objects, app, 0)
+	waitLifecycle(t, objects, app, "False", "True")
 	depName, err := operator.ResourceName(app.GetName(), "deployment")
 	if err != nil {
 		t.Fatal(err)
@@ -451,75 +314,42 @@ func TestInternalService(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Check the exact input pair after both the stopped edit and the start.
-	waitServiceObservation := func(target *unstructured.Unstructured) {
-		t.Helper()
-		managers, err := admin.CoreV1().Pods(systemNS).List(ctx, metav1.ListOptions{LabelSelector: "app.kubernetes.io/name=paas-engine-operator"})
-		if err != nil || len(managers.Items) != 1 || len(managers.Items[0].Spec.Containers) != 1 || managers.Items[0].Spec.Containers[0].Image != os.Getenv("OPERATOR_IMAGE") {
-			t.Fatal("expected one manager")
-		}
-		err = wait.PollUntilContextTimeout(ctx, time.Second, 45*time.Second, true, func(ctx context.Context) (bool, error) {
-			data, err := admin.CoreV1().Pods(systemNS).GetLogs(managers.Items[0].Name, &corev1.PodLogOptions{TailLines: ptr(int64(300))}).DoRaw(ctx)
-			if err != nil {
-				return false, err
-			}
-			for _, line := range strings.Split(string(data), "\n") {
-				if !matchesReconciliation(line, changed, "service reconciled") {
-					continue
-				}
-				var record struct {
-					ApplicationUID    types.UID
-					ControlUID        types.UID
-					ControlGeneration int64
-				}
-				if json.Unmarshal([]byte(line), &record) == nil && record.ApplicationUID == changed.GetUID() && record.ControlUID == target.GetUID() && record.ControlGeneration == target.GetGeneration() {
-					return true, nil
-				}
-			}
-			return false, nil
-		})
-		if err != nil {
-			t.Fatal("no current Service observation", err)
-		}
-	}
-	waitServiceObservation(control)
+	waitServiceObservation := reconciliationObserver(t, admin)
+	waitServiceObservation(changed, "service reconciled")
 	held := waitService(t, admin, changed, 8080)
 	sameAllocation(t, svc, held)
 	checkDrain()
-	waitLifecycle(t, objects, changed, control, "False", "True")
+	waitLifecycle(t, objects, changed, "False", "True")
 	activity.Stop()
-	runningControl, err := patchIntent(ctx, objects, resource, changed, control, "running")
-	if err != nil {
-		t.Fatal(err)
-	}
+	changed = scaleApplication(t, objects, changed, 1)
 	beforeRepair := waitService(t, admin, changed, 8080)
 	sameAllocation(t, held, beforeRepair)
 	if beforeRepair.ResourceVersion != held.ResourceVersion {
 		t.Fatal("start rewrote the Service")
 	}
-	waitLifecycle(t, objects, changed, runningControl, "True", "False")
+	verifyRunning(t, admin, objects, changed, 1)
 	waitEndpoints(t, admin, changed, beforeRepair, 8080)
 	probe(t, changed, clientPod, beforeRepair, "old-port")
 	// Exercise the Service watch with a
-	// selector drift after the command, and require repair for the new pair.
+	// selector drift after the scale, and require repair for the current generation.
 	services := admin.CoreV1().Services(app.GetNamespace())
 	_, err = services.Patch(ctx, svc.Name, types.MergePatchType, []byte(`{"spec":{"selector":{"app.kubernetes.io/managed-by":"fixture-drift"}},"metadata":{"annotations":{"example.test/user":"kept"}}}`), metav1.PatchOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	waitServiceObservation(runningControl)
+	waitServiceObservation(changed, "service reconciled")
 	current := waitService(t, admin, changed, 8080)
 	sameAllocation(t, svc, current)
 	if current.Annotations["example.test/user"] != "kept" {
 		t.Fatal("selector repair lost unrelated annotation")
 	}
 	waitEndpoints(t, admin, changed, current, 8080)
-	t.Logf("stop control=%s generation=%d start generation=%d edited application=%s generation=%d", control.GetUID(), control.GetGeneration(), runningControl.GetGeneration(), changed.GetUID(), changed.GetGeneration())
+	t.Logf("stop generation=%d resumed application=%s generation=%d", app.GetGeneration(), changed.GetUID(), changed.GetGeneration())
 	t.Log("selected=1 executed=1 nginx:latest internal responses, zero owned Pods, endpoint drain, retained allocation and resumed HTTP verified")
 }
 
 func TestNamedTargetPortRollout(t *testing.T) {
-	admin, writer, app, _ := serviceFixture(t, "named-service", 8080, "paas-engine/nginx-fixture:ports")
+	admin, writer, app := serviceFixture(t, "named-service", 8080, "paas-engine/nginx-fixture:ports")
 	svc := waitService(t, admin, app, 8080)
 	waitEndpoints(t, admin, app, svc, 8080)
 	clientPod := newClientPod(t, admin, app)
@@ -613,55 +443,22 @@ func TestNamedTargetPortRollout(t *testing.T) {
 }
 
 func TestNewNamespace(t *testing.T) {
-	admin, writer, app, control := serviceFixture(t, "namespace-check", 80, "nginx:latest")
-	verifyRunning(t, admin, writer.Resource(apps).Namespace(app.GetNamespace()), app, control, 1)
+	admin, writer, app := serviceFixture(t, "namespace-check", 80, "nginx:latest")
+	verifyRunning(t, admin, writer.Resource(apps).Namespace(app.GetNamespace()), app, 1)
 	checkNewNamespace(t, admin, writer, app, waitService(t, admin, app, 80))
 }
 
 func checkNewNamespace(t *testing.T, admin *kubernetes.Clientset, writer dynamic.Interface, app *unstructured.Unstructured, svc *corev1.Service) {
 	t.Helper()
 	ctx := t.Context()
-	// Give a second project the same Application name and independent control.
+	// Give a second project the same Application name and independent ownership.
 	otherNS := "service-isolation-" + app.GetName()
 	if _, err := admin.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: otherNS}}, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	for _, grant := range []struct {
-		name, group string
-		verbs       []string
-	}{{"service-provisioner", "paas-engine:provisioners", []string{"create", "get"}}, {"service-writer", "paas-engine:configuration-writers", []string{"get", "patch"}}} {
-		role := &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: grant.name}, Rules: []rbacv1.PolicyRule{{APIGroups: []string{apps.Group}, Resources: []string{apps.Resource}, Verbs: grant.verbs}}}
-		if _, err := admin.RbacV1().Roles(otherNS).Create(ctx, role, metav1.CreateOptions{}); err != nil {
-			t.Fatal(err)
-		}
-		binding := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: grant.name}, RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: grant.name}, Subjects: []rbacv1.Subject{{Kind: "Group", APIGroup: rbacv1.GroupName, Name: grant.group}}}
-		if _, err := admin.RbacV1().RoleBindings(otherNS).Create(ctx, binding, metav1.CreateOptions{}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	_, _, _, provision := clients(t)
-	if err := wait.PollUntilContextTimeout(ctx, 200*time.Millisecond, 15*time.Second, true, func(ctx context.Context) (bool, error) {
-		_, e := provision.Resource(apps).Namespace(otherNS).Get(ctx, app.GetName(), metav1.GetOptions{})
-		return apierrors.IsNotFound(e), nil
-	}); err != nil {
-		t.Fatal("second project grant unavailable")
-	}
-	other := createApplicationIn(t, provision, app.GetName(), otherNS)
-	if err := wait.PollUntilContextTimeout(ctx, 200*time.Millisecond, 15*time.Second, true, func(ctx context.Context) (bool, error) {
-		_, err := writer.Resource(apps).Namespace(otherNS).Patch(ctx, other.GetName(), types.MergePatchType, []byte(`{"spec":{"port":80,"image":"nginx:latest"}}`), metav1.PatchOptions{})
-		if apierrors.IsForbidden(err) {
-			return false, nil
-		}
-		return err == nil, err
-	}); err != nil {
-		t.Fatal(err)
-	}
-	other, err := writer.Resource(apps).Namespace(otherNS).Get(ctx, other.GetName(), metav1.GetOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	control := provisionControl(t, provision, other, "running")
-	verifyRunning(t, admin, writer.Resource(apps).Namespace(otherNS), other, control, 1)
+	grantProject(t, admin, writer, otherNS)
+	other := createApplicationIn(t, writer, app.GetName(), otherNS, map[string]any{"port": int64(80), "image": "nginx:latest"})
+	verifyRunning(t, admin, writer.Resource(apps).Namespace(otherNS), other, 1)
 	otherService := waitService(t, admin, other, 80)
 	if other.GetUID() == app.GetUID() || otherService.Spec.ClusterIP == svc.Spec.ClusterIP || otherService.Spec.Selector["paas.mhmirzaei.ir/application-uid"] != string(other.GetUID()) {
 		t.Fatal("project Service identities overlap")

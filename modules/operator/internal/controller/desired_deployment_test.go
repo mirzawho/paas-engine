@@ -95,7 +95,6 @@ func TestResourcesReconcile(t *testing.T) {
 		t.Fatal(err)
 	}
 	app := &api.Application{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "project", UID: "uid", Generation: 1}, Spec: api.ApplicationSpec{Image: "nginx", Resources: api.Resources{Requests: api.Quantities{CPU: "100m", Memory: "512M"}, Limits: api.Quantities{CPU: "250m", Memory: "512Mi"}}}}
-	control := &api.ApplicationControl{ObjectMeta: metav1.ObjectMeta{Name: api.ControlName(app.UID), Namespace: api.SystemNamespace, UID: "control", Generation: 1}, Spec: api.ApplicationControlSpec{ApplicationRef: api.ApplicationReference{Name: app.Name, Namespace: app.Namespace, UID: app.UID}, Intent: api.IntentRunning}}
 	deployment, err := desiredDeployment(app)
 	if err != nil {
 		t.Fatal(err)
@@ -104,14 +103,14 @@ func TestResourcesReconcile(t *testing.T) {
 		t.Fatal(err)
 	}
 	deployment.Annotations = map[string]string{"external": "retained"}
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(app, control, deployment).Build()
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(app, deployment).Build()
 	r := ApplicationReconciler{Client: c, Reader: c, Protected: func(context.Context) error { return nil }}
 	var before appsv1.Deployment
 	if err := c.Get(t.Context(), client.ObjectKeyFromObject(deployment), &before); err != nil {
 		t.Fatal(err)
 	}
 	app.Spec.Resources.Requests.CPU = "0.1"
-	if err := r.reconcileDeployment(t.Context(), app, control); err != nil {
+	if err := r.reconcileDeployment(t.Context(), app); err != nil {
 		t.Fatal(err)
 	}
 	var same appsv1.Deployment
@@ -122,7 +121,7 @@ func TestResourcesReconcile(t *testing.T) {
 		t.Fatal("equivalent CPU patched deployment")
 	}
 	app.Spec.Resources.Requests.Memory = "512Mi"
-	if err := r.reconcileDeployment(t.Context(), app, control); err != nil {
+	if err := r.reconcileDeployment(t.Context(), app); err != nil {
 		t.Fatal(err)
 	}
 	var after appsv1.Deployment
@@ -185,7 +184,6 @@ func TestProbeReconcile(t *testing.T) {
 	}
 	port := int32(80)
 	app := &api.Application{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "project", UID: "uid", Generation: 1}, Spec: api.ApplicationSpec{Image: "nginx", Port: &port, Resources: api.Resources{Requests: api.Quantities{CPU: "100m", Memory: "64Mi"}, Limits: api.Quantities{CPU: "100m", Memory: "64Mi"}}}}
-	control := &api.ApplicationControl{ObjectMeta: metav1.ObjectMeta{Name: api.ControlName(app.UID), Namespace: api.SystemNamespace, UID: "control", Generation: 1}, Spec: api.ApplicationControlSpec{ApplicationRef: api.ApplicationReference{Name: app.Name, Namespace: app.Namespace, UID: app.UID}, Intent: api.IntentRunning}}
 	d, err := desiredDeployment(app)
 	if err != nil {
 		t.Fatal(err)
@@ -194,10 +192,10 @@ func TestProbeReconcile(t *testing.T) {
 	if err = controllerutil.SetControllerReference(app, d, scheme); err != nil {
 		t.Fatal(err)
 	}
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(app, control, d).Build()
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(app, d).Build()
 	r := ApplicationReconciler{Client: c, Reader: c, Protected: func(context.Context) error { return nil }}
 	app.Spec.Probe = &api.ProbeSpec{Startup: &api.HTTPPathProbe{Path: "/start"}, Readiness: &api.HTTPPathProbe{Path: "/ready"}}
-	if err = r.reconcileDeployment(t.Context(), app, control); err != nil {
+	if err = r.reconcileDeployment(t.Context(), app); err != nil {
 		t.Fatal(err)
 	}
 	var first appsv1.Deployment
@@ -207,7 +205,7 @@ func TestProbeReconcile(t *testing.T) {
 	if first.UID != d.UID || first.Spec.Template.Spec.Containers[0].ReadinessProbe == nil || first.Spec.Template.Spec.Containers[0].StartupProbe == nil {
 		t.Fatal("probe update not applied")
 	}
-	if err = r.reconcileDeployment(t.Context(), app, control); err != nil {
+	if err = r.reconcileDeployment(t.Context(), app); err != nil {
 		t.Fatal(err)
 	}
 	var same appsv1.Deployment
@@ -215,7 +213,7 @@ func TestProbeReconcile(t *testing.T) {
 		t.Fatal("identical probe update wrote deployment", err)
 	}
 	app.Spec.Probe.Readiness = nil
-	if err = r.reconcileDeployment(t.Context(), app, control); err != nil {
+	if err = r.reconcileDeployment(t.Context(), app); err != nil {
 		t.Fatal(err)
 	}
 	var removed appsv1.Deployment
@@ -232,7 +230,7 @@ func TestProbeReconcile(t *testing.T) {
 		nil,
 	} {
 		app.Spec.Probe = probes
-		if err := r.reconcileDeployment(t.Context(), app, control); err != nil {
+		if err := r.reconcileDeployment(t.Context(), app); err != nil {
 			t.Fatal(err)
 		}
 		var current appsv1.Deployment

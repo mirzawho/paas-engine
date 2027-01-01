@@ -8,32 +8,20 @@ import (
 	"testing"
 	"time"
 
-	api "github.com/mirzawho/paas-engine/modules/operator/api/v1alpha1"
 	operator "github.com/mirzawho/paas-engine/modules/operator/internal/controller"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
-	"k8s.io/client-go/dynamic"
-	"k8s.io/client-go/tools/clientcmd"
-	"os"
 )
 
 func TestDeploymentLifecycle(t *testing.T) {
 	deploymentFixture(t)
-	admin, _, _, provision := clients(t)
+	admin, _, _, writer := clients(t)
 	ctx := t.Context()
-	app := createApplication(t, provision, "deployment-lifecycle")
-	controls := schema.GroupVersionResource{Group: apps.Group, Version: apps.Version, Resource: "applicationcontrols"}
-	control := &unstructured.Unstructured{Object: map[string]interface{}{"apiVersion": api.GroupVersion.String(), "kind": "ApplicationControl", "metadata": map[string]interface{}{"name": api.ControlName(app.GetUID()), "namespace": systemNS}, "spec": map[string]interface{}{"applicationRef": map[string]interface{}{"name": app.GetName(), "namespace": app.GetNamespace(), "uid": string(app.GetUID())}, "intent": "running"}}}
-	if _, err := provision.Resource(controls).Namespace(systemNS).Create(ctx, control, metav1.CreateOptions{}); err != nil {
-		t.Fatal(err)
-	}
+	app := createApplication(t, writer, "deployment-lifecycle")
 	name, err := operator.ResourceName(app.GetName(), "deployment")
 	if err != nil {
 		t.Fatal(err)
@@ -62,26 +50,13 @@ func TestDeploymentLifecycle(t *testing.T) {
 		}
 		return found
 	}
-	// A same-name Application in another project cannot inherit this control.
+	// A same-name Application in another project must own an independent workload.
 	const otherNS = "deployment-isolation"
 	if _, err := admin.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: otherNS}}, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	role := &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: "fixture-provisioner"}, Rules: []rbacv1.PolicyRule{{APIGroups: []string{apps.Group}, Resources: []string{apps.Resource}, Verbs: []string{"create", "get", "delete"}}}}
-	if _, err := admin.RbacV1().Roles(otherNS).Create(ctx, role, metav1.CreateOptions{}); err != nil {
-		t.Fatal(err)
-	}
-	binding := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: role.Name}, RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: role.Name}, Subjects: []rbacv1.Subject{{Kind: "Group", APIGroup: rbacv1.GroupName, Name: "paas-engine:provisioners"}}}
-	if _, err := admin.RbacV1().RoleBindings(otherNS).Create(ctx, binding, metav1.CreateOptions{}); err != nil {
-		t.Fatal(err)
-	}
-	if err := wait.PollUntilContextTimeout(ctx, 200*time.Millisecond, 10*time.Second, true, func(ctx context.Context) (bool, error) {
-		_, e := provision.Resource(apps).Namespace(otherNS).Get(ctx, app.GetName(), metav1.GetOptions{})
-		return apierrors.IsNotFound(e), nil
-	}); err != nil {
-		t.Fatal("other namespace provisioner grant missing")
-	}
-	other := createApplicationIn(t, provision, app.GetName(), otherNS)
+	grantProject(t, admin, writer, otherNS)
+	other := createApplicationIn(t, writer, app.GetName(), otherNS, nil)
 	if other.GetUID() == app.GetUID() {
 		t.Fatal("namespace identities collide")
 	}
@@ -101,27 +76,23 @@ func TestDeploymentLifecycle(t *testing.T) {
 	t.Logf("initial Pod=%s runtimeImage=%s", pods.Items[0].UID, pods.Items[0].Status.ContainerStatuses[0].ImageID)
 
 	// Equivalent quantities generate an Application event without changing the Pod template.
-	loading := clientcmd.NewDefaultClientConfigLoadingRules()
-	loading.ExplicitPath = os.Getenv("KUBECONFIG")
-	cfg, err := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(loading, &clientcmd.ConfigOverrides{CurrentContext: os.Getenv("TEST_CONTEXT")}).ClientConfig()
-	if err != nil {
-		t.Fatal("load fixture configuration")
+	waitReconciled := reconciliationObserver(t, admin)
+	otherDep := verifyRunning(t, admin, writer.Resource(apps).Namespace(otherNS), other, 1)
+	if otherDep.UID == first.UID || otherDep.Name != first.Name || otherDep.Namespace != otherNS ||
+		reflect.DeepEqual(otherDep.Spec.Selector, first.Spec.Selector) {
+		t.Fatal("same-name workloads were not isolated")
 	}
-	writer, err := dynamic.NewForConfig(actorConfig(t, cfg, "configuration-writers"))
+	if len(otherDep.Spec.Template.Spec.Containers[0].Ports) != 0 {
+		t.Fatal("worker unexpectedly has a port")
+	}
+	serviceName, err := operator.ResourceName(other.GetName(), "service")
 	if err != nil {
 		t.Fatal(err)
 	}
-	waitReconciled := reconciliationObserver(t, admin)
-	waitReconciled(other, "control missing")
-	uncontrolled, err := admin.AppsV1().Deployments(otherNS).List(ctx, metav1.ListOptions{})
-	if err != nil || len(uncontrolled.Items) != 0 {
-		t.Fatal("unexpected Deployment in uncontrolled namespace")
+	if _, err := admin.CoreV1().Services(otherNS).Get(ctx, serviceName, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatal("worker unexpectedly has a Service", err)
 	}
-	otherPods, err := admin.CoreV1().Pods(otherNS).List(ctx, metav1.ListOptions{})
-	if err != nil || len(otherPods.Items) != 0 {
-		t.Fatal("unexpected Pod in uncontrolled namespace")
-	}
-	t.Logf("missing control reconciled without a workload in %s", otherNS)
+	t.Logf("independent same-name worker in %s owns Deployment %s", otherNS, otherDep.UID)
 	for _, cpu := range []string{"0.1", "100m"} {
 		changed, err := writer.Resource(apps).Namespace(app.GetNamespace()).Patch(ctx, app.GetName(), types.MergePatchType, []byte(`{"spec":{"resources":{"requests":{"cpu":"`+cpu+`"}}}}`), metav1.PatchOptions{})
 		if err != nil {

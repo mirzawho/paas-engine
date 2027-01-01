@@ -1,19 +1,6 @@
 name: Publish Operator candidate
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - .github/workflows/operator-image.yml
-      - .github/workflows/operator-publish.yml
-      - modules/operator/Dockerfile
-      - modules/operator/Makefile
-      - modules/operator/.dockerignore
-      - modules/operator/go.*
-      - modules/operator/api/**
-      - modules/operator/cmd/manager/**
-      - modules/operator/internal/**
-      - scripts/release/*-image.sh
   workflow_dispatch:
     inputs:
       sourceCommit:
@@ -45,8 +32,8 @@ jobs:
   tested:
     if: >-
       github.repository_id == '1514228696' && github.ref == 'refs/heads/main' &&
-      github.ref_protected && (github.event_name == 'push' ||
-      (github.event_name == 'workflow_dispatch' && inputs.sourceCommit == github.sha))
+      github.ref_protected && github.event_name == 'workflow_dispatch' &&
+      inputs.sourceCommit == github.sha
     uses: ./.github/workflows/operator-image.yml
     with:
       sourceCommit: ${{ github.sha }}
@@ -57,8 +44,8 @@ jobs:
     needs: tested
     if: >-
       github.repository_id == '1514228696' && github.ref == 'refs/heads/main' &&
-      github.ref_protected && (github.event_name == 'push' ||
-      (github.event_name == 'workflow_dispatch' && inputs.sourceCommit == github.sha))
+      github.ref_protected && github.event_name == 'workflow_dispatch' &&
+      inputs.sourceCommit == github.sha
     permissions:
       contents: read
       packages: write
@@ -154,7 +141,7 @@ jobs:
     name: Published ${{ matrix.arch }} image
     needs: publish
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -174,11 +161,16 @@ jobs:
         with:
           go-version: '1.27.5'
           cache-dependency-path: modules/operator/go.sum
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Install manifest verification dependency
+        run: python3 -m pip install --disable-pip-version-check PyYAML==6.0.3
       - name: Verify anonymous pull and binary identity
         run: |
           set -euo pipefail
           test "$(docker version -f '{{.Server.Arch}}')" = "$ARCH"
-          scripts/release/verify-image.sh --image "$IMAGE" --commit "$GIT_COMMIT" --version "$VERSION"
+          scripts/release/verify-image.sh --image "$IMAGE" --commit "$GIT_COMMIT" --version "$VERSION" | tee "$RUNNER_TEMP/verified-image"
       - name: Exercise the published Operator
         working-directory: modules/operator
         run: |

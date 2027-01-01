@@ -68,7 +68,7 @@ func Protection(ctx context.Context, reader client.Reader, dir string) error {
 // owns watches and retries. Track the latest attempt for each required kind
 // so a failed reconnect cannot leave readiness permanently true.
 type watchState struct {
-	apps, controls, deployments, services atomic.Bool
+	apps, deployments, services atomic.Bool
 }
 
 func (s *watchState) newInformer(lw toolscache.ListerWatcher, obj runtime.Object, period time.Duration, indexers toolscache.Indexers) toolscache.SharedIndexInformer {
@@ -76,8 +76,6 @@ func (s *watchState) newInformer(lw toolscache.ListerWatcher, obj runtime.Object
 	switch obj.(type) {
 	case *api.Application:
 		active = &s.apps
-	case *api.ApplicationControl:
-		active = &s.controls
 	case *appsv1.Deployment:
 		active = &s.deployments
 	case *corev1.Service:
@@ -116,16 +114,16 @@ func New(cfg *rest.Config, o config.Options) (ctrl.Manager, error) {
 	}
 	reader, err := client.New(cfg, client.Options{Scheme: s})
 	if err != nil {
-		return nil, fmt.Errorf("create admission reader: %w", err)
+		return nil, fmt.Errorf("create registration reader: %w", err)
 	}
-	server, tlsReady, err := webhook.NewServer(o.AdmissionHost, o.AdmissionPort, o.CertDir, reader)
+	server, tlsReady, err := webhook.NewServer(o.AdmissionHost, o.AdmissionPort, o.CertDir)
 	if err != nil {
 		return nil, fmt.Errorf("configure admission: %w", err)
 	}
 	watches := &watchState{}
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
 		Scheme: s, WebhookServer: server,
-		Cache:                  cache.Options{NewInformer: watches.newInformer, ByObject: map[client.Object]cache.ByObject{&api.ApplicationControl{}: {Namespaces: map[string]cache.Config{api.SystemNamespace: {}}}}},
+		Cache:                  cache.Options{NewInformer: watches.newInformer},
 		HealthProbeBindAddress: o.HealthAddress, Metrics: metricsserver.Options{BindAddress: "0"},
 		LeaderElection: o.LeaderElection, LeaderElectionID: o.LeaderElectionID, LeaderElectionNamespace: o.LeaderElectionNamespace,
 		LeaderElectionResourceLock: "leases", GracefulShutdownTimeout: &o.ShutdownTimeout,
@@ -139,10 +137,6 @@ func New(cfg *rest.Config, o config.Options) (ctrl.Manager, error) {
 	if err != nil {
 		return nil, fmt.Errorf("create application informer: %w", err)
 	}
-	controls, err := mgr.GetCache().GetInformer(context.Background(), &api.ApplicationControl{}, cache.BlockUntilSynced(false))
-	if err != nil {
-		return nil, fmt.Errorf("create control informer: %w", err)
-	}
 	deployments, err := mgr.GetCache().GetInformer(context.Background(), &appsv1.Deployment{}, cache.BlockUntilSynced(false))
 	if err != nil {
 		return nil, fmt.Errorf("create deployment informer: %w", err)
@@ -152,7 +146,7 @@ func New(cfg *rest.Config, o config.Options) (ctrl.Manager, error) {
 		return nil, fmt.Errorf("create service informer: %w", err)
 	}
 	protected := func(ctx context.Context) error {
-		if !apps.HasSynced() || !controls.HasSynced() || !deployments.HasSynced() || !services.HasSynced() || !watches.apps.Load() || !watches.controls.Load() || !watches.deployments.Load() || !watches.services.Load() {
+		if !apps.HasSynced() || !deployments.HasSynced() || !services.HasSynced() || !watches.apps.Load() || !watches.deployments.Load() || !watches.services.Load() {
 			return errors.New("required cache or watch is unavailable")
 		}
 		if err := tlsReady(nil); err != nil {

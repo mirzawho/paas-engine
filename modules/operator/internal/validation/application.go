@@ -59,8 +59,8 @@ func ApplicationResources(spec api.ApplicationSpec) (corev1.ResourceRequirements
 			errors = append(errors, field.Invalid(limitPath, nil, "limit must cover request"))
 		}
 	}
-	if spec.Replicas != nil && *spec.Replicas < 1 {
-		errors = append(errors, field.Invalid(path.Child("replicas"), nil, "replicas must be positive"))
+	if spec.Replicas != nil && *spec.Replicas < 0 {
+		errors = append(errors, field.Invalid(path.Child("replicas"), nil, "replicas must be nonnegative"))
 	}
 	if spec.Port != nil && (*spec.Port < 1 || *spec.Port > 65535) {
 		errors = append(errors, field.Invalid(path.Child("port"), nil, "port must be between 1 and 65535"))

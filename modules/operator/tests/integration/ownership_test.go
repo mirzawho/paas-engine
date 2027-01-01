@@ -18,6 +18,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
 )
@@ -76,7 +77,7 @@ func TestOwnershipAPI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, ns := range []string{"project", api.SystemNamespace} {
+	for _, ns := range []string{"project", systemNamespace} {
 		if _, err := kube.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}, metav1.CreateOptions{}); err != nil {
 			t.Fatal(err)
 		}
@@ -216,18 +217,6 @@ func TestOwnershipAPI(t *testing.T) {
 		if err := c.Create(ctx, &live); err != nil {
 			t.Fatal(err)
 		}
-		ref := api.ApplicationReference{Name: live.Name, Namespace: live.Namespace, UID: live.UID}
-		ctl := &api.ApplicationControl{ObjectMeta: metav1.ObjectMeta{Name: api.ControlName(ref.UID), Namespace: api.SystemNamespace}, Spec: api.ApplicationControlSpec{ApplicationRef: ref, Intent: api.IntentStopped}}
-		if err := c.Create(ctx, ctl); err != nil {
-			t.Fatal(err)
-		}
-		if err := owner.CleanupOrphanControl(ctx, c, c, ctl.Name); err != nil {
-			t.Fatal(err)
-		}
-		var observed api.ApplicationControl
-		if err := c.Get(ctx, client.ObjectKeyFromObject(ctl), &observed); err != nil {
-			t.Fatal("live control deleted", err)
-		}
 		name, err := owner.ResourceName(live.Name, "deployment")
 		if err != nil {
 			t.Fatal(err)
@@ -258,7 +247,7 @@ func TestOwnershipAPI(t *testing.T) {
 		if err := c.Create(ctx, replacement); err != nil {
 			t.Fatal(err)
 		}
-		if replacement.UID == ref.UID {
+		if replacement.UID == live.UID {
 			t.Fatal("reused uid")
 		}
 		var conflict *owner.OwnershipConflict
@@ -275,145 +264,53 @@ func TestOwnershipAPI(t *testing.T) {
 		if err := c.Get(ctx, client.ObjectKeyFromObject(child), &retained); err != nil || !bytes.Equal(snapshot(t, &retained), snapshot(t, &original)) {
 			t.Fatalf("old incarnation child changed: %v", err)
 		}
-		if err := owner.CleanupOrphanControl(ctx, c, c, ctl.Name); err != nil {
-			t.Fatal(err)
-		}
-		if err := c.Get(ctx, client.ObjectKeyFromObject(ctl), &observed); !apierrors.IsNotFound(err) {
-			t.Fatalf("old control remains: %v", err)
-		}
-	})
-	t.Run("replaced control remains", func(t *testing.T) {
-		ref := api.ApplicationReference{Name: "gone2", Namespace: "project", UID: "old2"}
-		ctl := &api.ApplicationControl{ObjectMeta: metav1.ObjectMeta{Name: api.ControlName(ref.UID), Namespace: api.SystemNamespace}, Spec: api.ApplicationControlSpec{ApplicationRef: ref, Intent: api.IntentStopped}}
-		if err := c.Create(ctx, ctl); err != nil {
-			t.Fatal(err)
-		}
-		race := &ownershipRaceClient{Client: c}
-		race.beforeDelete = func() {
-			var x api.ApplicationControl
-			if err := c.Get(ctx, client.ObjectKeyFromObject(ctl), &x); err != nil {
-				t.Fatal(err)
-			}
-			if err := c.Delete(ctx, &x); err != nil {
-				t.Fatal(err)
-			}
-			replacement := ctl.DeepCopy()
-			replacement.UID = ""
-			replacement.ResourceVersion = ""
-			replacement.CreationTimestamp = metav1.Time{}
-			if err := c.Create(ctx, replacement); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if err := owner.CleanupOrphanControl(ctx, race, c, ctl.Name); !apierrors.IsConflict(err) {
-			t.Fatalf("want UID conflict: %v", err)
-		}
-		var x api.ApplicationControl
-		if err := c.Get(ctx, client.ObjectKeyFromObject(ctl), &x); err != nil || x.UID == ctl.UID {
-			t.Fatalf("replacement lost: %v", err)
-		}
-	})
-	t.Run("orphan cleanup replacement and retry", func(t *testing.T) {
-		ref := api.ApplicationReference{Name: "gone", Namespace: "project", UID: "old"}
-		ctl := &api.ApplicationControl{ObjectMeta: metav1.ObjectMeta{Name: api.ControlName(ref.UID), Namespace: api.SystemNamespace}, Spec: api.ApplicationControlSpec{ApplicationRef: ref, Intent: api.IntentStopped}}
-		if err := c.Create(ctx, ctl); err != nil {
-			t.Fatal(err)
-		}
-		race := &ownershipRaceClient{Client: c}
-		race.beforeDelete = func() {
-			var x api.ApplicationControl
-			if err := c.Get(ctx, client.ObjectKeyFromObject(ctl), &x); err != nil {
-				t.Fatal(err)
-			}
-			x.Spec.Intent = api.IntentRunning
-			if err := c.Update(ctx, &x); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if err := owner.CleanupOrphanControl(ctx, race, c, ctl.Name); !apierrors.IsConflict(err) {
-			t.Fatalf("want resourceVersion conflict: %v", err)
-		}
-		if err := owner.CleanupOrphanControl(ctx, c, c, ctl.Name); err != nil {
-			t.Fatal(err)
-		}
-		var x api.ApplicationControl
-		if err := c.Get(ctx, client.ObjectKeyFromObject(ctl), &x); !apierrors.IsNotFound(err) {
-			t.Fatalf("orphan remains: %v", err)
-		}
 	})
 }
 
-// Exercise actual RBAC identities and the fail-closed admission fixture separately
-// from the administrative API race tests.
-func TestOwnershipProtectedControl(t *testing.T) {
+func TestOwnershipAdmission(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
 	actors := startAdmission(t, ctx)
-	data, err := os.ReadFile("../../config/samples/application_minimal.yaml")
+	app := statusApplication("ownership")
+	app.Namespace = "admission-test"
+	if err := actors.writer.Create(ctx, app); err != nil {
+		t.Fatal(err)
+	}
+	name, err := owner.ResourceName(app.Name, "deployment")
 	if err != nil {
 		t.Fatal(err)
 	}
-	var app api.Application
-	if err := yaml.UnmarshalStrict(data, &app); err != nil {
+	key := client.ObjectKey{Namespace: app.Namespace, Name: name}
+	r := owner.ApplicationReconciler{Client: actors.operator, Reader: actors.operator, Protected: func(context.Context) error { return nil }}
+	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(app)}
+	if _, err := r.Reconcile(ctx, req); err != nil {
 		t.Fatal(err)
 	}
-	app.Name = "cleanup"
-	app.Namespace = "admission-test"
-	if err := actors.provisioner.Create(ctx, &app); err != nil {
+	var deployment appsv1.Deployment
+	if err := actors.operator.Get(ctx, key, &deployment); err != nil {
 		t.Fatal(err)
 	}
-	// Simulate interrupted provisioning before the first control write.
-	var missing api.ApplicationControl
-	controlKey := client.ObjectKey{Namespace: api.SystemNamespace, Name: api.ControlName(app.UID)}
-	if err := actors.operator.Get(ctx, controlKey, &missing); !apierrors.IsNotFound(err) {
-		t.Fatalf("expected missing control: %v", err)
-	}
-	if err := owner.CleanupOrphanControl(ctx, actors.operator, actors.operator, controlKey.Name); err != nil {
+	if err := owner.VerifyOwned(&deployment, app); err != nil {
 		t.Fatal(err)
 	}
-	var live api.Application
-	if err := actors.provisioner.Get(ctx, client.ObjectKeyFromObject(&app), &live); err != nil || live.UID != app.UID {
-		t.Fatalf("cannot recover original identity: %v", err)
+	ref := metav1.GetControllerOf(&deployment)
+	if ref.BlockOwnerDeletion != nil && *ref.BlockOwnerDeletion {
+		t.Fatal("unexpected blocking ownership")
 	}
-	if err := actors.operator.Get(ctx, controlKey, &missing); !apierrors.IsNotFound(err) {
-		t.Fatalf("cleanup created a control: %v", err)
-	}
-	ref := api.ApplicationReference{Name: live.Name, Namespace: live.Namespace, UID: live.UID}
-	control := &api.ApplicationControl{ObjectMeta: metav1.ObjectMeta{Name: api.ControlName(ref.UID), Namespace: api.SystemNamespace}, Spec: api.ApplicationControlSpec{ApplicationRef: ref, Intent: api.IntentStopped}}
-	if err := actors.provisioner.Create(ctx, control); err != nil {
+	if err := actors.writer.Delete(ctx, app, client.Preconditions{UID: &app.UID}); err != nil {
 		t.Fatal(err)
 	}
-	// Simulate an interrupted provisioner losing the successful create response.
-	// Only the stored binding may be used for subsequent cleanup.
-	var recovered api.ApplicationControl
-	if err := actors.operator.Get(ctx, controlKey, &recovered); err != nil || owner.VerifyControl(&recovered, &live) != nil || recovered.Spec.Intent != api.IntentStopped {
-		t.Fatalf("recovered control is not bound to the stopped instance: %v", err)
-	}
-	if err := actors.provisioner.Delete(ctx, &app); err != nil {
+	replacement := statusApplication(app.Name)
+	replacement.Namespace = app.Namespace
+	if err := actors.writer.Create(ctx, replacement); err != nil {
 		t.Fatal(err)
 	}
-	if err := owner.CleanupOrphanControl(ctx, actors.manager, actors.admin, controlKey.Name); !apierrors.IsForbidden(err) {
-		t.Fatalf("management delete should be forbidden: %v", err)
+	var conflict *owner.OwnershipConflict
+	if _, err := r.Reconcile(ctx, req); !errors.As(err, &conflict) {
+		t.Fatalf("expected ownership conflict: %v", err)
 	}
-	// Interrupt cleanup of the orphan left by recovered provisioning. A
-	// concurrent delete must not cause a destructive retry.
-	race := &ownershipRaceClient{Client: actors.operator}
-	race.beforeDelete = func() {
-		// A concurrent cleanup already succeeded. An interrupted worker must
-		// recover by re-reading rather than assuming success from its own call.
-		if err := actors.operator.Delete(ctx, &recovered, client.Preconditions{UID: &recovered.UID, ResourceVersion: &recovered.ResourceVersion}); err != nil {
-			t.Fatal(err)
-		}
+	var retained appsv1.Deployment
+	if err := actors.operator.Get(ctx, key, &retained); err != nil || !bytes.Equal(snapshot(t, &retained), snapshot(t, &deployment)) {
+		t.Fatal("replacement changed old workload", err)
 	}
-	if err := owner.CleanupOrphanControl(ctx, race, actors.operator, controlKey.Name); err != nil {
-		t.Fatal(err)
-	}
-	if err := owner.CleanupOrphanControl(ctx, actors.operator, actors.operator, controlKey.Name); err != nil {
-		t.Fatalf("operator cleanup: %v", err)
-	}
-	var after api.ApplicationControl
-	if err := actors.admin.Get(ctx, controlKey, &after); !apierrors.IsNotFound(err) {
-		t.Fatalf("orphan remains: %v", err)
-	}
-	t.Log("management deletion denied; operator identity read the binding and deleted the proven orphan")
 }

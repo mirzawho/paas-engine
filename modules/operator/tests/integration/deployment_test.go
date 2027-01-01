@@ -59,7 +59,7 @@ func TestDeploymentAPI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, ns := range []string{"project", api.SystemNamespace} {
+	for _, ns := range []string{"project", systemNamespace} {
 		if _, err := kube.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}, metav1.CreateOptions{}); err != nil {
 			t.Fatal(err)
 		}
@@ -75,6 +75,7 @@ func TestDeploymentAPI(t *testing.T) {
 	}
 	app.Namespace = "project"
 	app.Name = "deployment-test"
+	app.Spec.Replicas = new(int32)
 	if err := c.Create(ctx, &app); err != nil {
 		t.Fatal(err)
 	}
@@ -96,11 +97,7 @@ func TestDeploymentAPI(t *testing.T) {
 	}
 	var dep appsv1.Deployment
 	if err := c.Get(ctx, key, &dep); !apierrors.IsNotFound(err) {
-		t.Fatalf("missing control created deployment: %v", err)
-	}
-	control := &api.ApplicationControl{ObjectMeta: metav1.ObjectMeta{Name: api.ControlName(app.UID), Namespace: api.SystemNamespace}, Spec: api.ApplicationControlSpec{ApplicationRef: api.ApplicationReference{Name: app.Name, Namespace: app.Namespace, UID: app.UID}, Intent: api.IntentStopped}}
-	if err := c.Create(ctx, control); err != nil {
-		t.Fatal(err)
+		t.Fatalf("initial zero created deployment: %v", err)
 	}
 	if err := reconcile(); err != nil {
 		t.Fatal(err)
@@ -108,8 +105,8 @@ func TestDeploymentAPI(t *testing.T) {
 	if err := c.Get(ctx, key, &dep); !apierrors.IsNotFound(err) {
 		t.Fatalf("stopped created deployment: %v", err)
 	}
-	control.Spec.Intent = api.IntentRunning
-	if err := c.Update(ctx, control); err != nil {
+	app.Spec.Replicas = new(int32(1))
+	if err := c.Update(ctx, &app); err != nil {
 		t.Fatal(err)
 	}
 	// Objects admitted before the protected webhook can contain parseable
@@ -129,14 +126,14 @@ func TestDeploymentAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.Client = deploymentWriteObserver{Client: c, after: func() {
-		control.Spec.Intent = api.IntentStopped
-		if err := c.Update(ctx, control); err != nil {
+		app.Spec.Replicas = new(int32)
+		if err := c.Update(ctx, &app); err != nil {
 			t.Fatal(err)
 		}
 	}}
 	result, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(&app)})
 	if err != nil || result.RequeueAfter <= 0 {
-		t.Fatal("successful create did not recheck superseding control")
+		t.Fatal("successful create did not recheck superseding zero")
 	}
 	r.Client = c
 	if err := reconcile(); err != nil {
@@ -152,8 +149,8 @@ func TestDeploymentAPI(t *testing.T) {
 	if err := c.Get(ctx, key, &dep); err != nil || dep.ResourceVersion != stoppedVersion {
 		t.Fatal("repeated stop changed workload")
 	}
-	control.Spec.Intent = api.IntentRunning
-	if err := c.Update(ctx, control); err != nil {
+	app.Spec.Replicas = new(int32(1))
+	if err := c.Update(ctx, &app); err != nil {
 		t.Fatal(err)
 	}
 	if err := reconcile(); err != nil {
@@ -273,7 +270,7 @@ func TestDeploymentAPI(t *testing.T) {
 	if res.Requests.Memory().String() != "96Mi" || res.Limits.Memory().String() != "192Mi" || res.Requests.Cpu().MilliValue() != 100 || res.Limits.Cpu().MilliValue() != 250 {
 		t.Fatal("update did not project independent resource quantities")
 	}
-	// A conflict retry must reread the control and abandon a superseded target.
+	// A conflict retry must reread the Application and abandon a superseded target.
 	app.Spec.Image = "nginx:1.27"
 	if err := c.Update(ctx, &app); err != nil {
 		t.Fatal(err)
@@ -288,8 +285,8 @@ func TestDeploymentAPI(t *testing.T) {
 		if err := c.Update(ctx, &changed); err != nil {
 			t.Fatal(err)
 		}
-		control.Spec.Intent = api.IntentStopped
-		if err := c.Update(ctx, control); err != nil {
+		app.Spec.Replicas = new(int32)
+		if err := c.Update(ctx, &app); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -304,8 +301,8 @@ func TestDeploymentAPI(t *testing.T) {
 	if dep.Spec.Template.Spec.Containers[0].Image != "nginx:stable" {
 		t.Fatal("retry activated superseded target")
 	}
-	control.Spec.Intent = api.IntentRunning
-	if err := c.Update(ctx, control); err != nil {
+	app.Spec.Replicas = new(int32(1))
+	if err := c.Update(ctx, &app); err != nil {
 		t.Fatal(err)
 	}
 	if err := reconcile(); err != nil {
@@ -315,8 +312,8 @@ func TestDeploymentAPI(t *testing.T) {
 		t.Fatalf("recovery after conflict: %v", err)
 	}
 	original = dep.DeepCopy()
-	control.Spec.Intent = api.IntentStopped
-	if err := c.Update(ctx, control); err != nil {
+	app.Spec.Replicas = new(int32)
+	if err := c.Update(ctx, &app); err != nil {
 		t.Fatal(err)
 	}
 	app.Spec.Image = "nginx:latest"
@@ -332,19 +329,12 @@ func TestDeploymentAPI(t *testing.T) {
 	if dep.Spec.Replicas == nil || *dep.Spec.Replicas != 0 || !reflect.DeepEqual(dep.Spec.Template, original.Spec.Template) {
 		t.Fatal("stop did not preserve the template at zero")
 	}
-	if err := c.Delete(ctx, control); err != nil {
-		t.Fatal(err)
-	}
 	if err := reconcile(); err != nil {
 		t.Fatal(err)
 	}
 	var held appsv1.Deployment
 	if err := c.Get(ctx, key, &held); err != nil || held.ResourceVersion != dep.ResourceVersion || held.Spec.Replicas == nil || *held.Spec.Replicas != 0 {
-		t.Fatal("missing control changed the drained Deployment")
-	}
-	control = &api.ApplicationControl{ObjectMeta: metav1.ObjectMeta{Name: api.ControlName(app.UID), Namespace: api.SystemNamespace}, Spec: api.ApplicationControlSpec{ApplicationRef: api.ApplicationReference{Name: app.Name, Namespace: app.Namespace, UID: app.UID}, Intent: api.IntentStopped}}
-	if err := c.Create(ctx, control); err != nil {
-		t.Fatal(err)
+		t.Fatal("repeated zero changed the drained Deployment")
 	}
 	if err := c.Delete(ctx, &dep); err != nil {
 		t.Fatal(err)
@@ -353,8 +343,8 @@ func TestDeploymentAPI(t *testing.T) {
 	if err := c.Create(ctx, foreign); err != nil {
 		t.Fatal(err)
 	}
-	control.Spec.Intent = api.IntentRunning
-	if err := c.Update(ctx, control); err != nil {
+	app.Spec.Replicas = new(int32(1))
+	if err := c.Update(ctx, &app); err != nil {
 		t.Fatal(err)
 	}
 	var conflict *operator.OwnershipConflict
@@ -367,7 +357,7 @@ func TestDeploymentAPI(t *testing.T) {
 	}
 }
 
-func TestDeploymentProtectedControl(t *testing.T) {
+func TestDeploymentRBAC(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
 	actors := startAdmission(t, ctx)
@@ -383,7 +373,7 @@ func TestDeploymentProtectedControl(t *testing.T) {
 	app.Namespace = "admission-test"
 	port := int32(80)
 	app.Spec.Port = &port
-	if err := actors.provisioner.Create(ctx, &app); err != nil {
+	if err := actors.writer.Create(ctx, &app); err != nil {
 		t.Fatal(err)
 	}
 	r := operator.ApplicationReconciler{Client: actors.operator, Reader: actors.operator, Protected: func(context.Context) error { return nil }}
@@ -403,33 +393,17 @@ func TestDeploymentProtectedControl(t *testing.T) {
 	if err := reconcile(); err != nil {
 		t.Fatal(err)
 	}
-	if err := actors.operator.Get(ctx, key, &dep); !apierrors.IsNotFound(err) {
-		t.Fatalf("missing control: %v", err)
-	}
 	serviceName, err := operator.ResourceName(app.Name, "service")
 	if err != nil {
 		t.Fatal(err)
 	}
 	serviceKey := client.ObjectKey{Namespace: app.Namespace, Name: serviceName}
 	var service corev1.Service
-	if err := actors.admin.Get(ctx, serviceKey, &service); !apierrors.IsNotFound(err) {
-		t.Fatalf("missing control created a Service: %v", err)
-	}
-	control := &api.ApplicationControl{ObjectMeta: metav1.ObjectMeta{Name: api.ControlName(app.UID), Namespace: api.SystemNamespace}, Spec: api.ApplicationControlSpec{ApplicationRef: api.ApplicationReference{Name: app.Name, Namespace: app.Namespace, UID: app.UID}, Intent: api.IntentRunning}}
-	if err := actors.writer.Create(ctx, control); !apierrors.IsForbidden(err) {
-		t.Fatalf("configuration writer created control: %v", err)
-	}
-	if err := actors.provisioner.Create(ctx, control); err != nil {
-		t.Fatal(err)
-	}
-	if err := reconcile(); err != nil {
-		t.Fatal(err)
-	}
 	if err := actors.operator.Get(ctx, key, &dep); err != nil {
 		t.Fatal(err)
 	}
-	if app.Status.ObservedControl == nil || app.Status.ObservedControl.UID != control.UID || app.Status.ObservedControl.Generation != control.Generation || app.Status.ObservedGeneration != app.Generation {
-		t.Fatal("operator did not record the protected control revision")
+	if app.Status.Replicas == nil || *app.Status.Replicas != 0 || app.Status.ObservedGeneration != app.Generation {
+		t.Fatal("operator did not record the current observed count")
 	}
 	if err := actors.writer.Status().Patch(ctx, app.DeepCopy(), client.RawPatch(types.MergePatchType, []byte(`{"status":{"observedGeneration":0}}`))); !apierrors.IsForbidden(err) {
 		t.Fatalf("configuration writer could patch status: %v", err)
@@ -448,10 +422,6 @@ func TestDeploymentProtectedControl(t *testing.T) {
 	if err := actors.writer.Delete(ctx, &service); !apierrors.IsForbidden(err) {
 		t.Fatalf("configuration writer deleted Service: %v", err)
 	}
-	if err := actors.admin.Delete(ctx, control); err != nil {
-		t.Fatal(err)
-	}
-	// A configuration edit during control loss cannot increase live capacity.
 	three := int32(3)
 	app.Spec.Replicas = &three
 	if err := actors.writer.Update(ctx, &app); err != nil {
@@ -460,24 +430,34 @@ func TestDeploymentProtectedControl(t *testing.T) {
 	if err := reconcile(); err != nil {
 		t.Fatal(err)
 	}
-	if err := actors.operator.Get(ctx, key, &dep); err != nil || dep.ResourceVersion != before.ResourceVersion {
-		t.Fatalf("control loss changed workload: %v", err)
+	if err := actors.operator.Get(ctx, key, &dep); err != nil || dep.UID != before.UID || !reflect.DeepEqual(dep.Spec.Template, before.Spec.Template) {
+		t.Fatalf("scale changed workload identity or template: %v", err)
 	}
 	if err := actors.operator.Get(ctx, serviceKey, &service); err != nil || service.ResourceVersion != serviceVersion {
-		t.Fatalf("control loss changed Service: %v", err)
+		t.Fatalf("scale changed Service: %v", err)
 	}
-	if app.Status.ObservedControl != nil || apiMeta.FindStatusCondition(app.Status.Conditions, "Ready") == nil || apiMeta.FindStatusCondition(app.Status.Conditions, "Ready").Status != metav1.ConditionFalse {
-		t.Fatal("control loss retained usable readiness evidence")
+	if app.Status.Replicas == nil || *app.Status.Replicas != 0 || apiMeta.FindStatusCondition(app.Status.Conditions, "Ready") == nil || apiMeta.FindStatusCondition(app.Status.Conditions, "Ready").Status != metav1.ConditionFalse {
+		t.Fatal("scale retained usable readiness evidence")
 	}
-	if app.Spec.Replicas == nil || *app.Spec.Replicas != three || dep.Spec.Replicas == nil || *dep.Spec.Replicas != 1 {
-		t.Fatal("control loss changed requested or running capacity")
+	if app.Spec.Replicas == nil || *app.Spec.Replicas != three || dep.Spec.Replicas == nil || *dep.Spec.Replicas != three {
+		t.Fatal("requested and workload counts differ")
 	}
-	t.Log("provisioner created bound running control; configuration writer denied control creation and workload and Service deletion; control loss preserved capacity and routing")
 }
 
-// Start the production controller on an empty API server with no retries,
-// control events or initial objects. Consume each request before the next
-// API write. Count reconcile entries separately from authoritative status reads.
+type applicationReadCounter struct {
+	client.Reader
+	reads *atomic.Int32
+}
+
+func (r *applicationReadCounter) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if _, ok := obj.(*api.Application); ok {
+		r.reads.Add(1)
+	}
+	return r.Reader.Get(ctx, key, obj, opts...)
+}
+
+// A zero-count Application settles without a timed retry. Observe its
+// authoritative reads after creating the child and updating its status.
 func checkDeploymentWatch(t *testing.T, cfg *rest.Config, c client.Client, s *runtime.Scheme) {
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	var reads atomic.Int32
@@ -488,10 +468,30 @@ func checkDeploymentWatch(t *testing.T, cfg *rest.Config, c client.Client, s *ru
 		cancel()
 		t.Fatal(err)
 	}
-	r := operator.ApplicationReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Protected: func(context.Context) error { reads.Add(1); return nil }}
+	reader := &applicationReadCounter{Reader: mgr.GetAPIReader(), reads: &reads}
+	r := operator.ApplicationReconciler{Client: mgr.GetClient(), Reader: reader, Protected: func(context.Context) error { return nil }}
 	if err := r.SetupWithManager(mgr); err != nil {
 		cancel()
 		t.Fatal(err)
+	}
+	// Settle the initial status before starting the watches. The first cache
+	// event then performs a write-free reconcile with no timed retry.
+	app := &api.Application{ObjectMeta: metav1.ObjectMeta{Name: "observed", Namespace: "project"}, Spec: api.ApplicationSpec{Replicas: new(int32), Image: "nginx", Resources: api.Resources{Requests: api.Quantities{CPU: "100m", Memory: "64Mi"}, Limits: api.Quantities{CPU: "100m", Memory: "64Mi"}}}}
+	if err := c.Create(ctx, app); err != nil {
+		t.Fatal(err)
+	}
+	initial := operator.ApplicationReconciler{Client: c, Reader: c, Protected: func(context.Context) error { return nil }}
+	settled := func() {
+		t.Helper()
+		result, err := initial.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(app)})
+		if err != nil || !result.IsZero() {
+			t.Fatalf("unexpected retry while testing Deployment events: %v %v", result, err)
+		}
+	}
+	settled()
+	var stopped api.Application
+	if err := c.Get(ctx, client.ObjectKeyFromObject(app), &stopped); err != nil || !apiMeta.IsStatusConditionTrue(stopped.Status.Conditions, "Stopped") {
+		t.Fatalf("failed to establish an idle Application: %v", err)
 	}
 	done := make(chan error, 1)
 	go func() { done <- mgr.Start(ctx) }()
@@ -501,25 +501,40 @@ func checkDeploymentWatch(t *testing.T, cfg *rest.Config, c client.Client, s *ru
 			t.Error(err)
 		}
 	}()
-	expect := func(n int32) {
+	expect := func(previous int32) {
 		t.Helper()
-		err := wait.PollUntilContextTimeout(ctx, 50*time.Millisecond, 10*time.Second, true, func(context.Context) (bool, error) {
-			return reads.Load() >= n, nil
+		err := wait.PollUntilContextTimeout(ctx, 50*time.Millisecond, 1500*time.Millisecond, true, func(context.Context) (bool, error) {
+			return reads.Load() > previous, nil
 		})
-		if err != nil || reads.Load() != n {
-			t.Fatalf("observed %d Application reads, want %d: %v", reads.Load(), n, err)
+		if err != nil {
+			t.Fatalf("no fresh Application reads after %d: %v", previous, err)
 		}
 	}
-	app := &api.Application{ObjectMeta: metav1.ObjectMeta{Name: "observed", Namespace: "project"}, Spec: api.ApplicationSpec{Image: "nginx", Resources: api.Resources{Requests: api.Quantities{CPU: "100m", Memory: "64Mi"}, Limits: api.Quantities{CPU: "100m", Memory: "64Mi"}}}}
-	if err := c.Create(ctx, app); err != nil {
-		t.Fatal(err)
+	// The initial cache event can still be finishing its last reads.
+	// Wait beyond the two-second pending-work retry interval before each event.
+	idle := func() int32 {
+		t.Helper()
+		current := reads.Load()
+		last := time.Now()
+		if err := wait.PollUntilContextTimeout(ctx, 50*time.Millisecond, 10*time.Second, true, func(context.Context) (bool, error) {
+			if next := reads.Load(); next != current {
+				current = next
+				last = time.Now()
+			}
+			return time.Since(last) >= 2600*time.Millisecond, nil
+		}); err != nil {
+			t.Fatal("Application reads did not settle", err)
+		}
+		return current
 	}
-	// One initial reconcile writes the missing-control observation. Its
-	// Application event triggers exactly one further, write-free reconcile.
-	expect(2)
+	expect(0)
+	before := idle()
+	// Use an owned child with a different name from the managed Deployment.
+	// Its watch events must enqueue the owner without changing drain evidence.
 	dep := &appsv1.Deployment{
 		ObjectMeta: metav1.ObjectMeta{Name: "owned", Namespace: app.Namespace, OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(app, api.GroupVersion.WithKind("Application"))}},
 		Spec: appsv1.DeploymentSpec{
+			Replicas: new(int32),
 			Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "owned"}},
 			Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "owned"}}, Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "app", Image: "nginx"}}}},
 		},
@@ -527,7 +542,9 @@ func checkDeploymentWatch(t *testing.T, cfg *rest.Config, c client.Client, s *ru
 	if err := c.Create(ctx, dep); err != nil {
 		t.Fatal(err)
 	}
-	expect(3)
+	expect(before)
+	settled()
+	before = idle()
 	generation := dep.Generation
 	dep.Status.ObservedGeneration = generation
 	if err := c.Status().Update(ctx, dep); err != nil {
@@ -536,5 +553,11 @@ func checkDeploymentWatch(t *testing.T, cfg *rest.Config, c client.Client, s *ru
 	if dep.Generation != generation {
 		t.Fatal("status update changed generation")
 	}
-	expect(4)
+	expect(before)
+	settled()
+	before = idle()
+	if err := c.Delete(ctx, dep); err != nil {
+		t.Fatal(err)
+	}
+	expect(before)
 }

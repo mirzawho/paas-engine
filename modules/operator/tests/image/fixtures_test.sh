@@ -4,15 +4,6 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 source tests/image/preflight.sh
 source tests/image/application.sh
-source tests/image/legacy.sh
-
-snapshot=../../scripts/candidates/s02
-export INSTALL_FILE=$snapshot/install.yaml
-export INSTALL_SHA256=$(jq -er .bundle.sha256 "$snapshot/candidate.json")
-export IMAGE=$(jq -er '.imageRepository + "@" + .indexDigest' "$snapshot/candidate.json")
-export VERSION=$(jq -er .buildVersion "$snapshot/candidate.json")
-export GIT_COMMIT=$(jq -er .sourceCommit "$snapshot/candidate.json")
-verify_bundle
 
 reject() {
   if "$@" > /dev/null 2>&1; then
@@ -20,24 +11,53 @@ reject() {
     exit 1
   fi
 }
-reject env IMAGE=wrong bash -ec 'source tests/image/preflight.sh; verify_bundle'
-reject env GIT_COMMIT=wrong bash -ec 'source tests/image/preflight.sh; verify_bundle'
-reject env VERSION=wrong bash -ec 'source tests/image/preflight.sh; verify_bundle'
-reject env INSTALL_SHA256=wrong bash -ec 'source tests/image/preflight.sh; verify_bundle'
-reject env INSTALL_FILE=config/samples/application-internal.yaml bash -ec 'source tests/image/preflight.sh; verify_bundle'
 verify_tests 'TestOperatorRBACPositive|TestOperatorRBACNegative'
 reject bash -ec 'source tests/image/preflight.sh; verify_tests "TestOperatorRBACPositive|TestMissing"'
 
-# A stale or foreign observation must never satisfy the historical lifecycle.
-request='{"uid":"control","generation":2,"intent":"running"}'
-status='{"control":{"uid":"control","generation":2,"intent":"running"},"generation":3,
-  "observedGeneration":3,"observedControl":{"uid":"control","generation":2},
-  "conditions":[{"type":"Ready","status":"True","observedGeneration":3},
-                {"type":"Stopped","status":"False","observedGeneration":3}]}'
-confirmed "$request" <<<"$status"
-reject confirmed "$request" <<<"$(jq '.observedControl.uid="foreign"' <<<"$status")"
-reject confirmed "$request" <<<"$(jq '.conditions[0].observedGeneration=2' <<<"$status")"
-reject confirmed "$request" <<<"$(jq '.observedGeneration=2' <<<"$status")"
+# Reject privilege, trust and distribution drift in the generated installation.
+python3 -B - <<'PY'
+import copy
+from pathlib import Path
+import subprocess
+import tempfile
+
+import yaml
+
+raw = subprocess.check_output(["make", "--no-print-directory", "-s", "render-bundle"])
+objects = list(yaml.safe_load_all(raw))
+with tempfile.TemporaryDirectory() as temp:
+    manifest = Path(temp) / "install.yaml"
+    def verify(resources, valid):
+        manifest.write_text(yaml.safe_dump_all(resources))
+        result = subprocess.run(["python3", "../../scripts/release/validate-bundle.py", str(manifest)],
+                                capture_output=True)
+        if (result.returncode == 0) != valid:
+            raise SystemExit("Incorrect bundle validation result")
+
+    verify(objects, True)
+    for kind, changes in [
+        ("Deployment", {"hostNetwork": True}),
+        ("Deployment", {"hostPID": True}),
+        ("Deployment", {"shareProcessNamespace": True}),
+        ("Service", {"type": "LoadBalancer"}),
+        ("ClusterRole", {"aggregationRule": {"clusterRoleSelectors": [{}]}}),
+        ("ServiceAccount", {"imagePullSecrets": [{"name": "unexpected"}]}),
+    ]:
+        modified = copy.deepcopy(objects)
+        obj = next(o for o in modified if o["kind"] == kind)
+        if kind == "Deployment":
+            obj = obj["spec"]["template"]["spec"]
+        elif kind == "Service":
+            obj = obj["spec"]
+        obj.update(changes)
+        verify(modified, False)
+    modified = copy.deepcopy(objects)
+    manager = next(o for o in modified if o["kind"] == "Deployment")
+    manager["spec"]["template"]["spec"]["containers"][0]["envFrom"] = [{"secretRef": {"name": "unexpected"}}]
+    verify(modified, False)
+    verify(objects + [objects[0]], False)
+    verify(objects[1:], False)
+PY
 
 # Record operations and serve synthetic observations without a real client.
 manifest=tests/image/application.yaml
@@ -67,74 +87,61 @@ export TEST_CONTEXT=kind-image-123-1 PAAS_RBAC_E2E_CONTEXT=kind-image-123-1
 export IMAGE=synthetic-operator
 export OPERATOR_IMAGE=$IMAGE PAAS_RBAC_FIXTURE_UID=synthetic-system KUBECONFIG=$work/config
 export inventory='{"items":[]}'
-touch "$KUBECONFIG"
+# Simulate local kind import and registry identities without invoking Docker.
 (
-  APP_NAME=web APP_NAMESPACE=project-demo app=applications.paas.mhmirzaei.ir
-  resource=applicationcontrols.paas.mhmirzaei.ir
-  provision() {
-    echo '{"kind":"Application","metadata":{"name":"web","namespace":"project-demo","uid":"instance"}}'
+  dir=$work
+  RUNNER_TEMP=$work
+  ARCH=arm64
+  cluster=fixture
+  config_id=sha256:$(printf 'config' | sha256sum | cut -d' ' -f1)
+  index=sha256:$(printf 'index' | sha256sum | cut -d' ' -f1)
+  printf '{"schemaVersion":2,"config":{"digest":"%s"}}' "$config_id" >"$dir/content"
+  manifest_digest=sha256:$(sha256sum "$dir/content" | cut -d' ' -f1)
+  docker() {
+    case "$*" in
+      "image inspect -f {{.Id}} $IMAGE") echo "$config_id" ;;
+      "exec fixture-control-plane ctr -n k8s.io content get $manifest_digest") cat "$dir/content" ;;
+      "exec fixture-control-plane ctr -n k8s.io content get ${imported_index:-none}") cat "$dir/index" ;;
+      "exec fixture-control-plane ctr -n k8s.io content get ${wrapper_digest:-none}") cat "$dir/wrapper" ;;
+      *) return 1 ;;
+    esac
   }
-  provision_system() {
-    if [[ $1 == get ]]; then return 1; fi
-    echo "$*" >>"$work/requests"
-  }
-  reject provision_application stopped
-  test ! -e "$work/requests"
-
-  APP_UID=instance CONTROL_NAME=legacy CONTROL_UID=control
-  diagnose() { return 1; }
-  k() { echo "$*" >>"$work/requests"; }
-  reject delete_orphan "$CONTROL_UID"
-  test ! -e "$work/requests"
-  diagnose() { :; }
-  k() {
-    echo '{"kind":"ApplicationControl","metadata":{"namespace":"paas-engine-system",
-      "name":"legacy","uid":"control","resourceVersion":"1"},
-      "spec":{"applicationRef":{"namespace":"project-demo","name":"web","uid":"instance"},"intent":"stopped"}}'
-  }
-  reject delete_orphan wrong
-  test ! -e "$work/requests"
-
-  # A second read would see a different port, startup probe and version.
-  valid='{"kind":"Application","metadata":{"name":"web","namespace":"project-demo",
-    "uid":"instance","resourceVersion":"1"},"spec":{"port":80}}'
-  observation=$valid
-  observe() {
-    if [[ $1 == get ]]; then
-      if [[ -e $work/read ]]; then
-        touch "$work/second-read"
-        jq '.metadata.resourceVersion="2" | .spec.port=81 | .spec.probe.startup.path="/startup"' <<<"$valid"
-        return
-      fi
-      touch "$work/read"
-      test -n "$observation" || return 1
-      echo "$observation"
-    else
-      test "$1" = patch
-      echo "${!#}" >"$work/patch"
-    fi
-  }
-  set_readiness /missing
-  jq -e '. == [
-    {op:"test",path:"/metadata/uid",value:"instance"},
-    {op:"test",path:"/metadata/resourceVersion",value:"1"},
-    {op:"add",path:"/spec/probe",value:{readiness:{path:"/missing"}}}
-  ]' "$work/patch" >/dev/null
-  rm "$work/patch"
-  for invalid in 'del(.metadata.uid)' '.metadata.uid="foreign"' 'del(.metadata.resourceVersion)' \
-      '.spec.port=81' '.spec.probe.startup.path="/startup"'; do
-    rm "$work/read"
-    observation=$(jq "$invalid" <<<"$valid")
-    reject set_readiness /
-    test ! -e "$work/patch"
+  IMAGE=paas-engine/operator:dev
+  verify_runtime_image "docker.io/library/import@$manifest_digest"
+  # The kind importer can expose the local OCI index rather than its manifest.
+  printf '{"schemaVersion":2,"manifests":[{"digest":"%s","platform":{"os":"linux","architecture":"%s"}}]}' \
+    "$manifest_digest" "$ARCH" >"$dir/index"
+  imported_index=sha256:$(sha256sum "$dir/index" | cut -d' ' -f1)
+  verify_runtime_image "docker.io/library/import@$imported_index"
+  ARCH=amd64
+  reject verify_runtime_image "docker.io/library/import@$imported_index"
+  ARCH=arm64
+  # Docker's archive can wrap a platform index with an unlabelled descriptor.
+  printf '{"schemaVersion":2,"manifests":[{"digest":"%s"}]}' "$imported_index" >"$dir/wrapper"
+  wrapper_digest=sha256:$(sha256sum "$dir/wrapper" | cut -d' ' -f1)
+  verify_runtime_image "docker.io/library/import@$wrapper_digest"
+  ARCH=amd64
+  reject verify_runtime_image "docker.io/library/import@$wrapper_digest"
+  ARCH=arm64
+  printf '{"schemaVersion":2,"manifests":[{"digest":"%s"},{"digest":"%s"}]}' "$manifest_digest" "$imported_index" >"$dir/wrapper"
+  wrapper_digest=sha256:$(sha256sum "$dir/wrapper" | cut -d' ' -f1)
+  reject verify_runtime_image "docker.io/library/import@$wrapper_digest"
+  reject verify_runtime_image "$index"
+  reject verify_runtime_image invalid
+  IMAGE="ghcr.io/mirzawho/paas-engine-operator@$index"
+  printf '%s %s %s\n' "$ARCH" "$manifest_digest" "$config_id" >"$RUNNER_TEMP/verified-image"
+  for id in "$index" "$manifest_digest" "$config_id"; do
+    verify_runtime_image "ghcr.io/mirzawho/paas-engine-operator@$id"
   done
-  rm "$work/read"
-  observation=
-  reject set_readiness /
-  test ! -e "$work/patch"
-  test ! -e "$work/second-read"
+  reject verify_runtime_image "sha256:$(printf 'other' | sha256sum | cut -d' ' -f1)"
+  ARCH=amd64
+  reject verify_runtime_image "$manifest_digest"
+  ARCH=arm64
+  printf '%s %s %s\n' "$ARCH" "$manifest_digest" "$index" >"$RUNNER_TEMP/verified-image"
+  reject verify_runtime_image "$manifest_digest"
 )
 
+touch "$KUBECONFIG"
 kubectl() {
   [[ $1 == --kubeconfig && $2 == "$KUBECONFIG" && $3 == --context && $4 == "$TEST_CONTEXT" && $5 == -n ]]
   local namespace=$6
@@ -145,8 +152,18 @@ kubectl() {
     return
   fi
   [[ $namespace == project-demo ]]
+  if [[ $* == "get namespace paas-engine-system -o jsonpath={.metadata.uid}" ]]; then
+    echo synthetic-system
+    return
+  fi
+  [[ $1 == --user ]]
+  if [[ $3 == scale ]]; then
+    [[ $2 == fixture-scaler ]]
+  else
+    [[ $2 == fixture-writer ]]
+  fi
+  shift 2
   case "$*" in
-    "get namespace paas-engine-system -o jsonpath={.metadata.uid}") echo synthetic-system ;;
     "get applications -o json") echo "$inventory" ;;
     "get application nginx -o jsonpath={.metadata.uid}") echo synthetic ;;
     "get application nginx -o json")
@@ -155,12 +172,13 @@ kubectl() {
       echo "$((poll + 1))" >"$work/poll"
       if (( poll < 89 )); then export stale=1; fi
       jq -n --argjson count "$(cat "$work/count")" --argjson generation "$(wc -l <"$work/requests")" '
-        {metadata:{uid:"synthetic", generation:$generation}, spec:{replicas:$count},
+        {metadata:{uid:($ENV.foreign_uid // "synthetic"), generation:$generation}, spec:{replicas:$count},
          status:{observedGeneration:($generation - ($ENV.stale // "0" | tonumber)), replicas:$count, conditions:[
            {type:"Ready", observedGeneration:$generation, status:(if $count==0 then "False" else "True" end)},
            {type:"Stopped", observedGeneration:$generation, status:(if $count==0 then "True" else "False" end)}
           ]}}'
       ;;
+    "wait --for=delete application/nginx --timeout=90s") echo "$*" >>"$work/requests" ;;
     *)
       echo "$*" >>"$work/requests"
       case "$1" in
@@ -180,22 +198,29 @@ reject env fixture_image=other bash -ec 'source tests/image/application.sh; appl
 reject env 'inventory={"items":[{}]}' bash -ec 'source tests/image/application.sh; application_fixture tests/image/application.yaml'
 test ! -e "$work/requests"
 echo 0 >"$work/poll"
-reject env stale=1 bash -ec 'source tests/image/application.sh; application_fixture tests/image/application.yaml'
+reject env foreign_uid=wrong bash -ec 'source tests/image/application.sh; application_fixture tests/image/application.yaml'
 test "$(cat "$work/poll")" -eq 90
 printf '%s\n' "apply -f $manifest" 'get applications' >"$work/expected"
+cmp "$work/expected" "$work/requests"
+rm "$work/requests"
+echo 0 >"$work/poll"
+reject env stale=1 bash -ec 'source tests/image/application.sh; application_fixture tests/image/application.yaml'
+test "$(cat "$work/poll")" -eq 90
 cmp "$work/expected" "$work/requests"
 rm "$work/requests"
 # The first current observation arrives on the last permitted poll.
 echo 0 >"$work/poll"
 application_fixture "$manifest"
-test "$(cat "$work/poll")" -eq 93
+test "$(cat "$work/poll")" -eq 94
 cat >"$work/expected" <<EOF
 apply -f $manifest
 get applications
+scale application nginx --replicas=2
 scale application nginx --replicas=3
 scale application nginx --replicas=0
 scale application nginx --replicas=1
 delete -f $manifest
+wait --for=delete application/nginx --timeout=90s
 EOF
 cmp "$work/expected" "$work/requests"
-echo 'Historical bundle identity, test selection and synthetic one-Application commands verified'
+echo 'Test selection, target guards and synthetic one-Application commands verified'

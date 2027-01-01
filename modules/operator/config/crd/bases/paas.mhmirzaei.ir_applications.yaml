@@ -24,8 +24,8 @@ spec:
     name: v1alpha1
     schema:
       openAPIV3Schema:
-        description: Application describes a single workload. Lifecycle intent belongs
-          to ApplicationControl.
+        description: Application describes a single workload. Zero replicas requests
+          a stop.
         properties:
           apiVersion:
             description: |-
@@ -83,11 +83,11 @@ spec:
                 type: object
                 x-kubernetes-preserve-unknown-fields: true
               replicas:
-                description: Replicas is the requested running count. Omission selects
-                  one replica.
+                default: 1
+                description: Replicas is the desired count. Omission selects one replica.
                 format: int32
                 maximum: 2147483647
-                minimum: 1
+                minimum: 0
                 nullable: true
                 type: integer
               resources:
@@ -192,29 +192,17 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
-              observedControl:
-                description: ObservedControl identifies the current protected control
-                  revision assessed with the Application.
-                properties:
-                  generation:
-                    format: int64
-                    minimum: 0
-                    type: integer
-                  uid:
-                    description: |-
-                      UID is a type that holds unique ID values, including UUIDs.  Because we
-                      don't ONLY use UUIDs, this is an alias to string.  Being a type captures
-                      intent and helps make sure that UIDs and names do not get conflated.
-                    minLength: 1
-                    type: string
-                required:
-                - generation
-                - uid
-                type: object
               observedGeneration:
                 description: ObservedGeneration identifies the Application spec revision
                   assessed by the Operator.
                 format: int64
+                minimum: 0
+                type: integer
+              replicas:
+                description: |-
+                  Replicas counts observed non-terminating Pods across owned revisions.
+                  It is absent when the workload inventory cannot be verified.
+                format: int32
                 minimum: 0
                 type: integer
             type: object
@@ -225,4 +213,7 @@ spec:
     served: true
     storage: true
     subresources:
+      scale:
+        specReplicasPath: .spec.replicas
+        statusReplicasPath: .status.replicas
       status: {}

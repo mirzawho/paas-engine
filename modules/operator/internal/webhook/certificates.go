@@ -14,17 +14,17 @@ import (
 	api "github.com/mirzawho/paas-engine/modules/operator/api/v1alpha1"
 	admissionv1 "k8s.io/api/admissionregistration/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 )
 
 const (
-	ServiceName = "paas-engine-webhook"
-	ServiceDNS  = ServiceName + "." + api.SystemNamespace + ".svc"
-	Path        = "/validate"
-	Port        = 9443
+	SystemNamespace = "paas-engine-system"
+	ServiceName     = "paas-engine-webhook"
+	ServiceDNS      = ServiceName + "." + SystemNamespace + ".svc"
+	Path            = "/validate"
+	Port            = 9443
 )
 
 // Registration requires the installation's public serving trust. Register it
@@ -49,11 +49,14 @@ func Registration(ca []byte) (*admissionv1.ValidatingWebhookConfiguration, error
 			TimeoutSeconds:          &timeout,
 			ClientConfig: admissionv1.WebhookClientConfig{
 				CABundle: ca,
-				Service:  &admissionv1.ServiceReference{Name: ServiceName, Namespace: api.SystemNamespace, Path: &path, Port: &servicePort},
+				Service:  &admissionv1.ServiceReference{Name: ServiceName, Namespace: SystemNamespace, Path: &path, Port: &servicePort},
 			},
 			Rules: []admissionv1.RuleWithOperations{{
 				Operations: []admissionv1.OperationType{admissionv1.Create, admissionv1.Update},
-				Rule:       admissionv1.Rule{APIGroups: []string{api.GroupVersion.Group}, APIVersions: []string{api.GroupVersion.Version}, Resources: []string{"applications", "applicationcontrols"}, Scope: &scope},
+				Rule:       admissionv1.Rule{APIGroups: []string{api.GroupVersion.Group}, APIVersions: []string{api.GroupVersion.Version}, Resources: []string{"applications"}, Scope: &scope},
+			}, {
+				Operations: []admissionv1.OperationType{admissionv1.Update},
+				Rule:       admissionv1.Rule{APIGroups: []string{api.GroupVersion.Group}, APIVersions: []string{api.GroupVersion.Version}, Resources: []string{"applications/scale"}, Scope: &scope},
 			}},
 		}},
 	}, nil
@@ -70,8 +73,8 @@ func roots(ca []byte) (*x509.CertPool, error) {
 // NewServer checks the supplied identity before startup. Controller-runtime
 // watches the files for rotation. Readiness verifies the certificate actually
 // served, so an expired or untrusted replacement cannot report ready.
-func NewServer(host string, port int, dir string, reader client.Reader) (webhook.Server, healthz.Checker, error) {
-	if reader == nil || dir == "" || port < 1 || port > 65535 {
+func NewServer(host string, port int, dir string) (webhook.Server, healthz.Checker, error) {
+	if dir == "" || port < 1 || port > 65535 {
 		return nil, nil, errors.New("invalid admission server configuration")
 	}
 	loadTrust := func() (*x509.CertPool, error) {
@@ -101,7 +104,7 @@ func NewServer(host string, port int, dir string, reader client.Reader) (webhook
 		return nil, nil, errors.New("admission serving certificate is not trusted for the service")
 	}
 	server := webhook.NewServer(webhook.Options{Host: host, Port: port, CertDir: dir})
-	server.Register(Path, &admission.Webhook{Handler: Handler{Reader: reader}})
+	server.Register(Path, &admission.Webhook{Handler: Handler{}})
 	address := host
 	if address == "" || address == "0.0.0.0" {
 		address = "127.0.0.1"

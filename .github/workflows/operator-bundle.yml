@@ -9,6 +9,7 @@ on:
       - modules/operator/tests/e2e/**
       - modules/operator/tests/image/**
       - scripts/release/build-bundle.sh
+      - scripts/release/validate-bundle.py
       - scripts/release/verify-s02.py
       - scripts/candidates/s02/**
       - scripts/install.sh
@@ -23,6 +24,7 @@ on:
       - .github/workflows/operator-bundle.yml
       - modules/operator/config/**
       - scripts/release/build-bundle.sh
+      - scripts/release/validate-bundle.py
 
 permissions:
   contents: read
@@ -32,6 +34,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
+  HISTORICAL: fd7dec268e902acdd861181d9a8c82012acbe05f2d328bf6cba147fafdcdbe28
   SOURCE: ${{ github.event.pull_request.head.sha || github.sha }}
 
 jobs:
@@ -69,6 +72,11 @@ jobs:
             test "$GITHUB_REF_PROTECTED" = true
             test "$GITHUB_SHA" = "$(git rev-parse origin/main)"
           fi
+          git merge-base --is-ancestor "$HISTORICAL" "$SOURCE"
+          git worktree add --detach "$RUNNER_TEMP/historical" "$HISTORICAL"
+          cd "$RUNNER_TEMP/historical/modules/operator"
+          test "$(git rev-parse HEAD)" = "$HISTORICAL"
+          printf 'Source %s, historical checkout %s\n' "$SOURCE" "$HISTORICAL" | tee -a "$GITHUB_STEP_SUMMARY"
           python3 -m pip install --disable-pip-version-check PyYAML==6.0.3
           bash tests/image/fixtures_test.sh
           candidate=config/default/candidate.json
@@ -86,11 +94,11 @@ jobs:
             INSTALL_SHA256="$checksum" verify_bundle
           printf 'image=%s\nversion=%s\ncommit=%s\nchecksum=%s\n' "$image" "$version" "$commit" "$checksum" >> "$GITHUB_OUTPUT"
           printf 'Bundle %s, image %s, build %s at %s, install.yaml SHA256 %s\n' \
-            "$SOURCE" "$image" "$version" "$commit" "$checksum" | tee -a "$GITHUB_STEP_SUMMARY"
+            "$HISTORICAL" "$image" "$version" "$commit" "$checksum" | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: operator-install-${{ env.SOURCE }}-${{ github.run_attempt }}
-          path: modules/operator/dist/install.yaml
+          path: ${{ runner.temp }}/historical/modules/operator/dist/install.yaml
           if-no-files-found: error
           retention-days: 30
 
@@ -130,6 +138,17 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$SOURCE"
+          if [[ $GITHUB_EVENT_NAME != pull_request ]]; then
+            test "$GITHUB_REPOSITORY_ID" = 1514228696
+            test "$GITHUB_REF" = refs/heads/main
+            test "$GITHUB_REF_PROTECTED" = true
+            test "$GITHUB_SHA" = "$(git rev-parse origin/main)"
+          fi
+          git merge-base --is-ancestor "$HISTORICAL" "$SOURCE"
+          git worktree add --detach "$RUNNER_TEMP/historical" "$HISTORICAL"
+          cd "$RUNNER_TEMP/historical/modules/operator"
+          test "$(git rev-parse HEAD)" = "$HISTORICAL"
+          printf 'Source %s, historical checkout %s\n' "$SOURCE" "$HISTORICAL" | tee -a "$GITHUB_STEP_SUMMARY"
           test "$(go env GOARCH)" = "$ARCH"
           test "$(docker version -f '{{.Server.Arch}}')" = "$ARCH"
           export INSTALL_FILE="$RUNNER_TEMP/bundle/install.yaml"

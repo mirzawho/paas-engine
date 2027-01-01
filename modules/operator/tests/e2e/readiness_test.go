@@ -22,7 +22,7 @@ import (
 )
 
 func TestCurrentGenerationReady(t *testing.T) {
-	admin, writer, app, control := serviceFixture(t, "current-generation-ready", 80, fixtureNginx)
+	admin, writer, app := serviceFixture(t, "current-generation-ready", 80, fixtureNginx)
 	ctx := t.Context()
 	applications := writer.Resource(apps).Namespace(app.GetNamespace())
 	name, err := operator.ResourceName(app.GetName(), "deployment")
@@ -30,7 +30,7 @@ func TestCurrentGenerationReady(t *testing.T) {
 		t.Fatal(err)
 	}
 	deployments := admin.AppsV1().Deployments(app.GetNamespace())
-	if condition := waitReadyObservation(t, applications, app, control, "True"); condition == nil {
+	if condition := waitReadyObservation(t, applications, app, "True"); condition == nil {
 		t.Fatal("baseline Application did not report current Ready=True")
 	}
 	initial, err := deployments.Get(ctx, name, metav1.GetOptions{})
@@ -39,7 +39,7 @@ func TestCurrentGenerationReady(t *testing.T) {
 	}
 	oldPodUID := readyDeploymentPod(t, admin, initial).UID
 
-	t.Logf("initial Ready=True Application generation=%d control UID=%s generation=%d Deployment generation=%d", app.GetGeneration(), control.GetUID(), control.GetGeneration(), initial.Generation)
+	t.Logf("initial Ready=True Application generation=%d UID=%s Deployment generation=%d", app.GetGeneration(), app.GetUID(), initial.Generation)
 	failedImage := "nginx@sha256:0000000000000000000000000000000000000000000000000000000000000000"
 	failed, err := applications.Patch(ctx, app.GetName(), types.MergePatchType, []byte(`{"spec":{"image":"`+failedImage+`"}}`), metav1.PatchOptions{})
 	if err != nil {
@@ -48,7 +48,7 @@ func TestCurrentGenerationReady(t *testing.T) {
 	if failed.GetGeneration() <= app.GetGeneration() {
 		t.Fatal("failing image did not create a new Application generation")
 	}
-	condition := waitReadyObservation(t, applications, failed, control, "False")
+	condition := waitReadyObservation(t, applications, failed, "False")
 	if condition == nil {
 		t.Fatal("current failed image generation did not report Ready=False")
 	}
@@ -82,7 +82,7 @@ func TestCurrentGenerationReady(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed target did not preserve old ready capacity and report image pull failure: %v", err)
 	}
-	currentCondition := waitReadyObservation(t, applications, failed, control, "False")
+	currentCondition := waitReadyObservation(t, applications, failed, "False")
 	if currentCondition == nil || observedDeployment.Status.AvailableReplicas < 1 || observedDeployment.Status.Replicas <= observedDeployment.Status.AvailableReplicas {
 		t.Fatal("old Deployment availability was incorrectly accepted as current target readiness")
 	}
@@ -95,7 +95,7 @@ func TestCurrentGenerationReady(t *testing.T) {
 	if recovered.GetUID() != app.GetUID() || recovered.GetGeneration() <= failed.GetGeneration() {
 		t.Fatal("image recovery did not advance the original Application")
 	}
-	if condition := waitReadyObservation(t, applications, recovered, control, "True"); condition == nil {
+	if condition := waitReadyObservation(t, applications, recovered, "True"); condition == nil {
 		t.Fatal("recovered Application generation did not report current Ready=True")
 	}
 	stable, err := deployments.Get(ctx, name, metav1.GetOptions{})
@@ -106,14 +106,15 @@ func TestCurrentGenerationReady(t *testing.T) {
 }
 
 func TestMinReadySeconds(t *testing.T) {
-	admin, writer, app, control := serviceFixture(t, "min-ready-seconds", 80, fixtureNginx)
+	admin, writer, app := serviceFixture(t, "min-ready-seconds", 80, fixtureNginx)
 	applications := writer.Resource(apps).Namespace(app.GetNamespace())
+	waitReadyObservation(t, applications, app, "True")
 	app, err := applications.Patch(t.Context(), app.GetName(), types.MergePatchType, []byte(`{"spec":{"image":"paas-engine/probe-fixture:v1","probe":{"startup":{"path":"/startup"},"readiness":{"path":"/ready"}}}}`), metav1.PatchOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	waitReadyObservation(t, applications, app, control, "False")
-	condition := waitReadyObservation(t, applications, app, control, "True")
+	waitReadyObservation(t, applications, app, "False")
+	condition := waitReadyObservation(t, applications, app, "True")
 	if condition == nil {
 		t.Fatal("Application did not become ready")
 	}
@@ -147,7 +148,7 @@ func TestMinReadySeconds(t *testing.T) {
 	t.Logf("PodReady=%s DeploymentAvailable=%d ApplicationReady=%s minReadySeconds=%d", podReadyAt, deployment.Status.AvailableReplicas, readyTime, deployment.Spec.MinReadySeconds)
 }
 
-func waitReadyObservation(t *testing.T, applications dynamic.ResourceInterface, expectedApp, expectedControl *unstructured.Unstructured, wanted string) map[string]any {
+func waitReadyObservation(t *testing.T, applications dynamic.ResourceInterface, expectedApp *unstructured.Unstructured, wanted string) map[string]any {
 	t.Helper()
 	var found map[string]any
 	err := wait.PollUntilContextTimeout(t.Context(), 250*time.Millisecond, 5*time.Minute, true, func(ctx context.Context) (bool, error) {
@@ -162,9 +163,9 @@ func waitReadyObservation(t *testing.T, applications dynamic.ResourceInterface, 
 		if err != nil || !ok || observedGeneration != expectedApp.GetGeneration() {
 			return false, nil
 		}
-		controlUID, _, _ := unstructured.NestedString(live.Object, "status", "observedControl", "uid")
-		controlGeneration, controlGenerationFound, _ := unstructured.NestedInt64(live.Object, "status", "observedControl", "generation")
-		if controlUID != string(expectedControl.GetUID()) || !controlGenerationFound || controlGeneration != expectedControl.GetGeneration() {
+		actual, ok, err := unstructured.NestedInt64(live.Object, "status", "replicas")
+		desired, desiredOK, desiredErr := unstructured.NestedInt64(live.Object, "spec", "replicas")
+		if err != nil || !ok || !desiredOK || desiredErr != nil || (wanted == "True" && actual != desired) {
 			return false, nil
 		}
 		conditions, _, err := unstructured.NestedSlice(live.Object, "status", "conditions")

@@ -53,7 +53,7 @@ func TestServiceReconcile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, ns := range []string{"project", "project-other", api.SystemNamespace} {
+	for _, ns := range []string{"project", "project-other", systemNamespace} {
 		if _, err := kube.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}, metav1.CreateOptions{}); err != nil {
 			t.Fatal(err)
 		}
@@ -70,10 +70,7 @@ func TestServiceReconcile(t *testing.T) {
 	if err := c.Create(ctx, &app); err != nil {
 		t.Fatal(err)
 	}
-	control := &api.ApplicationControl{ObjectMeta: metav1.ObjectMeta{Name: api.ControlName(app.UID), Namespace: api.SystemNamespace}, Spec: api.ApplicationControlSpec{ApplicationRef: api.ApplicationReference{Name: app.Name, Namespace: app.Namespace, UID: app.UID}, Intent: api.IntentRunning}}
-	if err := c.Create(ctx, control); err != nil {
-		t.Fatal(err)
-	}
+
 	r := operator.ApplicationReconciler{Client: c, Reader: c, Protected: func(context.Context) error { return nil }}
 	reconcile := func() error {
 		key := client.ObjectKeyFromObject(&app)
@@ -119,10 +116,7 @@ func TestServiceReconcile(t *testing.T) {
 		if err := c.Create(ctx, other); err != nil {
 			t.Fatal(err)
 		}
-		otherControl := &api.ApplicationControl{ObjectMeta: metav1.ObjectMeta{Name: api.ControlName(other.UID), Namespace: api.SystemNamespace}, Spec: api.ApplicationControlSpec{ApplicationRef: api.ApplicationReference{Name: other.Name, Namespace: other.Namespace, UID: other.UID}, Intent: api.IntentRunning}}
-		if err := c.Create(ctx, otherControl); err != nil {
-			t.Fatal(err)
-		}
+
 		if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(other)}); err != nil {
 			t.Fatal(err)
 		}
@@ -180,8 +174,8 @@ func TestServiceReconcile(t *testing.T) {
 	if err := reconcile(); err != nil {
 		t.Fatal(err)
 	}
-	control.Spec.Intent = api.IntentStopped
-	if err := c.Update(ctx, control); err != nil {
+	app.Spec.Replicas = new(int32)
+	if err := c.Update(ctx, &app); err != nil {
 		t.Fatal(err)
 	}
 	if err := reconcile(); err != nil {
@@ -197,8 +191,8 @@ func TestServiceReconcile(t *testing.T) {
 	if err := c.Get(ctx, key, &svc); err != nil || svc.ResourceVersion != version {
 		t.Fatal("stopped Service changed")
 	}
-	control.Spec.Intent = api.IntentRunning
-	if err := c.Update(ctx, control); err != nil {
+	app.Spec.Replicas = new(int32(1))
+	if err := c.Update(ctx, &app); err != nil {
 		t.Fatal(err)
 	}
 	if err := reconcile(); err != nil {
@@ -229,8 +223,8 @@ func TestServiceReconcile(t *testing.T) {
 	}
 	// An explicit port removal also applies while stopped. Only the route
 	// is deleted, and the workload remains at zero.
-	control.Spec.Intent = api.IntentStopped
-	if err := c.Update(ctx, control); err != nil {
+	app.Spec.Replicas = new(int32)
+	if err := c.Update(ctx, &app); err != nil {
 		t.Fatal(err)
 	}
 	app.Spec.Port = nil
@@ -249,8 +243,8 @@ func TestServiceReconcile(t *testing.T) {
 	if err := c.Get(ctx, key, &svc); !apierrors.IsNotFound(err) {
 		t.Fatal("stopped route was not removed")
 	}
-	control.Spec.Intent = api.IntentRunning
-	if err := c.Update(ctx, control); err != nil {
+	app.Spec.Replicas = new(int32(1))
+	if err := c.Update(ctx, &app); err != nil {
 		t.Fatal(err)
 	}
 	depName, _ := operator.ResourceName(app.Name, "deployment")
@@ -306,18 +300,18 @@ func TestServiceReconcile(t *testing.T) {
 		t.Fatal("stale request restored a removed Service")
 	}
 	r.Reader = &serviceReadRace{Reader: c, after: func() {
-		control.Spec.Intent = api.IntentStopped
-		if err := c.Update(ctx, control); err != nil {
+		app.Spec.Replicas = new(int32)
+		if err := c.Update(ctx, &app); err != nil {
 			t.Fatal(err)
 		}
 	}}
 	result, err = r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(&app)})
 	r.Reader = c
 	if err != nil || result.RequeueAfter <= 0 {
-		t.Fatalf("absent route accepted a stale control: %v, %v", result, err)
+		t.Fatalf("absent route accepted a stale Application: %v, %v", result, err)
 	}
-	control.Spec.Intent = api.IntentRunning
-	if err := c.Update(ctx, control); err != nil {
+	app.Spec.Replicas = new(int32(1))
+	if err := c.Update(ctx, &app); err != nil {
 		t.Fatal(err)
 	}
 	owner := *metav1.GetControllerOf(allocated)
@@ -407,5 +401,5 @@ func TestServiceReconcile(t *testing.T) {
 	if err := c.Get(ctx, key, &svc); err != nil || svc.UID != replacement.UID || svc.ResourceVersion != replacement.ResourceVersion {
 		t.Fatal("create collision changed")
 	}
-	t.Logf("application=%s generation=%d control=%s generation=%d", app.UID, app.Generation, control.UID, control.Generation)
+	t.Logf("application=%s generation=%d", app.UID, app.Generation)
 }

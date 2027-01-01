@@ -181,6 +181,12 @@ func TestSchemaSpike(t *testing.T) {
 	})
 	installAdmission(t, cfg, []string{"applications"}, func(req admission.Request) string { return checkSpec(req.Object.Raw) })
 	t.Run("fixtures", func(t *testing.T) {
+		zero := sample(t, "zero-replicas", `,"replicas":0`)
+		out, err := request(t, r.Post().AbsPath(endpoint), &zero)
+		if err != nil || !reflect.DeepEqual(out.Spec, zero.Spec) {
+			t.Fatal("zero replicas changed", err)
+		}
+
 		for _, name := range []string{"worker.yaml", "application.yaml"} {
 			input := fixture(t, name)
 			if name == "application.yaml" {
@@ -302,14 +308,14 @@ func TestSchemaSpike(t *testing.T) {
 			}
 		}
 		for name, extra := range map[string]string{
-			"port-zero":              `,"port":0`,
-			"port-high":              `,"port":65536`,
-			"domain-without-port":    `,"domain":"web.example.test"`,
-			"probe-without-port":     `,"probe":{"startup":{"path":"/"}}`,
-			"relative-path":          `,"port":80,"probe":{"readiness":{"path":"ready"}}`,
-			"overwrite":              `,"env":[{"name":"A","value":"demo","overwrite":1}]`,
-			"source":                 `,"envFrom":[{}]`,
-			"replicas":               `,"replicas":0`,
+			"port-zero":           `,"port":0`,
+			"port-high":           `,"port":65536`,
+			"domain-without-port": `,"domain":"web.example.test"`,
+			"probe-without-port":  `,"probe":{"startup":{"path":"/"}}`,
+			"relative-path":       `,"port":80,"probe":{"readiness":{"path":"ready"}}`,
+			"overwrite":           `,"env":[{"name":"A","value":"demo","overwrite":1}]`,
+			"source":              `,"envFrom":[{}]`,
+
 			"negative-replicas":      `,"replicas":-1`,
 			"fractional-replicas":    `,"replicas":1.5`,
 			"string-replicas":        `,"replicas":"3"`,

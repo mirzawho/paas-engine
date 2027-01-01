@@ -125,7 +125,7 @@ spec:
                 x-kubernetes-preserve-unknown-fields: true
               replicas:
                 format: int32
-                minimum: 1
+                minimum: 0
                 nullable: true
                 type: integer
               resources:

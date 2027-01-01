@@ -23,7 +23,7 @@ func TestApplication(t *testing.T) {
 		{"equivalent cpu", func(s *api.ApplicationSpec) { s.Resources.Requests.CPU = "0.1" }, ""},
 		{"maximum port", func(s *api.ApplicationSpec) { s.Port = &port }, ""},
 		{"maximum replicas", func(s *api.ApplicationSpec) { n := int32(2147483647); s.Replicas = &n }, ""},
-		{"zero replicas", func(s *api.ApplicationSpec) { n := int32(0); s.Replicas = &n }, "spec.replicas"},
+		{"zero replicas", func(s *api.ApplicationSpec) { n := int32(0); s.Replicas = &n }, ""},
 		{"negative replicas", func(s *api.ApplicationSpec) { n := int32(-1); s.Replicas = &n }, "spec.replicas"},
 		{"cpu below minimum", func(s *api.ApplicationSpec) { s.Resources.Requests.CPU = "99m" }, "spec.resources.requests.cpu"},
 		{"memory below minimum", func(s *api.ApplicationSpec) { s.Resources.Requests.Memory = "63Mi" }, "spec.resources.requests.memory"},

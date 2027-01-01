@@ -78,7 +78,7 @@ The revised S02 baseline requires one Application CRD with status and scale subr
 
 The field table below specifies the complete intended interface. The baseline rejects `domain`, `registrySecret`, `strategy`, `envFrom` and `env`. Add future fields with their behavior.
 
-The [historical candidate](appendices/releases.md#fixed-evaluation-snapshot) supported positive counts and required an ApplicationControl for each instance. Its admission policy rejected a cluster administrator’s ordinary apply without a custom writer group. Its cross-namespace control could outlive the Application. The [replacement work](https://github.com/mirzawho/paas-engine/issues/157) must change the [live schema](../../modules/operator/config/crd/bases/paas.mhmirzaei.ir_applications.yaml), admission, RBAC and controller together.
+The [historical candidate](appendices/releases.md#fixed-evaluation-snapshot) supported positive counts and required an ApplicationControl for each instance. Its admission policy rejected a cluster administrator’s ordinary apply without a custom writer group. Its cross-namespace control could outlive the Application. The [revised schema](../../modules/operator/config/crd/bases/paas.mhmirzaei.ir_applications.yaml) exposes one Application with status and scale. Admission, RBAC and the controller use this contract together.
 
 ## Field table and decision state
 
@@ -119,7 +119,7 @@ The [schema and admission experiment](appendices/adr/0003-schema-and-admission.m
 
 ### Baseline admission installation
 
-The [admission handler](../../modules/operator/internal/webhook/application.go) still implements the earlier policy. [#157](https://github.com/mirzawho/paas-engine/issues/157) must update it for the revised rules below. Register it for namespaced `paas.mhmirzaei.ir/v1alpha1` writes. Use `failurePolicy: Fail`, a five-second timeout, no bypass selectors and the reviewed TLS configuration. Kubernetes presents patches as updates. Match the resource, subresource, operation and object kind before decoding.
+The [admission handler](../../modules/operator/internal/webhook/application.go) validates Application and Scale requests after Kubernetes authorization. Register it for namespaced `paas.mhmirzaei.ir/v1alpha1` writes. Use `failurePolicy: Fail`, a five-second timeout, no bypass selectors and the reviewed TLS configuration. Kubernetes presents patches as updates. Match the resource, subresource, operation and object kind before decoding.
 
 | Resource | Operations | Validation |
 | --- | --- | --- |

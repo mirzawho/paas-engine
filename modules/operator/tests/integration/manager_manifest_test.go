@@ -2,26 +2,33 @@ package integration
 
 import (
 	"bytes"
-	"github.com/mirzawho/paas-engine/modules/operator/internal/config"
-	"github.com/mirzawho/paas-engine/modules/operator/internal/webhook"
+	"context"
 	"io"
-	admissionv1 "k8s.io/api/admissionregistration/v1"
 	"os"
 	"os/exec"
 	"reflect"
 	"testing"
+	"time"
 
+	api "github.com/mirzawho/paas-engine/modules/operator/api/v1alpha1"
+	"github.com/mirzawho/paas-engine/modules/operator/internal/config"
+	"github.com/mirzawho/paas-engine/modules/operator/internal/webhook"
+	admissionv1 "k8s.io/api/admissionregistration/v1"
 	appsv1 "k8s.io/api/apps/v1"
+	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/apimachinery/pkg/util/yaml"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	syaml "sigs.k8s.io/yaml"
 )
 
 func TestManagerManifest(t *testing.T) {
-	data, err := exec.Command("make", "-s", "-C", "../..", "render-manager").Output()
+	data, err := exec.Command("make", "--no-print-directory", "-s", "-C", "../..", "render-manager").Output()
 	if err != nil {
 		t.Fatal("render manager and RBAC components", err)
 	}
@@ -76,6 +83,76 @@ func TestManagerManifest(t *testing.T) {
 		}
 		if len(binding.Subjects) != 1 || binding.Subjects[0].Kind != "ServiceAccount" || binding.Subjects[0].Name != name || binding.Subjects[0].Namespace != ns || binding.RoleRef.Kind != "ClusterRole" || binding.RoleRef.Name != binding.Name {
 			t.Fatalf("unexpected binding %s", key)
+		}
+	}
+	checkManagerAccess(t, objects, name)
+}
+
+func checkManagerAccess(t *testing.T, objects map[string]unstructured.Unstructured, name string) {
+	t.Helper()
+	_, cfg, kube := startAPI(t, "../../config/crd/bases")
+	ctx := t.Context()
+	if _, err := kube.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: systemNamespace}}, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	admin, err := client.New(cfg, client.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"ServiceAccount/" + name, "ClusterRole/" + name, "ClusterRole/" + name + "-system",
+		"ClusterRoleBinding/" + name, "RoleBinding/" + name + "-system"} {
+		obj := objects[key]
+		if err := admin.Create(ctx, &obj); err != nil {
+			t.Fatalf("install %s: %v", key, err)
+		}
+	}
+	// Exercise the rendered bindings against the API server's actual RBAC
+	// authorizer, including the namespace boundary of leader election.
+	for _, check := range []struct {
+		group, resource, subresource, verb, namespace, resourceName string
+		allowed                                                     bool
+	}{
+		{api.GroupVersion.Group, "applications", "", "watch", "", "", true},
+		{api.GroupVersion.Group, "applications", "status", "patch", "project", "", true},
+		{"apps", "deployments", "", "create", "project", "", true},
+		{"apps", "replicasets", "", "list", "project", "", true},
+		{"", "pods", "", "watch", "", "", true},
+		{"", "services", "", "delete", "project", "", true},
+		{"admissionregistration.k8s.io", "validatingwebhookconfigurations", "", "get", "", webhook.ServiceName, true},
+		{"coordination.k8s.io", "leases", "", "create", systemNamespace, "", true},
+		{"coordination.k8s.io", "leases", "", "update", systemNamespace, "", true},
+		{"coordination.k8s.io", "leases", "", "get", systemNamespace, "", true},
+		{api.GroupVersion.Group, "applications", "", "patch", "project", "", false},
+		{api.GroupVersion.Group, "applications", "", "create", "project", "", false},
+		{api.GroupVersion.Group, "applications", "", "update", "project", "", false},
+		{api.GroupVersion.Group, "applications", "", "delete", "project", "", false},
+		{api.GroupVersion.Group, "applications", "scale", "update", "project", "", false},
+		{api.GroupVersion.Group, "applications", "scale", "patch", "project", "", false},
+		{"", "secrets", "", "get", systemNamespace, "", false},
+		{"", "pods", "", "create", "project", "", false},
+		{"", "namespaces", "", "update", "", "", false},
+		{"apps", "replicasets", "", "delete", "project", "", false},
+		{"rbac.authorization.k8s.io", "roles", "", "create", systemNamespace, "", false},
+		{"admissionregistration.k8s.io", "validatingwebhookconfigurations", "", "get", "", "other", false},
+		{"coordination.k8s.io", "leases", "", "update", "project", "", false},
+	} {
+		request := &authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{
+			User:   "system:serviceaccount:" + systemNamespace + ":" + name,
+			Groups: []string{"system:authenticated", "system:serviceaccounts", "system:serviceaccounts:" + systemNamespace},
+			ResourceAttributes: &authorizationv1.ResourceAttributes{
+				Group: check.group, Resource: check.resource, Subresource: check.subresource, Verb: check.verb,
+				Namespace: check.namespace, Name: check.resourceName,
+			},
+		}}
+		err := wait.PollUntilContextTimeout(ctx, 100*time.Millisecond, 5*time.Second, true, func(ctx context.Context) (bool, error) {
+			result, err := kube.AuthorizationV1().SubjectAccessReviews().Create(ctx, request, metav1.CreateOptions{})
+			if err != nil {
+				return false, err
+			}
+			return result.Status.Allowed == check.allowed && result.Status.EvaluationError == "", nil
+		})
+		if err != nil {
+			t.Fatalf("manager permission %+v: %v", check, err)
 		}
 	}
 }

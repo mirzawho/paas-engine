@@ -23,14 +23,14 @@ func TestWatchReconnect(t *testing.T) {
 	}
 	// Exercise the same delegated watch function as the informer without
 	// replacing its reconnect loop or introducing a second watch.
-	observed := state.observe(source, &state.controls)
+	observed := state.observe(source, &state.apps)
 	for _, unavailableNow := range []bool{false, true, false} {
 		unavailable = unavailableNow
 		w, err := observed.WatchWithContext(t.Context(), metav1.ListOptions{})
 		if w != nil {
 			w.Stop()
 		}
-		if (err != nil) != unavailableNow || state.controls.Load() == unavailableNow {
+		if (err != nil) != unavailableNow || state.apps.Load() == unavailableNow {
 			t.Fatal("watch result not reflected")
 		}
 	}

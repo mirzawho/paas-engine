@@ -11,7 +11,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -56,11 +55,6 @@ func conflict(obj client.Object, reason string) error {
 	return &OwnershipConflict{Kind: kind, Namespace: obj.GetNamespace(), Name: obj.GetName(), Reason: reason}
 }
 
-func schemaGroup(version string) (string, error) {
-	gv, err := schema.ParseGroupVersion(version)
-	return gv.Group, err
-}
-
 func VerifyOwned(child client.Object, app *api.Application) error {
 	if app.UID == "" || app.Name == "" || app.Namespace == "" || child.GetNamespace() != app.Namespace {
 		return conflict(child, "NamespaceOrIdentityMismatch")
@@ -69,8 +63,7 @@ func VerifyOwned(child client.Object, app *api.Application) error {
 	if owner == nil {
 		return conflict(child, "ControllerMissing")
 	}
-	gv, err := schemaGroup(owner.APIVersion)
-	if err != nil || gv != api.GroupVersion.Group || owner.Kind != "Application" || owner.Name != app.Name || owner.UID != app.UID {
+	if !isControllerOwner(owner, api.GroupVersion.String(), "Application", app.Name, app.UID) {
 		return conflict(child, "ControllerMismatch")
 	}
 	return nil
@@ -151,42 +144,4 @@ func deleteReadChild(ctx context.Context, c client.Client, app *api.Application,
 		return conflict(current, "MissingIdentity")
 	}
 	return c.Delete(ctx, current, client.Preconditions{UID: &uid, ResourceVersion: &rv})
-}
-
-// VerifyControl checks the canonical protected binding without owner references.
-func VerifyControl(control *api.ApplicationControl, app *api.Application) error {
-	ref := control.Spec.ApplicationRef
-	if app.UID == "" || app.Name == "" || app.Namespace == "" || control.Namespace != api.SystemNamespace || control.Name != api.ControlName(app.UID) || ref.Namespace != app.Namespace || ref.Name != app.Name || ref.UID != app.UID || len(control.OwnerReferences) != 0 || len(control.Finalizers) != 0 || len(control.Labels) != 0 || len(control.Annotations) != 0 {
-		return conflict(control, "ControlBindingMismatch")
-	}
-	return nil
-}
-
-// CleanupOrphanControl removes only canonical, ownerless controls whose bound
-// Application is authoritatively absent or has a different UID. Retry any
-// precondition failure from a fresh read; callers must enforce protection first.
-func CleanupOrphanControl(ctx context.Context, c client.Client, reader client.Reader, name string) error {
-	var control api.ApplicationControl
-	if err := reader.Get(ctx, client.ObjectKey{Namespace: api.SystemNamespace, Name: name}, &control); err != nil {
-		return client.IgnoreNotFound(err)
-	}
-	ref := control.Spec.ApplicationRef
-	if ref.Name == "" || ref.Namespace == "" || ref.UID == "" || (control.Spec.Intent != api.IntentRunning && control.Spec.Intent != api.IntentStopped) || name != api.ControlName(ref.UID) || len(control.OwnerReferences) != 0 || len(control.Finalizers) != 0 || len(control.Labels) != 0 || len(control.Annotations) != 0 || control.UID == "" || control.ResourceVersion == "" {
-		return conflict(&control, "AmbiguousControl")
-	}
-	var app api.Application
-	err := reader.Get(ctx, client.ObjectKey{Namespace: ref.Namespace, Name: ref.Name}, &app)
-	if err != nil && !apierrors.IsNotFound(err) {
-		return err
-	}
-	if err == nil {
-		if app.UID == "" {
-			return conflict(&control, "AmbiguousApplication")
-		}
-		if app.UID == ref.UID {
-			return nil
-		}
-	}
-	uid, rv := control.UID, control.ResourceVersion
-	return client.IgnoreNotFound(c.Delete(ctx, &control, client.Preconditions{UID: &uid, ResourceVersion: &rv}))
 }
