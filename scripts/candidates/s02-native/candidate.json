@@ -1,0 +1,80 @@
+{
+  "schema": "paas-engine-s02/v1",
+  "repositoryId": 1514228696,
+  "sourceCommit": "6cc7d2790b524b373ab0c3d5899eb5e0711135edf877c9e5b6fb5bb99712afc6",
+  "workflowRunUrl": "https://github.com/mirzawho/paas-engine/actions/runs/53196124133/attempts/1",
+  "imageRepository": "ghcr.io/mirzawho/paas-engine-operator",
+  "buildVersion": "dev",
+  "tag": "sha-6cc7d2790b524b373ab0c3d5899eb5e0711135edf877c9e5b6fb5bb99712afc6",
+  "indexDigest": "sha256:6d3f5fd847eb910a6dfaed144abe30a737c7e976e9699ff874801f00c95520dd",
+  "platformDigests": {
+    "linux/amd64": "sha256:aad3dfad76d2b80dd66c84efa5f187f93baff2262950b2c781a003aeb8e47ffc",
+    "linux/arm64": "sha256:c35ee18b57f33e0cd4c9c1f97deeb9d8bb3f26bb82bb95d3f8b02b1c14a36641"
+  },
+  "configDigests": {
+    "linux/amd64": "sha256:461a506b90b28bcb17c9f774efd08d607e66763f406abcc320bf5629452988b3",
+    "linux/arm64": "sha256:197e3be1375c57ad67bf010610b6beeae50bfaaeabc57eb081346db1b5cdc38b"
+  },
+  "tests": [
+    {
+      "suite": "Product validation",
+      "result": "passed",
+      "runUrl": "https://github.com/mirzawho/paas-engine/actions/runs/53196124133/attempts/1"
+    },
+    {
+      "suite": "Native image and workload tests",
+      "result": "passed",
+      "platform": "linux/amd64",
+      "kubernetesVersion": "1.37.0",
+      "runUrl": "https://github.com/mirzawho/paas-engine/actions/runs/53196124133/attempts/1"
+    },
+    {
+      "suite": "Native image and workload tests",
+      "result": "passed",
+      "platform": "linux/arm64",
+      "kubernetesVersion": "1.37.0",
+      "runUrl": "https://github.com/mirzawho/paas-engine/actions/runs/53196124133/attempts/1"
+    },
+    {
+      "suite": "Published image and workload tests",
+      "result": "passed",
+      "platform": "linux/amd64",
+      "kubernetesVersion": "1.37.0",
+      "runUrl": "https://github.com/mirzawho/paas-engine/actions/runs/53196124133/attempts/1",
+      "jobId": 164745936421,
+      "runtimeImageId": "ghcr.io/mirzawho/paas-engine-operator@sha256:6d3f5fd847eb910a6dfaed144abe30a737c7e976e9699ff874801f00c95520dd"
+    },
+    {
+      "suite": "Published image and workload tests",
+      "result": "passed",
+      "platform": "linux/arm64",
+      "kubernetesVersion": "1.37.0",
+      "runUrl": "https://github.com/mirzawho/paas-engine/actions/runs/53196124133/attempts/1",
+      "jobId": 164745936412,
+      "runtimeImageId": "ghcr.io/mirzawho/paas-engine-operator@sha256:6d3f5fd847eb910a6dfaed144abe30a737c7e976e9699ff874801f00c95520dd"
+    },
+    {
+      "suite": "Published bundle installation and workload tests",
+      "result": "passed",
+      "platform": "linux/arm64",
+      "kubernetesVersion": "1.37.0",
+      "runUrl": "https://github.com/mirzawho/paas-engine/actions/runs/53203326267/attempts/1",
+      "jobId": 164755507052,
+      "runtimeImageId": "ghcr.io/mirzawho/paas-engine-operator@sha256:6d3f5fd847eb910a6dfaed144abe30a737c7e976e9699ff874801f00c95520dd"
+    },
+    {
+      "suite": "Published bundle installation and workload tests",
+      "result": "passed",
+      "platform": "linux/amd64",
+      "kubernetesVersion": "1.37.0",
+      "runUrl": "https://github.com/mirzawho/paas-engine/actions/runs/53203326267/attempts/1",
+      "jobId": 164755507076,
+      "runtimeImageId": "ghcr.io/mirzawho/paas-engine-operator@sha256:6d3f5fd847eb910a6dfaed144abe30a737c7e976e9699ff874801f00c95520dd"
+    }
+  ],
+  "bundle": {
+    "sourceCommit": "b409fa3d8cdb35a8d0e7bdde89a7fc1688f4134056e5aac9ac34df4bc3b550f7",
+    "workflowRunUrl": "https://github.com/mirzawho/paas-engine/actions/runs/53203326267/attempts/1",
+    "sha256": "c55847ed1c27d9a3a548a9aea3865ec755dfc8a4041cde88b435e4ee2f78b414"
+  }
+}
