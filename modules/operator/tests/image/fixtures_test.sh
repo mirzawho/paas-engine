@@ -141,6 +141,58 @@ export inventory='{"items":[]}'
   reject verify_runtime_image "$manifest_digest"
 )
 
+# Preflight the stamped, digest-pinned bundle without contacting a cluster.
+(
+  export GITHUB_ACTIONS=true GIT_COMMIT=$(git rev-parse HEAD) VERSION=dev
+  export S02_BUNDLE_FILE="$work/fixture.yaml" IMAGE="ghcr.io/mirzawho/paas-engine-operator@sha256:$(printf 'fixture' | sha256sum | cut -d' ' -f1)"
+  # This synthetic runner always refuses cluster creation. Its only permitted
+  # operation proves that the authenticated bytes reached the kind guard.
+  kind() {
+    touch "$work/attempted"
+    if [[ $* == "get clusters" ]]; then
+      cmp "$S02_BUNDLE_FILE" "$TEST_BUNDLE_FILE" || exit 1
+      touch "$work/checked"
+    fi
+    echo "occupied"
+  }
+  export -f kind
+  python3 - "$S02_BUNDLE_FILE" <<'PY'
+from pathlib import Path
+import os
+import subprocess
+import sys
+
+import yaml
+
+objects = list(yaml.safe_load_all(subprocess.check_output(["make", "--no-print-directory", "-s", "render-bundle"])))
+manager, = (obj for obj in objects if obj["kind"] == "Deployment")
+manager["spec"]["template"]["spec"]["containers"][0]["image"] = os.environ["IMAGE"]
+manager["metadata"]["annotations"] = {
+    "paas.mhmirzaei.ir/image-source": os.environ["GIT_COMMIT"],
+    "paas.mhmirzaei.ir/image-version": os.environ["VERSION"],
+}
+Path(sys.argv[1]).write_text(yaml.safe_dump_all(objects, explicit_start=True, sort_keys=True))
+PY
+  export S02_BUNDLE_SHA256=$(sha256sum "$S02_BUNDLE_FILE" | cut -d' ' -f1)
+  reject bash tests/image/manager.sh
+  test -f "$work/checked"
+  rm "$work/checked" "$work/attempted"
+  reject env -u S02_BUNDLE_SHA256 bash tests/image/manager.sh
+  reject env -u S02_BUNDLE_FILE bash tests/image/manager.sh
+  reject env S02_BUNDLE_SHA256=wrong bash tests/image/manager.sh
+  reject env IMAGE=paas-engine/operator:dev bash tests/image/manager.sh
+  reject env IMAGE="ghcr.io/mirzawho/paas-engine-operator@sha256:$(printf other | sha256sum | cut -d' ' -f1)" bash tests/image/manager.sh
+  reject env GIT_COMMIT=wrong bash tests/image/manager.sh
+  reject env VERSION=wrong bash tests/image/manager.sh
+  reject env INSTALL_FILE="$S02_BUNDLE_FILE" bash tests/image/manager.sh
+  printf '\n' >>"$S02_BUNDLE_FILE"
+  reject bash tests/image/manager.sh
+  printf 'kind: Secret\nmetadata: {name: unexpected}\n' >>"$S02_BUNDLE_FILE"
+  export S02_BUNDLE_SHA256=$(sha256sum "$S02_BUNDLE_FILE" | cut -d' ' -f1)
+  reject bash tests/image/manager.sh
+  test ! -e "$work/attempted"
+)
+
 touch "$KUBECONFIG"
 kubectl() {
   [[ $1 == --kubeconfig && $2 == "$KUBECONFIG" && $3 == --context && $4 == "$TEST_CONTEXT" && $5 == -n ]]

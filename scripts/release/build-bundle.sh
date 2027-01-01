@@ -28,8 +28,10 @@ jq -e --arg image "$image" --arg version "$version" '
 ' "$record" >/dev/null || { echo 'Image or version differs from the verified candidate' >&2; exit 1; }
 git -C "$root" merge-base --is-ancestor 91f4be0907a3bc7ed026cd688801a6fcfcf2ef2b1bbe50518a84f7bb48240b18 "$source"
 git -C "$root" merge-base --is-ancestor "$source" HEAD
-git -C "$mod" diff --quiet "$source" HEAD -- Dockerfile .dockerignore go.mod go.sum api internal cmd/manager ||
-  { echo 'Operator source changed since the verified build' >&2; exit 1; }
+# Only the selection record may change after the native build.
+git -C "$mod" diff --quiet "$source" HEAD -- Dockerfile .dockerignore go.mod go.sum api internal cmd/manager \
+  Makefile config ':(exclude)config/default/candidate.json' ||
+  { echo 'Operator source or installation inputs changed since the verified build' >&2; exit 1; }
 [[ -z $(git -C "$mod" status --porcelain --untracked-files=all --ignored=matching -- \
   Dockerfile .dockerignore go.mod go.sum api internal cmd/manager Makefile config) ]] ||
   { echo 'Bundle inputs must match the checkout' >&2; exit 1; }

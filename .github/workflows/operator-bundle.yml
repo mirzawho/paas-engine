@@ -12,6 +12,8 @@ on:
       - scripts/release/validate-bundle.py
       - scripts/release/verify-s02.py
       - scripts/candidates/s02/**
+      - scripts/candidates/s02-native/**
+      - scripts/release/verify-image.sh
       - scripts/install.sh
       - scripts/tests/install_test.sh
       - docs/guides/en/application.md
@@ -25,6 +27,9 @@ on:
       - modules/operator/config/**
       - scripts/release/build-bundle.sh
       - scripts/release/validate-bundle.py
+      - scripts/release/verify-image.sh
+      - scripts/release/verify-s02.py
+      - scripts/candidates/s02-native/**
 
 permissions:
   contents: read
@@ -35,6 +40,7 @@ concurrency:
 
 env:
   HISTORICAL: fd7dec268e902acdd861181d9a8c82012acbe05f2d328bf6cba147fafdcdbe28
+  RUNTIME: 6cc7d2790b524b373ab0c3d5899eb5e0711135edf877c9e5b6fb5bb99712afc6
   SOURCE: ${{ github.event.pull_request.head.sha || github.sha }}
 
 jobs:
@@ -163,3 +169,155 @@ jobs:
           bash -n ../../scripts/tests/install_test.sh
           bash ../../scripts/tests/install_test.sh
           bash tests/image/manager.sh
+
+  render-native:
+    name: Render native candidate twice
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      checksum: ${{ steps.candidate.outputs.checksum }}
+      image: ${{ steps.candidate.outputs.image }}
+      version: ${{ steps.candidate.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.5'
+          cache-dependency-path: modules/operator/go.sum
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Check the published selection and reproduce the installation
+        id: candidate
+        working-directory: modules/operator
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY_ID" = 1514228696
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          if [[ $GITHUB_EVENT_NAME != pull_request ]]; then
+            test "$GITHUB_REF" = refs/heads/main
+            test "$GITHUB_REF_PROTECTED" = true
+            test "$GITHUB_SHA" = "$(git rev-parse origin/main)"
+          fi
+          git merge-base --is-ancestor "$RUNTIME" "$SOURCE"
+          python3 -m pip install --disable-pip-version-check PyYAML==6.0.3
+          python3 ../../scripts/release/verify-s02.py
+          candidate=config/default/candidate.json
+          jq -e --arg source "$RUNTIME" '
+            .sourceCommit == $source and
+            .imageRepository == "ghcr.io/mirzawho/paas-engine-operator" and
+            (.indexDigest | test("^sha256:[0-9a-f]{64}$")) and .buildVersion == "dev" and
+            (.workflowRunUrl | test("^https://github[.]com/mirzawho/paas-engine/actions/runs/[0-9]+/attempts/[0-9]+$"))
+          ' "$candidate" >/dev/null
+          image=$(jq -er '.imageRepository + "@" + .indexDigest' "$candidate")
+          version=$(jq -er .buildVersion "$candidate")
+          make --no-print-directory -s bundle IMAGE="$image" VERSION="$version"
+          cp dist/install.yaml "$RUNNER_TEMP/first.yaml"
+          make --no-print-directory -s bundle IMAGE="$image" VERSION="$version"
+          cmp "$RUNNER_TEMP/first.yaml" dist/install.yaml
+          git diff --exit-code HEAD
+          checksum=$(sha256sum dist/install.yaml | cut -d' ' -f1)
+          # Selection precedes the immutable snapshot. Once it exists,
+          # require the exact reviewed bytes and their matching provenance.
+          snapshot=../../scripts/candidates/s02-native
+          if [[ -e $snapshot || -L $snapshot ]]; then
+            cmp dist/install.yaml "$snapshot/install.yaml"
+            jq -e --arg hash "$checksum" --slurpfile selected "$candidate" '
+              .bundle.sha256 == $hash and
+              $selected == [{sourceCommit, imageRepository, indexDigest, buildVersion, workflowRunUrl}]
+            ' "$snapshot/candidate.json" >/dev/null
+          fi
+          printf 'image=%s\nversion=%s\nchecksum=%s\n' "$image" "$version" "$checksum" >> "$GITHUB_OUTPUT"
+          printf 'Native bundle %s, image %s, build %s at %s, install.yaml SHA256 %s\n' \
+            "$SOURCE" "$image" "$version" "$RUNTIME" "$checksum" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: operator-native-install-${{ env.SOURCE }}-${{ github.run_attempt }}
+          path: modules/operator/dist/install.yaml
+          if-no-files-found: error
+          retention-days: 30
+
+  install-native:
+    name: Install native candidate on ${{ matrix.arch }}
+    needs: render-native
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: amd64, runner: ubuntu-24.04}
+          - {arch: arm64, runner: ubuntu-24.04-arm}
+    env:
+      ARCH: ${{ matrix.arch }}
+      IMAGE: ${{ needs.render-native.outputs.image }}
+      VERSION: ${{ needs.render-native.outputs.version }}
+      S02_BUNDLE_SHA256: ${{ needs.render-native.outputs.checksum }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.5'
+          cache-dependency-path: modules/operator/go.sum
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: operator-native-install-${{ env.SOURCE }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native
+      - name: Verify and exercise the published bundle on the original runtime
+        working-directory: modules/operator
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY_ID" = 1514228696
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          if [[ $GITHUB_EVENT_NAME != pull_request ]]; then
+            test "$GITHUB_REF" = refs/heads/main
+            test "$GITHUB_REF_PROTECTED" = true
+            test "$GITHUB_SHA" = "$(git rev-parse origin/main)"
+          fi
+          git merge-base --is-ancestor "$RUNTIME" "$SOURCE"
+          test "$(go env GOARCH)" = "$ARCH"
+          test "$(docker version -f '{{.Server.Arch}}')" = "$ARCH"
+          python3 -m pip install --disable-pip-version-check PyYAML==6.0.3
+          python3 ../../scripts/release/verify-s02.py
+          jq -e --arg image "$IMAGE" --arg source "$RUNTIME" --arg version "$VERSION" '
+            .sourceCommit == $source and .buildVersion == $version and
+            (.imageRepository + "@" + .indexDigest) == $image
+          ' config/default/candidate.json >/dev/null
+          export S02_BUNDLE_FILE="$RUNNER_TEMP/native/install.yaml"
+          printf '%s  %s\n' "$S02_BUNDLE_SHA256" "$S02_BUNDLE_FILE" | sha256sum -c -
+          snapshot=../../scripts/candidates/s02-native
+          if [[ -e $snapshot || -L $snapshot ]]; then
+            cmp "$S02_BUNDLE_FILE" "$snapshot/install.yaml"
+          fi
+          ../../scripts/release/verify-image.sh --image "$IMAGE" --commit "$RUNTIME" --version "$VERSION" |
+            tee "$RUNNER_TEMP/verified-image"
+          if [[ -d $snapshot ]]; then
+            for arch in amd64 arm64; do
+              jq -er --arg arch "$arch" '
+                [$arch, .platformDigests["linux/" + $arch], .configDigests["linux/" + $arch]] | join(" ")
+              ' "$snapshot/candidate.json" | grep -Fx -f - "$RUNNER_TEMP/verified-image"
+            done
+          fi
+          fixture=$PWD/tests/image/manager.sh
+          git worktree add --detach "$RUNNER_TEMP/runtime" "$RUNTIME"
+          cd "$RUNNER_TEMP/runtime/modules/operator"
+          test "$(git rev-parse HEAD)" = "$RUNTIME"
+          printf 'Source %s, runtime %s, native bundle SHA256 %s\n' \
+            "$SOURCE" "$RUNTIME" "$S02_BUNDLE_SHA256" | tee -a "$GITHUB_STEP_SUMMARY"
+          versions=$(make --no-print-directory -s dev-versions)
+          go install "$(grep '^sigs.k8s.io/kind@' <<<"$versions")"
+          NODE_IMAGE=$(grep '^kindest/node:' <<<"$versions")
+          BUILD_DATE=$(TZ=UTC git show -s --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ HEAD)
+          export GIT_COMMIT="$RUNTIME" NODE_IMAGE BUILD_DATE
+          bash "$fixture"
