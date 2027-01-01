@@ -1,12 +1,36 @@
 # Operator candidate images
 
-The corrected S02 evaluation is pending. The replacement requires a verified protected-main image, a matching one-CRD bundle, a new immutable snapshot and an independently verified installer. Keep the earlier image, installer and snapshot available by their original identities. The [published image run](https://github.com/mirzawho/paas-engine/actions/runs/52782599394) and [bundle installation run](https://github.com/mirzawho/paas-engine/actions/runs/52799095340) record separate steps for the earlier candidate.
+The corrected S02 image and bundle are verified. Installer verification and human acceptance are pending. Keep the earlier image, installer and snapshot available by their original identities. The [published image run](https://github.com/mirzawho/paas-engine/actions/runs/52782599394) and [bundle installation run](https://github.com/mirzawho/paas-engine/actions/runs/52799095340) record separate steps for the earlier candidate.
 
 [Operator image](../../../.github/workflows/operator-image.yml) tests pull requests with read-only repository access. [Publish Operator candidate](../../../.github/workflows/operator-publish.yml) calls the same tests and requires an explicit dispatch on protected main with the full current commit. Both check the exact checkout. Publication also requires current main and ancestry from the [lifecycle implementation](https://github.com/mirzawho/paas-engine/commit/91f4be0907a3bc7ed026cd688801a6fcfcf2ef2b1bbe50518a84f7bb48240b18). The repository maintainers review and pin action upgrades in a pull request before they reach that workflow.
 
 Keep repository write access limited to trusted maintainers and accept untrusted contributions from forks with read-only tokens. A writer can change workflows on a branch and request token permissions. The default read setting alone cannot restrict a hostile repository writer. Keep fork write tokens disabled.
 
 The publication job uses the run's short-lived GitHub token with package write access. The destination is `ghcr.io/mirzawho/paas-engine-operator`. Check that the package is linked to `mirzawho/paas-engine` and that the repository can write it. A new package can be private. The owner must explicitly decide any permanent change to public visibility. Public installation requires an anonymous pull on both native platforms.
+
+## Native S02 evaluation candidate
+
+The [protected main runtime](https://github.com/mirzawho/paas-engine/commit/6cc7d2790b524b373ab0c3d5899eb5e0711135edf877c9e5b6fb5bb99712afc6) built the `dev` image in [publication attempt 1](https://github.com/mirzawho/paas-engine/actions/runs/53196124133/attempts/1). The two native builds passed the workload suite. The publisher matched the OCI index and both platform configurations to the tested builds. Separate jobs pulled the public digest anonymously and checked the embedded revision, build time, version and architecture before exercising the published image.
+
+```text
+ghcr.io/mirzawho/paas-engine-operator@sha256:6d3f5fd847eb910a6dfaed144abe30a737c7e976e9699ff874801f00c95520dd
+```
+
+| Linux platform | Manifest digest | Configuration digest |
+| --- | --- | --- |
+| amd64 | `sha256:aad3dfad76d2b80dd66c84efa5f187f93baff2262950b2c781a003aeb8e47ffc` | `sha256:461a506b90b28bcb17c9f774efd08d607e66763f406abcc320bf5629452988b3` |
+| arm64 | `sha256:c35ee18b57f33e0cd4c9c1f97deeb9d8bb3f26bb82bb95d3f8b02b1c14a36641` | `sha256:197e3be1375c57ad67bf010610b6beeae50bfaaeabc57eb081346db1b5cdc38b` |
+
+The [bundle source](https://github.com/mirzawho/paas-engine/commit/b409fa3d8cdb35a8d0e7bdde89a7fc1688f4134056e5aac9ac34df4bc3b550f7) selected that image. [Bundle attempt 1](https://github.com/mirzawho/paas-engine/actions/runs/53203326267/attempts/1) rendered the installation twice with identical bytes. The ten objects include one Application CRD with status and scale, the namespace, service account, access rules, manager, Service and inactive admission template. The installer supplies the serving credentials and enables fail-closed admission after checking trust.
+
+The [immutable snapshot](https://github.com/mirzawho/paas-engine/commit/2549affc9afd22c4b756d52df3277d499acd0ad0ef8d19383bca636f1b159087) contains both reviewed files. Verify the SHA-256 values against these independent pins before use.
+
+- [install.yaml](https://raw.githubusercontent.com/mirzawho/paas-engine/2549affc9afd22c4b756d52df3277d499acd0ad0ef8d19383bca636f1b159087/scripts/candidates/s02-native/install.yaml) · `c55847ed1c27d9a3a548a9aea3865ec755dfc8a4041cde88b435e4ee2f78b414`
+- [candidate.json](https://raw.githubusercontent.com/mirzawho/paas-engine/2549affc9afd22c4b756d52df3277d499acd0ad0ef8d19383bca636f1b159087/scripts/candidates/s02-native/candidate.json) · `b25be546d0a167cc91b31423898057ddef1acc9092b515c41815d1a6b9d00905`
+
+Both published-image jobs and both exact-bundle jobs used fresh kind 1.37.0 clusters. Each passed 21 tests and two subtests, including native scale through 2, 3, 0 and 1, endpoint drain, retained Service identity, HTTP recovery, fail-closed admission, ownership and RBAC. The original local image runs and the historical snapshot have separate evidence. The actual manager image IDs for the published image and the bundle are recorded in the snapshot metadata.
+
+The installer switch is pending under [#159](https://github.com/mirzawho/paas-engine/issues/159). The [human acceptance checkpoint](https://github.com/mirzawho/paas-engine/issues/3) remains open.
 
 ## Fixed evaluation snapshot
 

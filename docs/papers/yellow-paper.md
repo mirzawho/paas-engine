@@ -1,6 +1,6 @@
 # Yellow Paper — Application Operator technical specification
 
-This paper defines the accepted Application Operator contract. The [White Paper](white-paper.md) explains its purpose. The [S02 correction](https://github.com/mirzawho/paas-engine/issues/155) supersedes the earlier protected lifecycle. Implementation and verification of the replacement candidate are pending.
+This paper defines the accepted Application Operator contract. The [White Paper](white-paper.md) explains its purpose. The [S02 correction](https://github.com/mirzawho/paas-engine/issues/155) supersedes the earlier protected lifecycle. The [native S02 candidate](appendices/releases.md#native-s02-evaluation-candidate) passed published-image and bundle tests on both supported architectures. Installer verification and human acceptance are pending.
 
 | Decision state | Meaning |
 | --- | --- |
