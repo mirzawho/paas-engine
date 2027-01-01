@@ -43,7 +43,10 @@ tmp=$(mktemp -d "$parent/.bundle.XXXXXXXX")
 trap 'rm -rf -- "$tmp"' EXIT
 git -C "$root" archive HEAD modules/operator | tar -xf - -C "$tmp"
 copy=$tmp/modules/operator
-make -s -C "$copy" GIT_COMMIT="$source" COMMIT_DATE=unused SOURCE_DATE_EPOCH=0 generate manifests
+# The generator reads commit timestamps even in an unpacked archive. Keep
+# its filesystem isolated and point Git at the reviewed checkout's objects.
+GIT_DIR=$(git -C "$root" rev-parse --absolute-git-dir) GIT_WORK_TREE="$tmp" \
+  make --no-print-directory -s -C "$copy" GIT_COMMIT="$source" generate manifests
 for file in api/v1alpha1/zz_generated.deepcopy.go config/crd/bases config/rbac/role.yaml config/rbac/system/role.yaml; do
   diff -qr "$mod/$file" "$copy/$file" || { echo "Generated drift in $file" >&2; exit 1; }
 done
