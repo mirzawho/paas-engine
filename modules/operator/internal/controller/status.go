@@ -129,7 +129,7 @@ func assessStopped(in assessmentInput, ready metav1.ConditionStatus) metav1.Cond
 	case in.desiredReplicas > 0:
 		condition.Status, condition.Reason = metav1.ConditionFalse, "Starting"
 		condition.Message = "A positive replica count is requested. Awaiting the requested workload."
-		if ready == metav1.ConditionTrue || in.availableReplicas > 0 {
+		if ready == metav1.ConditionTrue || (in.deploymentOwned && in.availableReplicas > 0) {
 			condition.Reason = "Running"
 			condition.Message = "A positive replica count is requested and workload capacity is available."
 		}

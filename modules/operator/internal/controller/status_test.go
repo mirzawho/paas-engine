@@ -201,6 +201,42 @@ func TestRolloutCountsOnlyActivePods(t *testing.T) {
 	}
 }
 
+func TestMissingReplicaSetWithUnlabeledPod(t *testing.T) {
+	s := runtime.NewScheme()
+	for _, register := range []func(*runtime.Scheme) error{appsv1.AddToScheme, corev1.AddToScheme} {
+		if err := register(s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	app := &api.Application{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "project", UID: "app-uid"}, Spec: testWorkloadSpec()}
+	app.Spec.Replicas = new(int32)
+	dep, err := desiredDeployment(app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dep.UID, dep.Generation, dep.Status.ObservedGeneration = "dep", 1, 1
+	dep.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(app, api.GroupVersion.WithKind("Application"))}
+	missing := &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{Name: dep.Name + "-1234", Namespace: app.Namespace, UID: "old-rs"}}
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "surviving", Namespace: app.Namespace, UID: "pod",
+		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(missing, appsv1.SchemeGroupVersion.WithKind("ReplicaSet"))}}}
+	for _, parent := range []*appsv1.Deployment{dep, nil} {
+		reader := fake.NewClientBuilder().WithScheme(s).WithObjects(pod).Build()
+		r := ApplicationReconciler{Reader: reader}
+		drain, err := r.observeDrain(t.Context(), app, parent)
+		var ownership *OwnershipConflict
+		if !errors.As(err, &ownership) || drain.complete || drain.replicas != nil {
+			t.Fatalf("unverified Pod yielded drain %+v, %v", drain, err)
+		}
+	}
+	missing.Name = "unrelated-1234"
+	pod.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(missing, appsv1.SchemeGroupVersion.WithKind("ReplicaSet"))}
+	r := ApplicationReconciler{Reader: fake.NewClientBuilder().WithScheme(s).WithObjects(pod).Build()}
+	drain, err := r.observeDrain(t.Context(), app, dep)
+	if err != nil || !drain.complete {
+		t.Fatal("unrelated Pod blocked drain", err)
+	}
+}
+
 func TestUntrustedDescendantsWithholdCount(t *testing.T) {
 	scheme := runtime.NewScheme()
 	for _, register := range []func(*runtime.Scheme) error{appsv1.AddToScheme, corev1.AddToScheme} {
@@ -308,6 +344,7 @@ func TestLifecycleAssessment(t *testing.T) {
 		reason string
 	}{
 		{"running", func(in *assessmentInput) {}, metav1.ConditionFalse, "Running"},
+		{"foreign capacity", func(in *assessmentInput) { in.deploymentOwned = false }, metav1.ConditionFalse, "Starting"},
 		{"starting", func(in *assessmentInput) { in.availableReplicas = 0 }, metav1.ConditionFalse, "Starting"},
 		{"inventory unavailable", func(in *assessmentInput) { in.desiredReplicas = 0; in.drainFailure = applyFailureReason }, metav1.ConditionUnknown, applyFailureReason},
 		{"active", func(in *assessmentInput) { in.desiredReplicas = 0; in.drain.active = true }, metav1.ConditionFalse, "Stopping"},

@@ -17,6 +17,47 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
+func TestServiceRepairDuringFailedStop(t *testing.T) {
+	s := runtime.NewScheme()
+	for _, register := range []func(*runtime.Scheme) error{api.AddToScheme, appsv1.AddToScheme, corev1.AddToScheme} {
+		if err := register(s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	app := &api.Application{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "project", UID: "current", Generation: 1}, Spec: testWorkloadSpec()}
+	app.Spec.Replicas, app.Spec.Port = new(int32), new(int32(80))
+	dep, err := desiredDeployment(app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dep.UID, dep.Spec.Replicas = "foreign", new(int32(1))
+	svc, err := desiredService(app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.UID = "service"
+	svc.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(app, api.GroupVersion.WithKind("Application"))}
+	svc.Spec.ClusterIP = "10.0.0.1"
+	svc.Spec.Ports[0].Port = 8080
+	c := fake.NewClientBuilder().WithScheme(s).WithStatusSubresource(&api.Application{}).WithObjects(app, dep, svc).Build()
+	r := ApplicationReconciler{Client: c, Reader: c, Protected: func(context.Context) error { return nil }}
+	_, err = r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(app)})
+	var conflict *OwnershipConflict
+	if !errors.As(err, &conflict) {
+		t.Fatal("expected the Deployment conflict", err)
+	}
+	var live corev1.Service
+	if err := c.Get(t.Context(), client.ObjectKeyFromObject(svc), &live); err != nil || live.UID != svc.UID ||
+		live.Spec.ClusterIP != svc.Spec.ClusterIP || live.Spec.Ports[0].Port != 80 {
+		t.Fatal("Service repair did not preserve the owned allocation", err)
+	}
+	var current appsv1.Deployment
+	if err := c.Get(t.Context(), client.ObjectKeyFromObject(dep), &current); err != nil ||
+		current.UID != dep.UID || *current.Spec.Replicas != 1 || len(current.OwnerReferences) != 0 {
+		t.Fatal("foreign Deployment changed", err)
+	}
+}
+
 func TestProtectionBeforeReconcile(t *testing.T) {
 	s := runtime.NewScheme()
 	for _, register := range []func(*runtime.Scheme) error{api.AddToScheme, appsv1.AddToScheme, corev1.AddToScheme} {

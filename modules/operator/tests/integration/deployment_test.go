@@ -503,7 +503,7 @@ func checkDeploymentWatch(t *testing.T, cfg *rest.Config, c client.Client, s *ru
 	}()
 	expect := func(previous int32) {
 		t.Helper()
-		err := wait.PollUntilContextTimeout(ctx, 50*time.Millisecond, 10*time.Second, true, func(context.Context) (bool, error) {
+		err := wait.PollUntilContextTimeout(ctx, 50*time.Millisecond, 1500*time.Millisecond, true, func(context.Context) (bool, error) {
 			return reads.Load() > previous, nil
 		})
 		if err != nil {
@@ -511,7 +511,7 @@ func checkDeploymentWatch(t *testing.T, cfg *rest.Config, c client.Client, s *ru
 		}
 	}
 	// The initial cache event can still be finishing its last reads.
-	// Establish a quiet interval before attributing reads to a child event.
+	// Wait beyond the two-second pending-work retry interval before each event.
 	idle := func() int32 {
 		t.Helper()
 		current := reads.Load()
@@ -521,7 +521,7 @@ func checkDeploymentWatch(t *testing.T, cfg *rest.Config, c client.Client, s *ru
 				current = next
 				last = time.Now()
 			}
-			return time.Since(last) >= 250*time.Millisecond, nil
+			return time.Since(last) >= 2600*time.Millisecond, nil
 		}); err != nil {
 			t.Fatal("Application reads did not settle", err)
 		}
@@ -552,6 +552,12 @@ func checkDeploymentWatch(t *testing.T, cfg *rest.Config, c client.Client, s *ru
 	}
 	if dep.Generation != generation {
 		t.Fatal("status update changed generation")
+	}
+	expect(before)
+	settled()
+	before = idle()
+	if err := c.Delete(ctx, dep); err != nil {
+		t.Fatal(err)
 	}
 	expect(before)
 }

@@ -51,19 +51,22 @@ func (r *ApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	} else {
 		err = r.reconcileDeployment(ctx, &app)
 	}
-	// Routing follows the current port even while stopped. Never make a
-	// drain depend on a successful Service write.
-	if err == nil {
-		var observation serviceObservation
-		observation, err = r.reconcileService(ctx, &app)
-		if err == nil && observation.changed {
-			ctrl.LoggerFrom(ctx).Info("service reconciled", "namespace", app.Namespace, "application", app.Name,
-				"applicationUID", observation.applicationUID, "generation", observation.applicationGeneration,
-				"required", observation.required)
-		}
-	}
+	// Reconcile networking independently, including during a failed stop.
+	// Each Service mutation checks the current Application before writing.
 	if errors.Is(err, errTargetChanged) {
 		return ctrl.Result{RequeueAfter: time.Second}, nil
+	}
+	observation, serviceErr := r.reconcileService(ctx, &app)
+	if errors.Is(serviceErr, errTargetChanged) {
+		return ctrl.Result{RequeueAfter: time.Second}, nil
+	}
+	if serviceErr == nil && observation.changed {
+		ctrl.LoggerFrom(ctx).Info("service reconciled", "namespace", app.Namespace, "application", app.Name,
+			"applicationUID", observation.applicationUID, "generation", observation.applicationGeneration,
+			"required", observation.required)
+	}
+	if serviceErr != nil {
+		err = errors.Join(err, serviceErr)
 	}
 	return r.observeApplication(ctx, &app, err)
 }

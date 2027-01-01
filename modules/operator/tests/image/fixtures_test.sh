@@ -102,6 +102,7 @@ export inventory='{"items":[]}'
       "image inspect -f {{.Id}} $IMAGE") echo "$config_id" ;;
       "exec fixture-control-plane ctr -n k8s.io content get $manifest_digest") cat "$dir/content" ;;
       "exec fixture-control-plane ctr -n k8s.io content get ${imported_index:-none}") cat "$dir/index" ;;
+      "exec fixture-control-plane ctr -n k8s.io content get ${wrapper_digest:-none}") cat "$dir/wrapper" ;;
       *) return 1 ;;
     esac
   }
@@ -115,6 +116,16 @@ export inventory='{"items":[]}'
   ARCH=amd64
   reject verify_runtime_image "docker.io/library/import@$imported_index"
   ARCH=arm64
+  # Docker's archive can wrap a platform index with an unlabelled descriptor.
+  printf '{"schemaVersion":2,"manifests":[{"digest":"%s"}]}' "$imported_index" >"$dir/wrapper"
+  wrapper_digest=sha256:$(sha256sum "$dir/wrapper" | cut -d' ' -f1)
+  verify_runtime_image "docker.io/library/import@$wrapper_digest"
+  ARCH=amd64
+  reject verify_runtime_image "docker.io/library/import@$wrapper_digest"
+  ARCH=arm64
+  printf '{"schemaVersion":2,"manifests":[{"digest":"%s"},{"digest":"%s"}]}' "$manifest_digest" "$imported_index" >"$dir/wrapper"
+  wrapper_digest=sha256:$(sha256sum "$dir/wrapper" | cut -d' ' -f1)
+  reject verify_runtime_image "docker.io/library/import@$wrapper_digest"
   reject verify_runtime_image "$index"
   reject verify_runtime_image invalid
   IMAGE="ghcr.io/mirzawho/paas-engine-operator@$index"

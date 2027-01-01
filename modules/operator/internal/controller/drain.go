@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"strings"
 
 	api "github.com/mirzawho/paas-engine/modules/operator/api/v1alpha1"
 	appsv1 "k8s.io/api/apps/v1"
@@ -80,7 +81,12 @@ func (r *ApplicationReconciler) observeWorkload(ctx context.Context, app *api.Ap
 			rs = inventory.sets[owner.UID]
 		}
 		if rs == nil && pod.Labels[applicationUIDLabel] != string(app.UID) {
-			continue
+			// A dangling ReplicaSet reference can outlive the set and its
+			// labels. Its generated name is only evidence of a possible
+			// descendant, never authority to adopt or delete the Pod.
+			if owner == nil || owner.Kind != "ReplicaSet" || !strings.HasPrefix(owner.Name, deploymentName+"-") {
+				continue
+			}
 		}
 		if rs == nil || !isControllerOwner(owner, appsv1.SchemeGroupVersion.String(), "ReplicaSet", rs.Name, rs.UID) || pod.UID == "" {
 			return inventory, conflict(pod, "ControllerMismatch")

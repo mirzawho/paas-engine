@@ -31,18 +31,28 @@ verify_runtime_image() {
     [[ $descriptor =~ ^sha256:[a-f0-9]{64}$ ]] || return 1
     [[ $digest == "$index" || $digest == "$descriptor" || $digest == "$config" ]] || return 1
   elif [[ $digest != "$config" ]]; then
-    # The kind importer may expose an OCI index. Resolve only its native
-    # descriptor and verify both content hashes before comparing config IDs.
-    read_runtime_blob "$digest" || return 1
-    if jq -e 'has("manifests")' "$dir/runtime-manifest" >/dev/null; then
+    printf 'Checking runtime digest %s against config %s on linux/%s\n' "$digest" "$config" "$ARCH"
+    # A Docker archive can wrap the platform index in a descriptor with
+    # no platform. Authenticate every hop and match the final config ID.
+    local depth
+    descriptor=$digest
+    for depth in 1 2 3 4; do
+      read_runtime_blob "$descriptor" || return 1
+      jq -c '{mediaType, config: .config.digest, manifests: [
+        .manifests[]? | {mediaType, digest, os: .platform.os, architecture: .platform.architecture}
+      ]}' "$dir/runtime-manifest" || return 1
+      if ! jq -e 'has("manifests")' "$dir/runtime-manifest" >/dev/null; then break; fi
       descriptor=$(jq -er --arg arch "$ARCH" '
         select(.schemaVersion == 2) |
-        [.manifests[] | select(.platform.os == "linux" and .platform.architecture == $arch)] |
+        [.manifests[] | select(.platform == null or
+          (.platform.os == "linux" and .platform.architecture == $arch))] |
         select(length == 1) | .[0].digest | select(test("^sha256:[a-f0-9]{64}$"))
-      ' "$dir/runtime-manifest") || return 1
-      read_runtime_blob "$descriptor" || return 1
-    fi
-    jq -e --arg config "$config" '.schemaVersion == 2 and .config.digest == $config' "$dir/runtime-manifest" >/dev/null || {
+      ' "$dir/runtime-manifest") || {
+        echo "No unique native image descriptor for linux/$ARCH" >&2
+        return 1
+      }
+    done
+    jq -e --arg config "$config" '.schemaVersion == 2 and (has("manifests") | not) and .config.digest == $config' "$dir/runtime-manifest" >/dev/null || {
       echo "Runtime manifest does not match the tested native config" >&2
       return 1
     }
