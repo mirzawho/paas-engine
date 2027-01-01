@@ -11,13 +11,10 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	runtimecontroller "sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
-	"sigs.k8s.io/controller-runtime/pkg/handler"
-	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
 // +kubebuilder:rbac:groups=paas.mhmirzaei.ir,resources=applications,verbs=get;list;watch
@@ -45,92 +42,45 @@ func (r *ApplicationReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	if err := r.Reader.Get(ctx, req.NamespacedName, &app); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	var control api.ApplicationControl
-	err := r.Reader.Get(ctx, types.NamespacedName{Namespace: api.SystemNamespace, Name: api.ControlName(app.UID)}, &control)
 	if app.DeletionTimestamp != nil {
 		return ctrl.Result{}, nil
 	}
-	if err != nil {
-		if apierrors.IsNotFound(err) {
-			ctrl.LoggerFrom(ctx).Info("control missing", "namespace", app.Namespace, "application", app.Name, "generation", app.Generation)
-			return r.observeApplication(ctx, &app, nil, false, false, nil)
-		}
-		return r.observeApplication(ctx, &app, nil, false, false, errors.New("protected control unavailable"))
-	}
-	if VerifyControl(&control, &app) != nil || (control.Spec.Intent != api.IntentRunning && control.Spec.Intent != api.IntentStopped) || control.DeletionTimestamp != nil {
-		return r.observeApplication(ctx, &app, &control, true, false, nil)
-	}
-	if control.Spec.Intent == api.IntentStopped {
-		err = r.stopDeployment(ctx, &app, &control)
+	var err error
+	if replicaCount(app.Spec.Replicas) == 0 {
+		err = r.stopDeployment(ctx, &app)
 	} else {
-		err = r.reconcileDeployment(ctx, &app, &control)
+		err = r.reconcileDeployment(ctx, &app)
 	}
 	// Routing follows the current port even while stopped. Never make a
 	// drain depend on a successful Service write.
 	if err == nil {
 		var observation serviceObservation
-		observation, err = r.reconcileService(ctx, &app, &control)
+		observation, err = r.reconcileService(ctx, &app)
 		if err == nil && observation.changed {
 			ctrl.LoggerFrom(ctx).Info("service reconciled", "namespace", app.Namespace, "application", app.Name,
 				"applicationUID", observation.applicationUID, "generation", observation.applicationGeneration,
-				"controlUID", observation.controlUID, "controlGeneration", observation.controlGeneration,
 				"required", observation.required)
 		}
 	}
 	if errors.Is(err, errTargetChanged) {
 		return ctrl.Result{RequeueAfter: time.Second}, nil
 	}
-	return r.observeApplication(ctx, &app, &control, true, true, err)
-}
-
-// controlRequests treats events as hints and never binds an old control to a
-// replacement Application with the same name. The API reader bypasses the cache.
-func (r *ApplicationReconciler) controlRequests(ctx context.Context, obj client.Object) []reconcile.Request {
-	c, ok := obj.(*api.ApplicationControl)
-	if !ok || c.Namespace != api.SystemNamespace {
-		return nil
-	}
-	ref := c.Spec.ApplicationRef
-	if ref.Namespace == "" || ref.Name == "" || ref.UID == "" || c.Name != api.ControlName(ref.UID) {
-		return nil
-	}
-	key := types.NamespacedName{Namespace: ref.Namespace, Name: ref.Name}
-	var app api.Application
-	if err := r.Reader.Get(ctx, key, &app); err != nil {
-		if apierrors.IsNotFound(err) {
-			return nil
-		}
-		// The key is only a retry hint, not a binding to this control. Reconcile
-		// rereads the Application and looks up control by its live UID. This also
-		// preserves retries when the failed event was a control deletion.
-		ctrl.LoggerFrom(ctx).Error(err, "cannot verify control event", "namespace", key.Namespace, "name", key.Name)
-		return []reconcile.Request{{NamespacedName: key}}
-	}
-	if app.UID != ref.UID {
-		return nil
-	}
-	return []reconcile.Request{{NamespacedName: key}}
-}
-
-// ControlEvents maps each control event through the live identity check.
-func (r *ApplicationReconciler) ControlEvents() handler.EventHandler {
-	return handler.EnqueueRequestsFromMapFunc(r.controlRequests)
+	return r.observeApplication(ctx, &app, err)
 }
 
 func (r *ApplicationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	// Multiple manager instances may run in one process in integration tests.
 	skipNameValidation := true
-	return ctrl.NewControllerManagedBy(mgr).WithOptions(runtimecontroller.Options{SkipNameValidation: &skipNameValidation}).For(&api.Application{}).Owns(&appsv1.Deployment{}).Owns(&corev1.Service{}).Watches(&api.ApplicationControl{}, r.ControlEvents()).Complete(r)
+	return ctrl.NewControllerManagedBy(mgr).WithOptions(runtimecontroller.Options{SkipNameValidation: &skipNameValidation}).For(&api.Application{}).Owns(&appsv1.Deployment{}).Owns(&corev1.Service{}).Complete(r)
 }
 
-// errTargetChanged requests a fresh evaluation when either protected input changes.
+// errTargetChanged requests a fresh evaluation when the Application target changes.
 var errTargetChanged = errors.New("workload target changed")
 
-// Deletion invalidates workload evidence even when both protected inputs
-// remain current. Publish the incomplete observation before retrying.
+// Deletion invalidates workload evidence even when the Application remains current. Publish the incomplete observation before retrying.
 var errDeletingDeployment = errors.New("owned Deployment is being deleted")
 
-func (r *ApplicationReconciler) verifyTarget(ctx context.Context, app *api.Application, control *api.ApplicationControl) error {
+func (r *ApplicationReconciler) verifyTarget(ctx context.Context, app *api.Application) error {
 	if err := r.Protected(ctx); err != nil {
 		return errTargetChanged
 	}
@@ -141,17 +91,7 @@ func (r *ApplicationReconciler) verifyTarget(ctx context.Context, app *api.Appli
 		}
 		return err
 	}
-	if live.UID != app.UID || live.Generation != app.Generation || live.DeletionTimestamp != nil {
-		return errTargetChanged
-	}
-	var current api.ApplicationControl
-	if err := r.Reader.Get(ctx, client.ObjectKeyFromObject(control), &current); err != nil {
-		if apierrors.IsNotFound(err) {
-			return errTargetChanged
-		}
-		return err
-	}
-	if VerifyControl(&current, &live) != nil || current.UID != control.UID || current.Generation != control.Generation || current.Spec.Intent != control.Spec.Intent || current.DeletionTimestamp != nil {
+	if live.UID != app.UID || live.Generation != app.Generation || replicaCount(live.Spec.Replicas) != replicaCount(app.Spec.Replicas) || live.DeletionTimestamp != nil {
 		return errTargetChanged
 	}
 	return nil
@@ -159,7 +99,7 @@ func (r *ApplicationReconciler) verifyTarget(ctx context.Context, app *api.Appli
 
 // A stop superseding an in-flight create or patch must remove capacity
 // without preparing a new template or resolving workload dependencies.
-func (r *ApplicationReconciler) stopDeployment(ctx context.Context, app *api.Application, control *api.ApplicationControl) error {
+func (r *ApplicationReconciler) stopDeployment(ctx context.Context, app *api.Application) error {
 	name, err := ResourceName(app.Name, "deployment")
 	if err != nil {
 		return err
@@ -181,7 +121,7 @@ func (r *ApplicationReconciler) stopDeployment(ctx context.Context, app *api.App
 	base := current.DeepCopy()
 	zero := int32(0)
 	current.Spec.Replicas = &zero
-	if err := r.verifyTarget(ctx, app, control); err != nil {
+	if err := r.verifyTarget(ctx, app); err != nil {
 		return err
 	}
 	if err := r.Client.Patch(ctx, &current, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); err != nil {
@@ -191,10 +131,10 @@ func (r *ApplicationReconciler) stopDeployment(ctx context.Context, app *api.App
 		return fmt.Errorf("stop deployment: %w", err)
 	}
 	ctrl.LoggerFrom(ctx).Info("deployment scaled to zero", "namespace", app.Namespace, "application", app.Name, "deployment", name)
-	return r.verifyTarget(ctx, app, control)
+	return r.verifyTarget(ctx, app)
 }
 
-func (r *ApplicationReconciler) reconcileDeployment(ctx context.Context, app *api.Application, control *api.ApplicationControl) error {
+func (r *ApplicationReconciler) reconcileDeployment(ctx context.Context, app *api.Application) error {
 	desired, err := desiredDeployment(app)
 	if err != nil {
 		return err
@@ -211,7 +151,7 @@ func (r *ApplicationReconciler) reconcileDeployment(ctx context.Context, app *ap
 			if err := controllerutil.SetControllerReference(app, desired, r.Client.Scheme(), controllerutil.WithBlockOwnerDeletion(false)); err != nil {
 				return err
 			}
-			if err := r.verifyTarget(ctx, app, control); err != nil {
+			if err := r.verifyTarget(ctx, app); err != nil {
 				return err
 			}
 			if err := r.Client.Create(ctx, desired); apierrors.IsAlreadyExists(err) {
@@ -221,7 +161,7 @@ func (r *ApplicationReconciler) reconcileDeployment(ctx context.Context, app *ap
 				return fmt.Errorf("create deployment: %w", err)
 			}
 			log.Info("deployment created")
-			return r.verifyTarget(ctx, app, control)
+			return r.verifyTarget(ctx, app)
 		}
 		if err != nil {
 			return fmt.Errorf("read deployment: %w", err)
@@ -240,7 +180,7 @@ func (r *ApplicationReconciler) reconcileDeployment(ctx context.Context, app *ap
 		}
 		base := current.DeepCopy()
 		if replicaCount(current.Spec.Replicas) == 0 {
-			// A running command can arrive while a previous stop is still
+			// A positive count can arrive while a previous stop is still
 			// draining. First stage the latest template at zero, then let
 			// Kubernetes observe it and create the matching ReplicaSet.
 			drain, err := r.observeDrain(ctx, app, &current)
@@ -262,7 +202,7 @@ func (r *ApplicationReconciler) reconcileDeployment(ctx context.Context, app *ap
 			log.Info("deployment unchanged", "generation", app.Generation)
 			return nil
 		}
-		if err := r.verifyTarget(ctx, app, control); err != nil {
+		if err := r.verifyTarget(ctx, app); err != nil {
 			return err
 		}
 		if err := r.Client.Patch(ctx, &current, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); apierrors.IsConflict(err) || apierrors.IsNotFound(err) {
@@ -271,7 +211,7 @@ func (r *ApplicationReconciler) reconcileDeployment(ctx context.Context, app *ap
 			return fmt.Errorf("patch deployment: %w", err)
 		}
 		log.Info("deployment updated")
-		return r.verifyTarget(ctx, app, control)
+		return r.verifyTarget(ctx, app)
 	}
 	return fmt.Errorf("deployment update retries exhausted")
 }

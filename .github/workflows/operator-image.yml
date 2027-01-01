@@ -6,6 +6,7 @@ on:
       - .github/workflows/operator-image.yml
       - .github/workflows/operator-publish.yml
       - scripts/release/*-image.sh
+      - scripts/release/validate-bundle.py
       - modules/operator/**
       - '!modules/operator/**/*_test.go'
       - 'modules/operator/tests/e2e/**'
@@ -55,7 +56,7 @@ jobs:
             test "$GITHUB_REF_PROTECTED" = true
             test "$GITHUB_SHA" = "$(git rev-parse origin/main)"
             [[ $VERSION =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,58}$ ]]
-            [[ $GITHUB_EVENT_NAME == push || $GITHUB_EVENT_NAME == workflow_dispatch ]]
+            test "$GITHUB_EVENT_NAME" = workflow_dispatch
             test "$REQUESTED" = "$GITHUB_SHA"
             git merge-base --is-ancestor 91f4be0907a3bc7ed026cd688801a6fcfcf2ef2b1bbe50518a84f7bb48240b18 HEAD
           fi
@@ -86,7 +87,7 @@ jobs:
     needs: validate
     name: Native ${{ matrix.arch }} image
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -109,6 +110,11 @@ jobs:
         with:
           go-version: '1.27.5'
           cache-dependency-path: modules/operator/go.sum
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Install manifest verification dependency
+        run: python3 -m pip install --disable-pip-version-check PyYAML==6.0.3
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Build and verify the native image
         run: |

@@ -35,7 +35,6 @@ import (
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/tools/clientcmd"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 func freePort(t *testing.T) int {
@@ -55,7 +54,7 @@ func TestManagerSignal(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
 	_, cfg, kube := startAPI(t, "../../config/crd/bases")
-	if _, err := kube.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: api.SystemNamespace}}, metav1.CreateOptions{}); err != nil {
+	if _, err := kube.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: systemNamespace}}, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
@@ -103,7 +102,7 @@ func TestManagerSignal(t *testing.T) {
 		t.Fatal("manager process did not become live")
 	}
 	if err := wait.PollUntilContextTimeout(ctx, 100*time.Millisecond, 10*time.Second, true, func(ctx context.Context) (bool, error) {
-		lease, err := kube.CoordinationV1().Leases(api.SystemNamespace).Get(ctx, "paas-engine-operator.paas.mhmirzaei.ir", metav1.GetOptions{})
+		lease, err := kube.CoordinationV1().Leases(systemNamespace).Get(ctx, "paas-engine-operator.paas.mhmirzaei.ir", metav1.GetOptions{})
 		if apierrors.IsNotFound(err) {
 			return false, nil
 		}
@@ -138,17 +137,18 @@ func checkManagerAdmission(t *testing.T, ctx context.Context, o config.Options, 
 	defer transport.CloseIdleConnections()
 	c := &http.Client{Transport: transport, Timeout: 5 * time.Second}
 	address := "https://" + net.JoinHostPort(o.AdmissionHost, strconv.Itoa(o.AdmissionPort)) + webhook.Path
-	control := api.ApplicationControl{TypeMeta: metav1.TypeMeta{APIVersion: api.GroupVersion.String(), Kind: "ApplicationControl"}, ObjectMeta: metav1.ObjectMeta{Namespace: api.SystemNamespace, Name: api.ControlName(app.UID)}, Spec: api.ApplicationControlSpec{ApplicationRef: api.ApplicationReference{Namespace: app.Namespace, Name: app.Name, UID: app.UID}, Intent: api.IntentRunning}}
-	check := func(group string, allow bool) {
+	candidate := app.DeepCopy()
+	candidate.TypeMeta = metav1.TypeMeta{APIVersion: api.GroupVersion.String(), Kind: "Application"}
+	check := func(allow bool) {
 		t.Helper()
-		raw, err := json.Marshal(control)
+		raw, err := json.Marshal(candidate)
 		if err != nil {
 			t.Fatal(err)
 		}
 		review := admission.AdmissionReview{TypeMeta: metav1.TypeMeta{APIVersion: "admission.k8s.io/v1", Kind: "AdmissionReview"}, Request: &admission.AdmissionRequest{
-			UID: "test-request", Kind: metav1.GroupVersionKind{Group: api.GroupVersion.Group, Version: api.GroupVersion.Version, Kind: "ApplicationControl"},
-			Resource:  metav1.GroupVersionResource{Group: api.GroupVersion.Group, Version: api.GroupVersion.Version, Resource: "applicationcontrols"},
-			Namespace: control.Namespace, Name: control.Name, Operation: admission.Create, UserInfo: auth.UserInfo{Username: "fixture", Groups: []string{group}}, Object: runtime.RawExtension{Raw: raw},
+			UID: "test-request", Kind: metav1.GroupVersionKind{Group: api.GroupVersion.Group, Version: api.GroupVersion.Version, Kind: "Application"},
+			Resource:  metav1.GroupVersionResource{Group: api.GroupVersion.Group, Version: api.GroupVersion.Version, Resource: "applications"},
+			Namespace: candidate.Namespace, Name: candidate.Name, Operation: admission.Create, UserInfo: auth.UserInfo{Username: "fixture"}, Object: runtime.RawExtension{Raw: raw},
 		}}
 		payload, err := json.Marshal(review)
 		if err != nil {
@@ -172,11 +172,9 @@ func checkManagerAdmission(t *testing.T, ctx context.Context, o config.Options, 
 			t.Fatal("unexpected manager admission response")
 		}
 	}
-	check(webhook.Provisioners, true)
-	check(webhook.Writers, false)
-	control.Spec.ApplicationRef.UID = "old-uid"
-	control.Name = api.ControlName(control.Spec.ApplicationRef.UID)
-	check(webhook.Provisioners, false)
+	check(true)
+	candidate.Spec.Replicas = new(int32(-1))
+	check(false)
 }
 
 type managerTransport func(*http.Request) (*http.Response, error)
@@ -205,8 +203,8 @@ func observeReads(cfg *rest.Config, count *atomic.Int32, blocked *atomic.Bool, a
 					}
 				}
 			}
-			if blocked != nil && req.Method == http.MethodGet && strings.HasSuffix(req.URL.Path, "/applicationcontrols") && blocked.Load() {
-				return nil, errors.New("fixture control cache unavailable")
+			if blocked != nil && req.Method == http.MethodGet && strings.HasSuffix(req.URL.Path, "/applications") && blocked.Load() {
+				return nil, errors.New("fixture Application cache unavailable")
 			}
 			return base.RoundTrip(req)
 		})
@@ -217,7 +215,7 @@ func TestManager(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	defer cancel()
 	_, cfg, kube := startAPI(t, "../../config/crd/bases")
-	for _, ns := range []string{api.SystemNamespace, "other"} {
+	for _, ns := range []string{systemNamespace, "other"} {
 		if _, err := kube.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}, metav1.CreateOptions{}); err != nil {
 			t.Fatal(err)
 		}
@@ -228,7 +226,7 @@ func TestManager(t *testing.T) {
 		t.Fatal(err)
 	}
 	health := freePort(t)
-	o := config.Options{HealthAddress: net.JoinHostPort("127.0.0.1", strconv.Itoa(health)), AdmissionHost: "127.0.0.1", AdmissionPort: freePort(t), CertDir: dir, LeaderElection: true, LeaderElectionID: "test-manager", LeaderElectionNamespace: api.SystemNamespace, ShutdownTimeout: 5 * time.Second}
+	o := config.Options{HealthAddress: net.JoinHostPort("127.0.0.1", strconv.Itoa(health)), AdmissionHost: "127.0.0.1", AdmissionPort: freePort(t), CertDir: dir, LeaderElection: true, LeaderElectionID: "test-manager", LeaderElectionNamespace: systemNamespace, ShutdownTimeout: 5 * time.Second}
 	missingCert := o
 	missingCert.CertDir = t.TempDir()
 	if _, err := operatormanager.New(cfg, missingCert); err == nil {
@@ -246,15 +244,12 @@ func TestManager(t *testing.T) {
 	if err := mgr.GetClient().Create(ctx, app); err != nil {
 		t.Fatal(err)
 	}
-	// Seed controls outside and inside the installation namespace before protection is registered.
-	for _, ns := range []string{api.SystemNamespace, "other"} {
-		c := &api.ApplicationControl{ObjectMeta: metav1.ObjectMeta{Name: "test-control", Namespace: ns}, Spec: api.ApplicationControlSpec{ApplicationRef: api.ApplicationReference{Name: "app", Namespace: "other", UID: "uid"}, Intent: api.IntentStopped}}
-		if err := mgr.GetAPIReader().Get(ctx, client.ObjectKeyFromObject(c), &api.ApplicationControl{}); err == nil {
-			t.Fatal("unexpected control")
-		}
-		if err := mgr.GetClient().Create(ctx, c); err != nil {
-			t.Fatal(err)
-		}
+	// The Application informer must cover both namespaces.
+	other := statusApplication("second")
+	other.Namespace = systemNamespace
+	other.Spec.Replicas = new(int32)
+	if err := mgr.GetClient().Create(ctx, other); err != nil {
+		t.Fatal(err)
 	}
 	managerCtx, stop := context.WithCancel(ctx)
 	done := make(chan error, 1)
@@ -310,7 +305,7 @@ func TestManager(t *testing.T) {
 		t.Fatal(err)
 	}
 	if status("/readyz") == http.StatusOK {
-		t.Fatal("ready despite blocked control cache")
+		t.Fatal("ready despite blocked Application cache")
 	}
 	blocked.Store(false)
 	poll(func() bool { return status("/readyz") == http.StatusOK })
@@ -342,12 +337,12 @@ func TestManager(t *testing.T) {
 		t.Fatal(err)
 	}
 	poll(func() bool { return status("/readyz") == http.StatusOK })
-	var controls api.ApplicationControlList
-	if err := mgr.GetClient().List(ctx, &controls); err != nil {
+	var apps api.ApplicationList
+	if err := mgr.GetClient().List(ctx, &apps); err != nil {
 		t.Fatal(err)
 	}
-	if len(controls.Items) != 1 || controls.Items[0].Namespace != api.SystemNamespace {
-		t.Fatalf("control watch escaped system namespace: %+v", controls.Items)
+	if len(apps.Items) != 2 || apps.Items[0].Namespace == apps.Items[1].Namespace {
+		t.Fatal("Application watch did not cover both namespaces")
 	}
 	o2 := o
 	o2.AdmissionPort = freePort(t)

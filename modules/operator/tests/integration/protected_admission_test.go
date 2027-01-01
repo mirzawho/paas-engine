@@ -8,13 +8,14 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
-	"fmt"
 	"math/big"
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -22,6 +23,7 @@ import (
 	"github.com/mirzawho/paas-engine/modules/operator/internal/webhook"
 	admissionv1 "k8s.io/api/admissionregistration/v1"
 	appsv1 "k8s.io/api/apps/v1"
+	autoscalingv1 "k8s.io/api/autoscaling/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -29,13 +31,16 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
+	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 )
 
 type admissionClients struct {
-	admin, provisioner, writer, manager, wrongRole, operator client.Client
-	stop                                                     context.CancelFunc
+	admin, writer, reader, scaler, operator client.Client
+	cfg                                     *rest.Config
+	rest                                    rest.Interface
+	stop                                    context.CancelFunc
 }
 
 func servingIdentity(t *testing.T, dir string) []byte {
@@ -77,6 +82,12 @@ func startAdmission(t *testing.T, ctx context.Context) admissionClients {
 	if err := appsv1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
+	if err := rbacv1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := autoscalingv1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
 	if err := api.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +95,7 @@ func startAdmission(t *testing.T, ctx context.Context) admissionClients {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, ns := range []string{"admission-test", api.SystemNamespace} {
+	for _, ns := range []string{"admission-test", systemNamespace} {
 		if _, err := kube.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}, metav1.CreateOptions{}); err != nil {
 			t.Fatal(err)
 		}
@@ -104,28 +115,29 @@ func startAdmission(t *testing.T, ctx context.Context) admissionClients {
 	if err := os.WriteFile(caPath, []byte("invalid-ca"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := webhook.NewServer(host, port, dir, admin); err == nil {
+	if _, _, err := webhook.NewServer(host, port, dir); err == nil {
 		t.Fatal("untrusted CA accepted")
 	}
 	if err := os.WriteFile(caPath, ca, 0600); err != nil {
 		t.Fatal(err)
 	}
-	server, ready, err := webhook.NewServer(host, port, dir, admin)
+	server, ready, err := webhook.NewServer(host, port, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if ready(nil) == nil {
 		t.Fatal("ready before startup")
 	}
-	serverCtx, stop := context.WithCancel(t.Context())
+	serverCtx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() { done <- server.Start(serverCtx) }()
-	t.Cleanup(func() {
-		stop()
+	stop := sync.OnceFunc(func() {
+		cancel()
 		if err := <-done; err != nil {
 			t.Error(err)
 		}
 	})
+	t.Cleanup(stop)
 	if err := wait.PollUntilContextTimeout(ctx, 100*time.Millisecond, 5*time.Second, true, func(context.Context) (bool, error) { return ready(nil) == nil, nil }); err != nil {
 		t.Fatal(err)
 	}
@@ -140,7 +152,7 @@ func startAdmission(t *testing.T, ctx context.Context) admissionClients {
 		t.Fatal("expected one admission endpoint")
 	}
 	hook := registration.Webhooks[0]
-	if hook.ClientConfig.Service == nil || hook.ClientConfig.Service.Name != webhook.ServiceName || hook.ClientConfig.Service.Namespace != api.SystemNamespace || hook.FailurePolicy == nil || *hook.FailurePolicy != admissionv1.Fail || hook.TimeoutSeconds == nil || *hook.TimeoutSeconds != 5 {
+	if hook.ClientConfig.Service == nil || hook.ClientConfig.Service.Name != webhook.ServiceName || hook.ClientConfig.Service.Namespace != systemNamespace || hook.FailurePolicy == nil || *hook.FailurePolicy != admissionv1.Fail || hook.TimeoutSeconds == nil || *hook.TimeoutSeconds != 5 {
 		t.Fatal("invalid protected webhook registration")
 	}
 	// envtest has no Service routing. Only substitute the endpoint, preserving
@@ -199,9 +211,9 @@ func startAdmission(t *testing.T, ctx context.Context) admissionClients {
 			t.Error(err)
 		}
 	})
-	newRole := func(name, group, ns, resource string, verbs ...string) client.Client {
+	newRole := func(name, ns, resource string, verbs ...string) client.Client {
 		t.Helper()
-		actor, err := env.AddUser(envtest.User{Name: name, Groups: []string{group}}, nil)
+		actor, err := env.AddUser(envtest.User{Name: name}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -232,11 +244,15 @@ func startAdmission(t *testing.T, ctx context.Context) admissionClients {
 		// RBAC and webhook configuration caches update asynchronously. Wait for
 		// the grant, then independently verify that the admission path is active.
 		if err := wait.PollUntilContextTimeout(ctx, 100*time.Millisecond, 5*time.Second, true, func(ctx context.Context) (bool, error) {
-			var obj client.Object = &api.Application{}
-			if resource == "applicationcontrols" {
-				obj = &api.ApplicationControl{}
+			obj := &api.Application{}
+			key := client.ObjectKey{Namespace: ns, Name: "probe"}
+			var err error
+			if resource == "applications/scale" {
+				obj.Namespace, obj.Name = key.Namespace, key.Name
+				err = c.SubResource("scale").Get(ctx, obj, &autoscalingv1.Scale{})
+			} else {
+				err = c.Get(ctx, key, obj)
 			}
-			err := c.Get(ctx, client.ObjectKey{Namespace: ns, Name: "probe"}, obj)
 			if apierrors.IsForbidden(err) {
 				return false, nil
 			}
@@ -246,133 +262,76 @@ func startAdmission(t *testing.T, ctx context.Context) admissionClients {
 		}
 		return c
 	}
-	provisioner := newRole("provisioner", webhook.Provisioners, "admission-test", "applications", "get", "create", "delete")
-	newRole("provisioner", webhook.Provisioners, api.SystemNamespace, "applicationcontrols", "get", "create")
-	writer := newRole("writer", webhook.Writers, "admission-test", "applications", "get", "update", "patch", "create")
-	manager := newRole("manager", webhook.Managers, api.SystemNamespace, "applicationcontrols", "get", "patch")
-	// Exercise admission separately from ordinary RBAC denial. This identity
-	// can patch controls through RBAC but is not in the management group.
-	wrongRole := newRole("wrong-role", webhook.Writers, api.SystemNamespace, "applicationcontrols", "get", "patch")
-	operator := newRole("operator", "paas-engine:operator", api.SystemNamespace, "applicationcontrols", "get", "delete")
-	newRole("operator", "paas-engine:operator", "admission-test", "applications", "get")
-	// An ordinary user with create permission must still be rejected by admission.
+	writer := newRole("writer", "admission-test", "applications", "get", "list", "watch", "create", "patch", "update", "delete")
+	reader := newRole("reader", "admission-test", "applications", "get", "list", "watch")
+	scaler := newRole("scaler", "admission-test", "applications/scale", "get", "patch", "update")
+	operator := newRole("operator", "admission-test", "applications", "get", "list", "watch")
 	probe := &api.Application{ObjectMeta: metav1.ObjectMeta{Name: "probe", Namespace: "admission-test"}, Spec: api.ApplicationSpec{Image: "nginx", Resources: api.Resources{Requests: api.Quantities{CPU: "100m", Memory: "64Mi"}, Limits: api.Quantities{CPU: "100m", Memory: "64Mi"}}}}
 	if err := wait.PollUntilContextTimeout(ctx, 100*time.Millisecond, 5*time.Second, true, func(ctx context.Context) (bool, error) {
-		err := writer.Create(ctx, probe.DeepCopy(), client.DryRunAll)
-		if apierrors.IsForbidden(err) && strings.Contains(err.Error(), "writer role required") {
+		invalid := probe.DeepCopy()
+		invalid.Spec.Resources.Requests.CPU = "99m"
+		err := writer.Create(ctx, invalid, client.DryRunAll)
+		if apierrors.IsInvalid(err) && strings.Contains(err.Error(), "spec.resources.requests.cpu") {
 			return true, nil
 		}
-		if apierrors.IsInternalError(err) {
-			return false, nil
-		}
-		return false, err
+		return false, nil
 	}); err != nil {
-		t.Fatal(err)
+		t.Fatal("admission did not become active", err)
 	}
-	return admissionClients{admin, provisioner, writer, manager, wrongRole, operator, stop}
+	return admissionClients{admin: admin, writer: writer, reader: reader, scaler: scaler, operator: operator, cfg: cfg, rest: kube.Discovery().RESTClient(), stop: stop}
 }
 
 func checkWriterBoundaries(t *testing.T, ctx context.Context, actors admissionClients, app *api.Application) {
 	t.Helper()
 	denied := func(what string, err error) {
 		t.Helper()
-		if !apierrors.IsForbidden(err) {
-			t.Fatalf("%s: expected denial, got %v", what, err)
+		if !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), "cannot") {
+			t.Fatalf("%s: expected RBAC denial, got %v", what, err)
 		}
 	}
-	denied("delete", actors.writer.Delete(ctx, app.DeepCopy()))
-	denied("status", actors.writer.Status().Update(ctx, app.DeepCopy()))
-	denied("application metadata", actors.writer.Patch(ctx, app.DeepCopy(), client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"labels":{"protected":"changed"}}}`))))
-	ref := api.ApplicationReference{Namespace: app.Namespace, Name: app.Name, UID: app.UID}
-	control := &api.ApplicationControl{ObjectMeta: metav1.ObjectMeta{Name: api.ControlName(app.UID), Namespace: api.SystemNamespace}, Spec: api.ApplicationControlSpec{ApplicationRef: ref, Intent: api.IntentStopped}}
-	denied("control creation", actors.writer.Create(ctx, control.DeepCopy()))
-	for _, meta := range []func(*api.ApplicationControl){
-		func(c *api.ApplicationControl) { c.Finalizers = []string{"example.test/protected"} },
-		func(c *api.ApplicationControl) { c.Labels = map[string]string{"protected": "true"} },
-		func(c *api.ApplicationControl) { c.Annotations = map[string]string{"protected": "true"} },
-	} {
-		bad := control.DeepCopy()
-		meta(bad)
-		denied("control creation with user metadata", actors.provisioner.Create(ctx, bad))
-	}
-	wrong := control.DeepCopy()
-	wrong.Spec.ApplicationRef.UID = "old-uid"
-	wrong.Name = api.ControlName(wrong.Spec.ApplicationRef.UID)
-	denied("stale uid", actors.provisioner.Create(ctx, wrong))
-	wrong = control.DeepCopy()
-	wrong.Name = "wrong-name"
-	denied("noncanonical name", actors.provisioner.Create(ctx, wrong))
-	if err := actors.provisioner.Create(ctx, control); err != nil {
+	key := client.ObjectKeyFromObject(app)
+	patch := client.RawPatch(types.MergePatchType, []byte(`{"spec":{"image":"nginx:changed"}}`))
+	denied("reader write", actors.reader.Patch(ctx, app.DeepCopy(), patch))
+	denied("reader delete", actors.reader.Delete(ctx, app.DeepCopy()))
+	denied("scaler read parent", actors.scaler.Get(ctx, key, &api.Application{}))
+	denied("scaler write parent", actors.scaler.Patch(ctx, app.DeepCopy(), patch))
+	denied("scaler delete", actors.scaler.Delete(ctx, app.DeepCopy()))
+	denied("scaler status", actors.scaler.Status().Update(ctx, app.DeepCopy()))
+	denied("scaler child", actors.scaler.Patch(ctx, &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: app.Name, Namespace: app.Namespace}}, patch))
+	denied("writer status", actors.writer.Status().Update(ctx, app.DeepCopy()))
+	denied("writer scale", actors.writer.SubResource("scale").Get(ctx, app, &autoscalingv1.Scale{}))
+	denied("operator spec", actors.operator.Patch(ctx, app.DeepCopy(), patch))
+	denied("operator scale", actors.operator.SubResource("scale").Get(ctx, app, &autoscalingv1.Scale{}))
+	denied("operator secret", actors.operator.Get(ctx, key, &corev1.Secret{}))
+	denied("operator Pod create", actors.operator.Create(ctx, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "probe", Namespace: app.Namespace}}))
+	denied("operator role", actors.operator.Create(ctx, &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: "probe", Namespace: app.Namespace}}))
+	denied("operator namespace", actors.operator.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "probe"}}))
+	denied("operator ReplicaSet mutation", actors.operator.Delete(ctx, &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{Name: "probe", Namespace: app.Namespace}}))
+	denied("reader cross namespace", actors.reader.Get(ctx, client.ObjectKey{Namespace: systemNamespace, Name: app.Name}, &api.Application{}))
+	other := app.DeepCopy()
+	other.Namespace = systemNamespace
+	denied("writer cross namespace", actors.writer.Patch(ctx, other, patch))
+	denied("scaler cross namespace", actors.scaler.SubResource("scale").Get(ctx, other, &autoscalingv1.Scale{}))
+	if err := actors.writer.Patch(ctx, app, client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"labels":{"example.test/app":"test"},"annotations":{"example.test/owner":"team"}}}`))); err != nil {
 		t.Fatal(err)
 	}
-	patch := func(c client.Client, body string) error {
-		return c.Patch(ctx, control.DeepCopy(), client.RawPatch(types.MergePatchType, []byte(body)))
-	}
-	if err := patch(actors.wrongRole, `{"spec":{"intent":"running"}}`); !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), "writer role required") {
-		t.Fatalf("role admission was bypassed: %v", err)
-	}
-	denied("writer intent", patch(actors.writer, `{"spec":{"intent":"running"}}`))
-	denied("control metadata", patch(actors.manager, `{"metadata":{"annotations":{"protected":"changed"}}}`))
-	if err := patch(actors.manager, `{"spec":{"applicationRef":{"name":"changed"}}}`); !apierrors.IsInvalid(err) {
-		t.Fatalf("binding update: %v", err)
-	}
-	var stored api.ApplicationControl
-	if err := actors.manager.Get(ctx, client.ObjectKeyFromObject(control), &stored); err != nil {
-		t.Fatal(err)
-	}
-	if stored.Generation != control.Generation || stored.Spec != control.Spec || len(stored.Annotations) != 0 {
-		t.Fatal("rejected update mutated control")
-	}
-	if err := actors.manager.Patch(ctx, control.DeepCopy(), client.RawPatch(types.JSONPatchType, []byte(`[{"op":"test","path":"/metadata/uid","value":"stale"},{"op":"replace","path":"/spec/intent","value":"running"}]`))); err == nil {
-		t.Fatal("stale precondition accepted")
-	}
-	cmd := fmt.Sprintf(`[{"op":"test","path":"/metadata/uid","value":%q},{"op":"test","path":"/metadata/resourceVersion","value":%q},{"op":"replace","path":"/spec/intent","value":"running"}]`, control.UID, control.ResourceVersion)
-	if err := actors.manager.Patch(ctx, control.DeepCopy(), client.RawPatch(types.JSONPatchType, []byte(cmd))); err != nil {
-		t.Fatal(err)
-	}
-	if err := actors.manager.Get(ctx, client.ObjectKeyFromObject(control), &stored); err != nil {
-		t.Fatal(err)
-	}
-	if stored.Spec.Intent != api.IntentRunning || stored.Generation != control.Generation+1 {
-		t.Fatal("intent update did not persist")
-	}
-	if err := actors.provisioner.Delete(ctx, app.DeepCopy()); err != nil {
-		t.Fatal(err)
-	}
-	denied("control for deleted application", patch(actors.manager, `{"spec":{"intent":"stopped"}}`))
-	replacement := &api.Application{ObjectMeta: metav1.ObjectMeta{Name: app.Name, Namespace: app.Namespace}, Spec: app.Spec}
-	if err := actors.provisioner.Create(ctx, replacement); err != nil {
-		t.Fatal(err)
-	}
-	if replacement.UID == app.UID {
-		t.Fatal("expected new instance")
-	}
-	denied("control for replaced application", patch(actors.manager, `{"spec":{"intent":"stopped"}}`))
-	fresh := &api.ApplicationControl{
-		ObjectMeta: metav1.ObjectMeta{Name: api.ControlName(replacement.UID), Namespace: api.SystemNamespace},
-		Spec: api.ApplicationControlSpec{ApplicationRef: api.ApplicationReference{
-			Namespace: replacement.Namespace, Name: replacement.Name, UID: replacement.UID,
-		}, Intent: api.IntentStopped},
-	}
-	if err := actors.provisioner.Create(ctx, fresh); err != nil {
-		t.Fatal(err)
-	}
-	if fresh.Name == control.Name || fresh.UID == control.UID || fresh.Spec.ApplicationRef.UID != replacement.UID {
-		t.Fatal("replacement reused a previous control binding")
+	var live api.Application
+	if err := actors.reader.Get(ctx, key, &live); err != nil || live.Labels["example.test/app"] != "test" || live.Generation != app.Generation {
+		t.Fatal("metadata update failed", err)
 	}
 	actors.stop()
 	if err := wait.PollUntilContextTimeout(ctx, 100*time.Millisecond, 5*time.Second, true, func(ctx context.Context) (bool, error) {
-		err := patch(actors.manager, `{"spec":{"intent":"stopped"}}`)
+		err := actors.writer.Patch(ctx, app.DeepCopy(), patch)
+		if !apierrors.IsInternalError(err) {
+			return false, nil
+		}
+		err = actors.scaler.SubResource("scale").Patch(ctx, app.DeepCopy(), client.RawPatch(types.MergePatchType, []byte(`{"spec":{"replicas":0}}`)))
 		return apierrors.IsInternalError(err), nil
 	}); err != nil {
-		t.Fatal("unavailable endpoint did not fail closed")
+		t.Fatal("unavailable endpoint did not fail closed", err)
 	}
-
-	var after api.ApplicationControl
-	if err := actors.manager.Get(ctx, client.ObjectKeyFromObject(control), &after); err != nil {
-		t.Fatal(err)
-	}
-	if after.Generation != stored.Generation || after.Spec != stored.Spec {
-		t.Fatal("failed admission changed control")
+	var after api.Application
+	if err := actors.reader.Get(ctx, key, &after); err != nil || live.Generation != after.Generation || !reflect.DeepEqual(live.Spec, after.Spec) {
+		t.Fatal("failed admission changed Application", err)
 	}
 }

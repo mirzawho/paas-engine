@@ -46,7 +46,6 @@ func TestWorkloadSecurityProfileUpdate(t *testing.T) {
 		t.Fatal(err)
 	}
 	app := &api.Application{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "project", UID: "uid"}, Spec: api.ApplicationSpec{Image: "nginx:stable", Resources: api.Resources{Requests: api.Quantities{CPU: "100m", Memory: "64Mi"}, Limits: api.Quantities{CPU: "250m", Memory: "128Mi"}}}}
-	control := &api.ApplicationControl{ObjectMeta: metav1.ObjectMeta{Name: api.ControlName(app.UID), Namespace: api.SystemNamespace, UID: "control"}, Spec: api.ApplicationControlSpec{ApplicationRef: api.ApplicationReference{Name: app.Name, Namespace: app.Namespace, UID: app.UID}, Intent: api.IntentRunning}}
 	dep, err := desiredDeployment(app)
 	if err != nil {
 		t.Fatal(err)
@@ -59,9 +58,9 @@ func TestWorkloadSecurityProfileUpdate(t *testing.T) {
 	pod.ServiceAccountName = "unexpected"
 	pod.AutomountServiceAccountToken = nil
 	pod.Containers[0].SecurityContext = nil
-	c := fake.NewClientBuilder().WithScheme(s).WithObjects(app, control, dep).Build()
+	c := fake.NewClientBuilder().WithScheme(s).WithObjects(app, dep).Build()
 	r := ApplicationReconciler{Reader: c, Client: c, Protected: func(context.Context) error { return nil }}
-	if err := r.reconcileDeployment(t.Context(), app, control); err != nil {
+	if err := r.reconcileDeployment(t.Context(), app); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.Get(t.Context(), client.ObjectKeyFromObject(dep), dep); err != nil {
@@ -73,7 +72,7 @@ func TestWorkloadSecurityProfileUpdate(t *testing.T) {
 		t.Fatal("managed security settings not restored")
 	}
 	rv := dep.ResourceVersion
-	if err := r.reconcileDeployment(t.Context(), app, control); err != nil {
+	if err := r.reconcileDeployment(t.Context(), app); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.Get(t.Context(), client.ObjectKeyFromObject(dep), dep); err != nil || dep.ResourceVersion != rv {
@@ -101,10 +100,10 @@ func TestWorkloadSecurityProfileUpdate(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			incompatible := dep.DeepCopy()
 			tc.mutate(&incompatible.Spec.Template.Spec)
-			other := fake.NewClientBuilder().WithScheme(s).WithObjects(app, control, incompatible).Build()
+			other := fake.NewClientBuilder().WithScheme(s).WithObjects(app, incompatible).Build()
 			reconciler := ApplicationReconciler{Reader: other, Client: other, Protected: r.Protected}
 			var conflict *OwnershipConflict
-			if err := reconciler.reconcileDeployment(t.Context(), app, control); !errors.As(err, &conflict) || conflict.Reason != "UnsupportedWorkloadProfile" {
+			if err := reconciler.reconcileDeployment(t.Context(), app); !errors.As(err, &conflict) || conflict.Reason != "UnsupportedWorkloadProfile" {
 				t.Fatalf("unexpected result: %v", err)
 			}
 			var after appsv1.Deployment

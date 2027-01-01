@@ -32,28 +32,28 @@ func serviceFailure(reason string, err error) error {
 }
 
 // A Service observation is local to this reconcile. A successful result
-// belongs only to the independently observed Application and control revisions.
+// belongs only to the independently observed Application revision.
 type serviceObservation struct {
-	applicationUID, controlUID               types.UID
-	applicationGeneration, controlGeneration int64
-	required, changed                        bool
+	applicationUID        types.UID
+	applicationGeneration int64
+	required, changed     bool
 }
 
-func (r *ApplicationReconciler) reconcileService(ctx context.Context, app *api.Application, control *api.ApplicationControl) (serviceObservation, error) {
-	changed, err := r.applyService(ctx, app, control)
+func (r *ApplicationReconciler) reconcileService(ctx context.Context, app *api.Application) (serviceObservation, error) {
+	changed, err := r.applyService(ctx, app)
 	if err != nil {
 		return serviceObservation{}, err
 	}
-	if err := r.verifyTarget(ctx, app, control); err != nil {
+	if err := r.verifyTarget(ctx, app); err != nil {
 		return serviceObservation{}, err
 	}
 	return serviceObservation{
 		applicationUID: app.UID, applicationGeneration: app.Generation,
-		controlUID: control.UID, controlGeneration: control.Generation, required: app.Spec.Port != nil, changed: changed,
+		required: app.Spec.Port != nil, changed: changed,
 	}, nil
 }
 
-func (r *ApplicationReconciler) applyService(ctx context.Context, app *api.Application, control *api.ApplicationControl) (bool, error) {
+func (r *ApplicationReconciler) applyService(ctx context.Context, app *api.Application) (bool, error) {
 	desired, err := desiredService(app)
 	if err != nil {
 		return false, err
@@ -75,7 +75,7 @@ func (r *ApplicationReconciler) applyService(ctx context.Context, app *api.Appli
 		if current.DeletionTimestamp != nil {
 			return false, errTargetChanged
 		}
-		if err := r.verifyTarget(ctx, app, control); err != nil {
+		if err := r.verifyTarget(ctx, app); err != nil {
 			return false, err
 		}
 		err = deleteReadChild(ctx, r.Client, app, &current)
@@ -95,7 +95,7 @@ func (r *ApplicationReconciler) applyService(ctx context.Context, app *api.Appli
 			if err := controllerutil.SetControllerReference(app, candidate, r.Client.Scheme(), controllerutil.WithBlockOwnerDeletion(false)); err != nil {
 				return false, serviceFailure("OwnerReferenceFailed", err)
 			}
-			if err := r.verifyTarget(ctx, app, control); err != nil {
+			if err := r.verifyTarget(ctx, app); err != nil {
 				return false, err
 			}
 			if err := r.Client.Create(ctx, candidate); apierrors.IsAlreadyExists(err) {
@@ -119,7 +119,7 @@ func (r *ApplicationReconciler) applyService(ctx context.Context, app *api.Appli
 		if equality.Semantic.DeepEqual(base.Spec, current.Spec) {
 			return false, nil
 		}
-		if err := r.verifyTarget(ctx, app, control); err != nil {
+		if err := r.verifyTarget(ctx, app); err != nil {
 			return false, err
 		}
 		if err := r.Client.Patch(ctx, &current, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})); apierrors.IsConflict(err) || apierrors.IsNotFound(err) {

@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -21,7 +22,7 @@ import (
 func readyAssessmentInput() assessmentInput {
 	return assessmentInput{
 		applicationNamespace: "project", applicationName: "web", applicationUID: "app-uid", applicationGeneration: 4,
-		controlPresent: true, controlValid: true, controlUID: "control-uid", controlGeneration: 7, controlIntent: api.IntentRunning,
+		replicas:        new(int32(2)),
 		desiredReplicas: 2, deploymentName: "app-web-deployment", deploymentPresent: true, deploymentOwned: true,
 		deploymentUID: "deployment-uid", deploymentGeneration: 12, deploymentObservedGeneration: 12,
 		deploymentReplicas: 2, updatedReplicas: 2, readyReplicas: 2, availableReplicas: 2,
@@ -78,6 +79,7 @@ func TestRolloutCountsOnlyActivePods(t *testing.T) {
 	dep := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: app.Namespace, UID: "deployment-uid"},
 		Spec: appsv1.DeploymentSpec{Selector: &metav1.LabelSelector{MatchLabels: labels},
 			Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: labels}, Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "app", Image: "nginx"}}}}}}
+	dep.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(app, api.GroupVersion.WithKind("Application"))}
 	one, zero := int32(1), int32(0)
 	target := &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{Name: "target", Namespace: app.Namespace, UID: "target-uid", Generation: 3, Labels: labels,
 		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(dep, appsv1.SchemeGroupVersion.WithKind("Deployment"))}},
@@ -92,22 +94,30 @@ func TestRolloutCountsOnlyActivePods(t *testing.T) {
 			Status: corev1.PodStatus{Phase: phase, Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}}}
 	}
 	active := pod("active", target, corev1.PodRunning)
+	unready := pod("pending", target, corev1.PodPending)
+	unready.Status.Conditions = nil
 	historical := pod("historical", old, corev1.PodSucceeded)
 	failed := pod("failed", target, corev1.PodFailed)
 	for _, tc := range []struct {
-		name string
-		pods []client.Object
-		want bool
+		name  string
+		pods  []client.Object
+		want  bool
+		count int32
 	}{
-		{"retained terminal Pods", []client.Object{active, historical, failed}, true},
-		{"old Pod still active", []client.Object{active, pod("previous", old, corev1.PodRunning)}, false},
-		{"no live target", []client.Object{failed, historical}, false},
-		{"surplus active Pod", []client.Object{active, pod("surplus", target, corev1.PodRunning)}, false},
+		{"unready and old", []client.Object{unready, pod("previous", old, corev1.PodRunning)}, false, 2},
+		{"retained terminal Pods", []client.Object{active, historical, failed}, true, 1},
+		{"old Pod still active", []client.Object{active, pod("previous", old, corev1.PodRunning)}, false, 2},
+		{"no live target", []client.Object{failed, historical}, false, 0},
+		{"surplus active Pod", []client.Object{active, pod("surplus", target, corev1.PodRunning)}, false, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reader := fake.NewClientBuilder().WithScheme(scheme).WithObjects(target, old).WithObjects(tc.pods...).Build()
 			r := &ApplicationReconciler{Reader: reader}
-			got, _, err := r.observeDeploymentRollout(t.Context(), app, dep, 1)
+			in := assessmentInput{desiredReplicas: 1}
+			got, _, err := r.observeDeploymentRollout(t.Context(), app, dep, &in)
+			if in.replicas == nil || *in.replicas != tc.count {
+				t.Fatalf("observed replicas %v, want %d", in.replicas, tc.count)
+			}
 			if err != nil || got != tc.want {
 				t.Fatalf("complete=%v, error=%v, want %v", got, err, tc.want)
 			}
@@ -137,10 +147,30 @@ func TestRolloutCountsOnlyActivePods(t *testing.T) {
 			reader := fake.NewClientBuilder().WithScheme(scheme).WithObjects(target, old).WithObjects(tc.pods...).Build()
 			r := ApplicationReconciler{Reader: reader}
 			drain, err := r.observeDrain(t.Context(), app, dep)
-			if err != nil || drain.complete != tc.want || !drain.targetObserved {
+			if err != nil || drain.complete != tc.want || !drain.targetObserved || drain.replicas == nil || *drain.replicas != 0 {
 				t.Fatalf("drain=%+v error=%v", drain, err)
 			}
 		})
+	}
+}
+
+func TestUntrustedDescendantsWithholdCount(t *testing.T) {
+	scheme := runtime.NewScheme()
+	for _, register := range []func(*runtime.Scheme) error{appsv1.AddToScheme, corev1.AddToScheme} {
+		if err := register(scheme); err != nil {
+			t.Fatal(err)
+		}
+	}
+	app := &api.Application{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "project", UID: "app-uid"}}
+	metadata := metav1.ObjectMeta{Name: "orphan", Namespace: app.Namespace, UID: "orphan-uid", Labels: SelectorLabels(app)}
+	for _, child := range []client.Object{&appsv1.ReplicaSet{ObjectMeta: metadata}, &corev1.Pod{ObjectMeta: metadata}} {
+		reader := fake.NewClientBuilder().WithScheme(scheme).WithObjects(child).Build()
+		r := ApplicationReconciler{Reader: reader}
+		drain, err := r.observeDrain(t.Context(), app, nil)
+		var ownership *OwnershipConflict
+		if !errors.As(err, &ownership) || drain.complete || drain.replicas != nil {
+			t.Fatalf("unverified descendant %T yielded drain %+v, %v", child, drain, err)
+		}
 	}
 }
 
@@ -169,8 +199,7 @@ func TestAssessApplicationReady(t *testing.T) {
 			in.serviceConverged = false
 			in.readinessProbeSet = false
 		}, wantStatus: metav1.ConditionTrue, wantReason: readyReason},
-		{name: "control is stopped", mutate: func(in *assessmentInput) { in.controlIntent = api.IntentStopped }, wantStatus: metav1.ConditionFalse, wantReason: progressingReason},
-		{name: "control missing", mutate: func(in *assessmentInput) { in.controlPresent = false; in.controlValid = false }, wantStatus: metav1.ConditionFalse, wantReason: progressingReason},
+		{name: "zero desired", mutate: func(in *assessmentInput) { in.desiredReplicas = 0 }, wantStatus: metav1.ConditionFalse, wantReason: progressingReason},
 		{name: "apply failed", mutate: func(in *assessmentInput) { in.failureReason = applyFailureReason }, wantStatus: metav1.ConditionFalse, wantReason: applyFailureReason},
 	}
 	for _, test := range tests {
@@ -233,11 +262,11 @@ func TestLifecycleAssessment(t *testing.T) {
 	}{
 		{"running", func(in *assessmentInput) {}, metav1.ConditionFalse, "Running"},
 		{"starting", func(in *assessmentInput) { in.availableReplicas = 0 }, metav1.ConditionFalse, "Starting"},
-		{"control unavailable", func(in *assessmentInput) { in.controlValid = false }, metav1.ConditionUnknown, "ControlUnavailable"},
-		{"active", func(in *assessmentInput) { in.controlIntent = api.IntentStopped; in.drain.active = true }, metav1.ConditionFalse, "Stopping"},
-		{"unconfirmed", func(in *assessmentInput) { in.controlIntent = api.IntentStopped }, metav1.ConditionUnknown, "Stopping"},
+		{"inventory unavailable", func(in *assessmentInput) { in.desiredReplicas = 0; in.drainFailure = applyFailureReason }, metav1.ConditionUnknown, applyFailureReason},
+		{"active", func(in *assessmentInput) { in.desiredReplicas = 0; in.drain.active = true }, metav1.ConditionFalse, "Stopping"},
+		{"unconfirmed", func(in *assessmentInput) { in.desiredReplicas = 0 }, metav1.ConditionUnknown, "Stopping"},
 		{"drained despite Service error", func(in *assessmentInput) {
-			in.controlIntent = api.IntentStopped
+			in.desiredReplicas = 0
 			in.drain.complete = true
 			in.failureReason = dependencyReason
 		}, metav1.ConditionTrue, "Stopped"},
@@ -250,7 +279,7 @@ func TestLifecycleAssessment(t *testing.T) {
 			if out.stopped.Status != tc.want || out.stopped.Reason != tc.reason || out.stopped.ObservedGeneration != in.applicationGeneration {
 				t.Fatal("incorrect lifecycle condition", out.stopped)
 			}
-			if in.controlIntent == api.IntentStopped && out.condition.Status != metav1.ConditionFalse {
+			if in.desiredReplicas == 0 && out.condition.Status != metav1.ConditionFalse {
 				t.Fatal("stopped intent reported ready")
 			}
 			if in.failureReason != "" && out.condition.Reason != in.failureReason {
@@ -260,35 +289,40 @@ func TestLifecycleAssessment(t *testing.T) {
 	}
 }
 
-func TestUnreadableControlInvalidatesStatus(t *testing.T) {
+func TestUnreadableDeploymentInvalidatesStatus(t *testing.T) {
 	scheme := runtime.NewScheme()
 	if err := api.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
 	app := &api.Application{
 		ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "project", UID: "app", Generation: 1},
-		Status: api.ApplicationStatus{ObservedGeneration: 1, ObservedControl: &api.ControlObservation{UID: "previous", Generation: 1},
+		Spec:       api.ApplicationSpec{Replicas: new(int32)},
+		Status: api.ApplicationStatus{ObservedGeneration: 1, Replicas: new(int32(1)),
 			Conditions: []metav1.Condition{{Type: "Ready", Status: metav1.ConditionTrue, Reason: "Ready"}}},
 	}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&api.Application{}).WithObjects(app).Build()
-	r := ApplicationReconciler{Client: c, Reader: failingReader{Reader: c, key: client.ObjectKey{Namespace: api.SystemNamespace, Name: api.ControlName(app.UID)}},
+	name, err := ResourceName(app.Name, "deployment")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := ApplicationReconciler{Client: c, Reader: failingReader{Reader: c, key: client.ObjectKey{Namespace: app.Namespace, Name: name}},
 		Protected: func(context.Context) error { return nil }}
 	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(app)}); err == nil {
-		t.Fatal("unexpected success on control read failure")
+		t.Fatal("unexpected success on deployment read failure")
 	}
 	var live api.Application
 	if err := c.Get(t.Context(), client.ObjectKeyFromObject(app), &live); err != nil {
 		t.Fatal(err)
 	}
-	if live.Status.ObservedControl != nil || !apiMeta.IsStatusConditionFalse(live.Status.Conditions, "Ready") ||
+	if live.Status.Replicas != nil || !apiMeta.IsStatusConditionFalse(live.Status.Conditions, "Ready") ||
 		!apiMeta.IsStatusConditionPresentAndEqual(live.Status.Conditions, "Stopped", metav1.ConditionUnknown) {
-		t.Fatal("control failure preserved success evidence")
+		t.Fatal("deployment failure preserved success evidence")
 	}
 }
 
 func TestDeletingDeploymentInvalidatesCompletion(t *testing.T) {
-	for _, intent := range []api.Intent{api.IntentStopped, api.IntentRunning} {
-		t.Run(string(intent), func(t *testing.T) {
+	for _, replicas := range []int32{0, 2} {
+		t.Run(fmt.Sprint(replicas), func(t *testing.T) {
 			scheme := runtime.NewScheme()
 			for _, register := range []func(*runtime.Scheme) error{api.AddToScheme, appsv1.AddToScheme} {
 				if err := register(scheme); err != nil {
@@ -296,21 +330,17 @@ func TestDeletingDeploymentInvalidatesCompletion(t *testing.T) {
 				}
 			}
 			in := readyAssessmentInput()
-			in.controlIntent = intent
+			in.desiredReplicas = replicas
 			in.drain.complete = true
 			previous := assessApplicationReady(in)
 			app := &api.Application{
 				ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "project", UID: in.applicationUID, Generation: in.applicationGeneration},
-				Spec: api.ApplicationSpec{Image: "nginx", Resources: api.Resources{
+				Spec: api.ApplicationSpec{Image: "nginx", Replicas: &replicas, Resources: api.Resources{
 					Requests: api.Quantities{CPU: "100m", Memory: "64Mi"}, Limits: api.Quantities{CPU: "250m", Memory: "128Mi"},
 				}},
 				Status: api.ApplicationStatus{ObservedGeneration: in.applicationGeneration,
-					ObservedControl: &api.ControlObservation{UID: in.controlUID, Generation: in.controlGeneration},
-					Conditions:      []metav1.Condition{previous.condition, previous.stopped}},
-			}
-			control := &api.ApplicationControl{
-				ObjectMeta: metav1.ObjectMeta{Name: api.ControlName(app.UID), Namespace: api.SystemNamespace, UID: in.controlUID, Generation: in.controlGeneration},
-				Spec:       api.ApplicationControlSpec{ApplicationRef: api.ApplicationReference{Name: app.Name, Namespace: app.Namespace, UID: app.UID}, Intent: intent},
+					Replicas:   &replicas,
+					Conditions: []metav1.Condition{previous.condition, previous.stopped}},
 			}
 			dep, err := desiredDeployment(app)
 			if err != nil {
@@ -321,7 +351,7 @@ func TestDeletingDeploymentInvalidatesCompletion(t *testing.T) {
 			dep.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(app, api.GroupVersion.WithKind("Application"))}
 			dep.DeletionTimestamp = &now
 			dep.Finalizers = []string{"test.example/hold"}
-			c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&api.Application{}).WithObjects(app, control, dep).Build()
+			c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&api.Application{}).WithObjects(app, dep).Build()
 			r := ApplicationReconciler{Client: c, Reader: c, Protected: func(context.Context) error { return nil }}
 			key := client.ObjectKeyFromObject(app)
 			result, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: key})
@@ -333,7 +363,7 @@ func TestDeletingDeploymentInvalidatesCompletion(t *testing.T) {
 				t.Fatal(err)
 			}
 			if !apiMeta.IsStatusConditionFalse(live.Status.Conditions, "Ready") || apiMeta.IsStatusConditionTrue(live.Status.Conditions, "Stopped") ||
-				(intent == api.IntentStopped && !apiMeta.IsStatusConditionPresentAndEqual(live.Status.Conditions, "Stopped", metav1.ConditionUnknown)) {
+				(replicas == 0 && !apiMeta.IsStatusConditionPresentAndEqual(live.Status.Conditions, "Stopped", metav1.ConditionUnknown)) {
 				t.Fatal("deleting Deployment retained completion evidence", live.Status.Conditions)
 			}
 		})
@@ -342,18 +372,14 @@ func TestDeletingDeploymentInvalidatesCompletion(t *testing.T) {
 
 func TestStatusGenerationGuard(t *testing.T) {
 	tests := []struct {
-		name       string
-		appUID     types.UID
-		appGen     int64
-		controlUID types.UID
-		controlGen int64
-		noControl  bool
+		name     string
+		appUID   types.UID
+		appGen   int64
+		replicas int32
 	}{
-		{name: "application name reused", appUID: "replacement-uid", appGen: 4, controlUID: "control-uid", controlGen: 7},
-		{name: "new Application generation", appUID: "app-uid", appGen: 5, controlUID: "control-uid", controlGen: 7},
-		{name: "control replaced", appUID: "app-uid", appGen: 4, controlUID: "replacement-control", controlGen: 7},
-		{name: "new control command at same Application generation", appUID: "app-uid", appGen: 4, controlUID: "control-uid", controlGen: 8},
-		{name: "control evidence missing", appUID: "app-uid", appGen: 4, noControl: true},
+		{name: "application name reused", appUID: "replacement-uid", appGen: 4, replicas: 2},
+		{name: "new Application generation", appUID: "app-uid", appGen: 5, replicas: 2},
+		{name: "stale replica request", appUID: "app-uid", appGen: 4, replicas: 0},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -362,16 +388,9 @@ func TestStatusGenerationGuard(t *testing.T) {
 				t.Fatal(err)
 			}
 			app := &api.Application{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "project", UID: test.appUID, Generation: test.appGen}}
-			objects := []client.Object{app}
-			if !test.noControl {
-				control := &api.ApplicationControl{
-					ObjectMeta: metav1.ObjectMeta{Name: api.ControlName(app.UID), Namespace: api.SystemNamespace, UID: test.controlUID, Generation: test.controlGen},
-					Spec:       api.ApplicationControlSpec{ApplicationRef: api.ApplicationReference{Name: app.Name, Namespace: app.Namespace, UID: app.UID}, Intent: api.IntentRunning},
-				}
-				objects = append(objects, control)
-			}
-			c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&api.Application{}).WithObjects(objects...).Build()
-			writer := &ApplicationReconciler{Client: c, Reader: c}
+			app.Spec.Replicas = &test.replicas
+			c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&api.Application{}).WithObjects(app).Build()
+			writer := &ApplicationReconciler{Client: c, Reader: c, Protected: func(context.Context) error { return nil }}
 			result := assessApplicationReady(readyAssessmentInput())
 			if err := writer.writeAssessment(t.Context(), result); !errors.Is(err, errTargetChanged) {
 				t.Fatalf("stale assessment result = %v, want errTargetChanged", err)
@@ -405,13 +424,13 @@ func TestConditionTransitionTime(t *testing.T) {
 		t.Fatal(err)
 	}
 	app := &api.Application{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "project", UID: "app-uid", Generation: 4}}
-	control := &api.ApplicationControl{
-		ObjectMeta: metav1.ObjectMeta{Name: api.ControlName(app.UID), Namespace: api.SystemNamespace, UID: "control-uid", Generation: 7},
-		Spec:       api.ApplicationControlSpec{ApplicationRef: api.ApplicationReference{Name: app.Name, Namespace: app.Namespace, UID: app.UID}, Intent: api.IntentRunning},
-	}
-	base := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&api.Application{}).WithObjects(app, control).Build()
+	base := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&api.Application{}).WithObjects(app).Build()
 	c := &statusPatchCounter{Client: base}
-	writer := &ApplicationReconciler{Client: c, Reader: base}
+	app.Spec.Replicas = new(int32(2))
+	if err := base.Update(t.Context(), app); err != nil {
+		t.Fatal(err)
+	}
+	writer := &ApplicationReconciler{Client: c, Reader: base, Protected: func(context.Context) error { return nil }}
 	in := readyAssessmentInput()
 	in.failureReason = applyFailureReason
 	if err := writer.writeAssessment(t.Context(), assessApplicationReady(in)); err != nil {

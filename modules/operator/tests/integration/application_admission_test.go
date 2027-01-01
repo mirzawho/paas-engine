@@ -27,7 +27,7 @@ func TestApplicationAdmission(t *testing.T) {
 	app := &api.Application{ObjectMeta: metav1.ObjectMeta{Name: "app", Namespace: "admission-test"}, Spec: api.ApplicationSpec{
 		Image: "nginx:example-missing-tag", Resources: api.Resources{Requests: api.Quantities{CPU: "0.1", Memory: "64Mi"}, Limits: api.Quantities{CPU: "100m", Memory: "64Mi"}},
 	}}
-	if err := actors.provisioner.Create(ctx, app); err != nil {
+	if err := actors.writer.Create(ctx, app); err != nil {
 		t.Fatal(err)
 	}
 	original := app.DeepCopy()
@@ -46,7 +46,7 @@ func TestApplicationAdmission(t *testing.T) {
 			t.Fatalf("missing field details for %s: %v", path, err)
 		}
 		for _, cause := range status.Status().Details.Causes {
-			if cause.Field == path {
+			if strings.TrimPrefix(cause.Field, ".") == path {
 				return
 			}
 		}
@@ -102,7 +102,7 @@ func TestApplicationAdmission(t *testing.T) {
 	paths["null probe"] = "spec.probe"
 	cases["null probe"] = func(o *unstructured.Unstructured) { _ = unstructured.SetNestedField(o.Object, nil, "spec", "probe") }
 	for name, value := range map[string]any{
-		"null": nil, "zero": int64(0), "negative": int64(-1), "fractional": 1.5,
+		"null": nil, "negative": int64(-1), "fractional": 1.5,
 		"string": "3", "boolean": true, "overflow": int64(2147483648),
 	} {
 		paths[name+" replicas"] = "spec.replicas"
@@ -147,7 +147,7 @@ func TestApplicationAdmission(t *testing.T) {
 			}
 			obj.Object["metadata"] = map[string]any{"name": "invalid-create", "namespace": app.Namespace}
 			delete(obj.Object, "status")
-			err = actors.provisioner.Create(ctx, obj)
+			err = actors.writer.Create(ctx, obj)
 			checkInvalid(t, err, paths[name])
 			if strings.Contains(err.Error(), "secret-invalid") {
 				t.Fatal("submitted value leaked on create")
@@ -187,7 +187,7 @@ func TestApplicationProbeAdmission(t *testing.T) {
 	actors := startAdmission(t, ctx)
 	port := int32(80)
 	app := &api.Application{ObjectMeta: metav1.ObjectMeta{Name: "probe", Namespace: "admission-test"}, Spec: api.ApplicationSpec{Image: "nginx", Port: &port, Resources: api.Resources{Requests: api.Quantities{CPU: "100m", Memory: "64Mi"}, Limits: api.Quantities{CPU: "100m", Memory: "64Mi"}}, Probe: &api.ProbeSpec{Startup: &api.HTTPPathProbe{Path: "/"}, Readiness: &api.HTTPPathProbe{Path: "/ready"}}}}
-	if err := actors.provisioner.Create(ctx, app); err != nil {
+	if err := actors.writer.Create(ctx, app); err != nil {
 		t.Fatal(err)
 	}
 	original := app.DeepCopy()

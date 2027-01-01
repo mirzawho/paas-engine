@@ -92,11 +92,14 @@ check:
 	git diff --exit-code -- $(SCHEMA) $(API)/zz_generated.deepcopy.go $(CRDS) config/rbac/role.yaml config/rbac/system/role.yaml
 	$(GO) run $(KUSTOMIZE) build config/crd >/dev/null
 	$(GO) run $(KUSTOMIZE) build config/webhook >/dev/null
+	$(MAKE) -s render-bundle | python3 ../../scripts/release/validate-bundle.py /dev/stdin
+	bash tests/image/fixtures_test.sh
+	$(GO) test -tags=e2e ./tests/e2e -run '^TestReconciliationLog$$' -count=1
 	$(MAKE) test-integration
 
 test-integration:
 	@assets="$$($(GO) run $(ENVTEST) use --index $(INDEX) -p path 1.37.0)" && \
-		KUBEBUILDER_ASSETS="$$assets" $(GO) test ./tests/integration -run '^(TestSchemaSpike|TestApplicationAPI|TestApplicationAdmission|TestApplicationProbeAdmission|TestApplicationControl|TestManager.*|TestNamespaces.*|TestOwnership.*|TestDeployment.*|TestServiceReconcile|TestStatusSubresource|TestStatusConflict)$$' -count=1 -timeout=5m
+		KUBEBUILDER_ASSETS="$$assets" $(GO) test ./tests/integration -run '^(TestSchemaSpike|TestApplicationAPI|TestApplicationAdmission|TestApplicationProbeAdmission|TestApplicationScaling|TestNativeScale|TestKubectlApply|TestManager.*|TestNamespaces.*|TestOwnership.*|TestDeployment.*|TestServiceReconcile|TestStatusSubresource|TestStatusConflict)$$' -count=1 -timeout=8m
 
 # Optional developer binaries live outside the module dependency graph.
 DEV_BIN := $(abspath ../../.tools/bin)

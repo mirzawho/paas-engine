@@ -17,58 +17,101 @@ type drainObservation struct {
 	complete       bool
 	active         bool
 	targetObserved bool
+	replicas       *int32
 }
 
-// A selector alone can miss a descendant whose labels changed. Read the
-// project namespace and follow controller UIDs, treating matching labels
-// with an incomplete ownership chain as uncertainty.
-func (r *ApplicationReconciler) observeDrain(ctx context.Context, app *api.Application, deployment *appsv1.Deployment) (drainObservation, error) {
-	var out drainObservation
+type workloadInventory struct {
+	sets     map[types.UID]*appsv1.ReplicaSet
+	pods     []*corev1.Pod
+	replicas *int32
+}
+
+// Read the namespace rather than relying on selectors that can miss a
+// descendant with changed labels. Require a complete controller UID chain
+// before publishing a count, including when the Deployment is absent.
+func (r *ApplicationReconciler) observeWorkload(ctx context.Context, app *api.Application, deployment *appsv1.Deployment) (workloadInventory, error) {
+	inventory := workloadInventory{sets: make(map[types.UID]*appsv1.ReplicaSet)}
 	if deployment != nil {
 		if err := VerifyOwned(deployment, app); err != nil {
-			return out, err
+			return inventory, err
 		}
 		if deployment.DeletionTimestamp != nil {
-			return out, errDeletingDeployment
+			return inventory, errDeletingDeployment
 		}
 		if deployment.UID == "" {
-			return out, errTargetChanged
-		}
-		if replicaCount(deployment.Spec.Replicas) != 0 || deployment.Status.Replicas != 0 ||
-			deployment.Status.ReadyReplicas != 0 || deployment.Status.AvailableReplicas != 0 || deployment.Status.UpdatedReplicas != 0 {
-			out.active = true
-			return out, nil
-		}
-		if deployment.Status.ObservedGeneration < deployment.Generation ||
-			(deployment.Status.TerminatingReplicas != nil && *deployment.Status.TerminatingReplicas != 0) {
-			return out, nil
+			return inventory, errTargetChanged
 		}
 	}
-
 	var sets appsv1.ReplicaSetList
 	if err := r.Reader.List(ctx, &sets, client.InNamespace(app.Namespace)); err != nil {
-		return out, errors.New("cannot verify ReplicaSet drain")
+		return inventory, errors.New("cannot verify workload ReplicaSets")
 	}
-	owned := make(map[types.UID]string)
 	for i := range sets.Items {
 		rs := &sets.Items[i]
 		owner := metav1.GetControllerOf(rs)
 		if deployment == nil || owner == nil || owner.UID != deployment.UID {
 			if rs.Labels[applicationUIDLabel] == string(app.UID) {
-				return out, conflict(rs, "ControllerMismatch")
+				return inventory, conflict(rs, "ControllerMismatch")
 			}
 			continue
 		}
 		if !isControllerOwner(owner, appsv1.SchemeGroupVersion.String(), "Deployment", deployment.Name, deployment.UID) || rs.UID == "" {
-			return out, conflict(rs, "ControllerMismatch")
+			return inventory, conflict(rs, "ControllerMismatch")
 		}
-		owned[rs.UID] = rs.Name
-		if replicaCount(rs.Spec.Replicas) != 0 || rs.Status.Replicas != 0 || rs.Status.ReadyReplicas != 0 ||
-			rs.Status.AvailableReplicas != 0 || rs.Status.FullyLabeledReplicas != 0 {
+		inventory.sets[rs.UID] = rs
+	}
+	var pods corev1.PodList
+	if err := r.Reader.List(ctx, &pods, client.InNamespace(app.Namespace)); err != nil {
+		return inventory, errors.New("cannot verify workload Pods")
+	}
+	var count int32
+	for i := range pods.Items {
+		pod := &pods.Items[i]
+		owner := metav1.GetControllerOf(pod)
+		var rs *appsv1.ReplicaSet
+		if owner != nil {
+			rs = inventory.sets[owner.UID]
+		}
+		if rs == nil && pod.Labels[applicationUIDLabel] != string(app.UID) {
+			continue
+		}
+		if rs == nil || !isControllerOwner(owner, appsv1.SchemeGroupVersion.String(), "ReplicaSet", rs.Name, rs.UID) || pod.UID == "" {
+			return inventory, conflict(pod, "ControllerMismatch")
+		}
+		inventory.pods = append(inventory.pods, pod)
+		if pod.DeletionTimestamp == nil && pod.Status.Phase != corev1.PodSucceeded && pod.Status.Phase != corev1.PodFailed {
+			count++
+		}
+	}
+	inventory.replicas = &count
+	return inventory, nil
+}
+
+func (r *ApplicationReconciler) observeDrain(ctx context.Context, app *api.Application, deployment *appsv1.Deployment) (drainObservation, error) {
+	inventory, err := r.observeWorkload(ctx, app, deployment)
+	if err != nil {
+		return drainObservation{}, err
+	}
+	out := drainObservation{replicas: inventory.replicas, active: len(inventory.pods) > 0}
+	if deployment != nil {
+		if replicaCount(deployment.Spec.Replicas) != 0 || deployment.Status.Replicas != 0 ||
+			deployment.Status.ReadyReplicas != 0 || deployment.Status.AvailableReplicas != 0 || deployment.Status.UpdatedReplicas != 0 ||
+			(deployment.Status.TerminatingReplicas != nil && *deployment.Status.TerminatingReplicas != 0) {
 			out.active = true
 			return out, nil
 		}
-		if rs.Status.ObservedGeneration < rs.Generation || (rs.Status.TerminatingReplicas != nil && *rs.Status.TerminatingReplicas != 0) {
+		if deployment.Status.ObservedGeneration < deployment.Generation {
+			return out, nil
+		}
+	}
+	for _, rs := range inventory.sets {
+		if replicaCount(rs.Spec.Replicas) != 0 || rs.Status.Replicas != 0 || rs.Status.ReadyReplicas != 0 ||
+			rs.Status.AvailableReplicas != 0 || rs.Status.FullyLabeledReplicas != 0 ||
+			(rs.Status.TerminatingReplicas != nil && *rs.Status.TerminatingReplicas != 0) {
+			out.active = true
+			return out, nil
+		}
+		if rs.Status.ObservedGeneration < rs.Generation {
 			return out, nil
 		}
 		if sameDeploymentTemplate(&rs.Spec.Template, &deployment.Spec.Template) {
@@ -78,30 +121,7 @@ func (r *ApplicationReconciler) observeDrain(ctx context.Context, app *api.Appli
 			out.targetObserved = rs.DeletionTimestamp == nil
 		}
 	}
-
-	var pods corev1.PodList
-	if err := r.Reader.List(ctx, &pods, client.InNamespace(app.Namespace)); err != nil {
-		return out, errors.New("cannot verify Pod drain")
-	}
-	for i := range pods.Items {
-		pod := &pods.Items[i]
-		owner := metav1.GetControllerOf(pod)
-		name, found := "", false
-		if owner != nil {
-			name, found = owned[owner.UID]
-		}
-		if !found && pod.Labels[applicationUIDLabel] != string(app.UID) {
-			continue
-		}
-		if !found || !isControllerOwner(owner, appsv1.SchemeGroupVersion.String(), "ReplicaSet", name, owner.UID) {
-			return out, conflict(pod, "ControllerMismatch")
-		}
-		// Even a terminal or terminating Pod blocks a completed drain.
-		out.active = pod.DeletionTimestamp == nil && pod.Status.Phase != corev1.PodUnknown &&
-			pod.Status.Phase != corev1.PodSucceeded && pod.Status.Phase != corev1.PodFailed
-		return out, nil
-	}
-	out.complete = true
+	out.complete = !out.active
 	return out, nil
 }
 
@@ -114,6 +134,7 @@ func (r *ApplicationReconciler) observeStoppedTarget(ctx context.Context, app *a
 	err = r.Reader.Get(ctx, client.ObjectKey{Namespace: app.Namespace, Name: name}, &dep)
 	if apierrors.IsNotFound(err) {
 		in.drain, err = r.observeDrain(ctx, app, nil)
+		in.replicas = in.drain.replicas
 		return err
 	}
 	if err != nil {
@@ -121,5 +142,6 @@ func (r *ApplicationReconciler) observeStoppedTarget(ctx context.Context, app *a
 	}
 	in.deploymentUID, in.deploymentGeneration = dep.UID, dep.Generation
 	in.drain, err = r.observeDrain(ctx, app, &dep)
+	in.replicas = in.drain.replicas
 	return err
 }

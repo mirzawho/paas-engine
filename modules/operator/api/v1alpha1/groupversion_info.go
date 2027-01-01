@@ -16,7 +16,7 @@ var (
 )
 
 func addKnownTypes(s *runtime.Scheme) error {
-	s.AddKnownTypes(GroupVersion, &Application{}, &ApplicationList{}, &ApplicationControl{}, &ApplicationControlList{})
+	s.AddKnownTypes(GroupVersion, &Application{}, &ApplicationList{})
 	metav1.AddToGroupVersion(s, GroupVersion)
 	return nil
 }

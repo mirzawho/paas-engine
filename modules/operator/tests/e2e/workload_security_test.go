@@ -5,25 +5,20 @@ package e2e
 import (
 	"context"
 	"fmt"
-	"os"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
-	api "github.com/mirzawho/paas-engine/modules/operator/api/v1alpha1"
 	operator "github.com/mirzawho/paas-engine/modules/operator/internal/controller"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
-	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
-	"k8s.io/client-go/tools/clientcmd"
 )
 
 func assertWorkloadSecurity(t *testing.T, p corev1.PodSpec) {
@@ -69,25 +64,15 @@ func TestWorkloadTokenNotMounted(t *testing.T) {
 func checkNginxProfile(t *testing.T, variant, image string) {
 	t.Helper()
 	deploymentFixture(t)
-	admin, _, denied, provision := clients(t)
-	loading := clientcmd.NewDefaultClientConfigLoadingRules()
-	loading.ExplicitPath = os.Getenv("KUBECONFIG")
-	cfg, err := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(loading, &clientcmd.ConfigOverrides{CurrentContext: os.Getenv("TEST_CONTEXT")}).ClientConfig()
-	if err != nil {
-		t.Fatal("load fixture configuration")
-	}
-	writer, err := dynamic.NewForConfig(actorConfig(t, cfg, "configuration-writers"))
-	if err != nil {
-		t.Fatal("create writer client")
-	}
+	admin, _, denied, writer := clients(t)
 	ctx := t.Context()
 	name := "security-" + variant
-	obj := &unstructured.Unstructured{Object: map[string]any{"apiVersion": api.GroupVersion.String(), "kind": "Application", "metadata": map[string]any{"name": name, "namespace": "project-demo"}, "spec": map[string]any{"image": image, "port": int64(80), "resources": map[string]any{"requests": map[string]any{"cpu": "100m", "memory": "64Mi"}, "limits": map[string]any{"cpu": "250m", "memory": "128Mi"}}}}}
-	app, err := provision.Resource(apps).Namespace("project-demo").Create(ctx, obj, metav1.CreateOptions{})
+	obj := applicationManifest(name, "project-demo", map[string]any{"image": image, "port": int64(80)})
+	app, err := writer.Resource(apps).Namespace("project-demo").Create(ctx, obj, metav1.CreateOptions{})
 	if err != nil {
 		t.Fatal("create Application:", err)
 	}
-	// The installed Operator identity can reconcile but cannot provision
+	// The installed Operator identity can reconcile but cannot create
 	// or change Application configuration. Use the same valid inputs.
 	unauthorized := denied.Resource(apps).Namespace(app.GetNamespace())
 	create := obj.DeepCopy()
@@ -103,11 +88,6 @@ func checkNginxProfile(t *testing.T, variant, image string) {
 		t.Fatal("unauthorized update was not forbidden")
 	}
 	t.Log("Application creation and update denied to installed Operator identity")
-	controls := schema.GroupVersionResource{Group: apps.Group, Version: apps.Version, Resource: "applicationcontrols"}
-	control := &unstructured.Unstructured{Object: map[string]any{"apiVersion": api.GroupVersion.String(), "kind": "ApplicationControl", "metadata": map[string]any{"name": api.ControlName(app.GetUID()), "namespace": systemNS}, "spec": map[string]any{"applicationRef": map[string]any{"name": name, "namespace": "project-demo", "uid": string(app.GetUID())}, "intent": "running"}}}
-	if _, err = provision.Resource(controls).Namespace(systemNS).Create(ctx, control, metav1.CreateOptions{}); err != nil {
-		t.Fatal("create control:", err)
-	}
 	depName, err := operator.ResourceName(name, "deployment")
 	if err != nil {
 		t.Fatal(err)

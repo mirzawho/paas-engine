@@ -33,7 +33,7 @@ type Spec struct {
 	// +nullable
 	Domain *string `json:"domain,omitempty"`
 	// +optional
-	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Minimum=0
 	// +nullable
 	Replicas *int32 `json:"replicas,omitempty"`
 	// +optional

@@ -2,13 +2,13 @@ package v1alpha1
 
 import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 )
 
-// Application describes a single workload. Lifecycle intent belongs to ApplicationControl.
+// Application describes a single workload. Zero replicas requests a stop.
 // +kubebuilder:object:root=true
 // +kubebuilder:resource:scope=Namespaced
 // +kubebuilder:subresource:status
+// +kubebuilder:subresource:scale:specpath=.spec.replicas,statuspath=.status.replicas
 // +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
 // +kubebuilder:printcolumn:name="Image",type=string,JSONPath=`.spec.image`
 // +kubebuilder:pruning:PreserveUnknownFields
@@ -33,10 +33,11 @@ type ApplicationSpec struct {
 	// +kubebuilder:validation:MinLength=1
 	Image     string    `json:"image"`
 	Resources Resources `json:"resources"`
-	// Replicas is the requested running count. Omission selects one replica.
+	// Replicas is the desired count. Omission selects one replica.
 	// +optional
 	// +nullable
-	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:default=1
+	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:validation:Maximum=2147483647
 	Replicas *int32 `json:"replicas,omitempty"`
 	// +optional
@@ -83,19 +84,12 @@ type ApplicationStatus struct {
 	// ObservedGeneration identifies the Application spec revision assessed by the Operator.
 	// +kubebuilder:validation:Minimum=0
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
-	// ObservedControl identifies the current protected control revision assessed with the Application.
+	// Replicas counts observed non-terminating Pods across owned revisions.
+	// It is absent when the workload inventory cannot be verified.
 	// +optional
-	ObservedControl *ControlObservation `json:"observedControl,omitempty"`
+	// +kubebuilder:validation:Minimum=0
+	Replicas *int32 `json:"replicas,omitempty"`
 	// +listType=map
 	// +listMapKey=type
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
-}
-
-// ControlObservation identifies the control revision assessed with the Application.
-type ControlObservation struct {
-	// +kubebuilder:validation:Type=string
-	// +kubebuilder:validation:MinLength=1
-	UID types.UID `json:"uid"`
-	// +kubebuilder:validation:Minimum=0
-	Generation int64 `json:"generation"`
 }

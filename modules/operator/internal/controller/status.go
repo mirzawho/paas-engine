@@ -13,6 +13,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apiMeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -35,14 +36,9 @@ type assessmentInput struct {
 	applicationUID        types.UID
 	applicationGeneration int64
 
-	controlPresent    bool
-	controlValid      bool
-	controlUID        types.UID
-	controlGeneration int64
-	controlIntent     api.Intent
-	controlUnreadable bool
-	drain             drainObservation
-	drainFailure      string
+	replicas     *int32
+	drain        drainObservation
+	drainFailure string
 
 	desiredReplicas int32
 
@@ -80,16 +76,8 @@ func assessApplicationReady(in assessmentInput) assessmentResult {
 	var message string
 
 	switch {
-	case in.controlUnreadable:
-		reason = dependencyReason
-		message = "The protected control could not be read. Verify access before activating or scaling this workload."
-	case !in.controlPresent:
-		message = fmt.Sprintf("Application %s/%s is waiting for its protected control; verify provisioning and the Application UID binding.", in.applicationNamespace, in.applicationName)
-	case !in.controlValid:
-		reason = ownershipReason
-		message = fmt.Sprintf("Application %s/%s has no valid current control binding; verify the protected control identity and intent.", in.applicationNamespace, in.applicationName)
-	case in.controlIntent != api.IntentRunning:
-		message = fmt.Sprintf("Application %s/%s is not ready because the current control does not request running intent.", in.applicationNamespace, in.applicationName)
+	case in.desiredReplicas == 0:
+		message = "The requested replica count is zero."
 		if in.failureReason != "" {
 			reason = in.failureReason
 			message = "A managed resource could not be reconciled. Check the owned Deployment and Service separately from termination."
@@ -98,7 +86,7 @@ func assessApplicationReady(in assessmentInput) assessmentResult {
 		reason = in.failureReason
 		message = fmt.Sprintf("Application %s/%s could not reconcile its current workload; inspect the owned Deployment and required Service.", in.applicationNamespace, in.applicationName)
 	case !in.deploymentPresent:
-		message = fmt.Sprintf("Deployment %s/%s is not present yet; inspect reconciliation and the current Application control.", in.applicationNamespace, in.deploymentName)
+		message = fmt.Sprintf("Deployment %s/%s is not present yet; inspect reconciliation and the current Application.", in.applicationNamespace, in.deploymentName)
 	case !in.deploymentOwned:
 		reason = ownershipReason
 		message = fmt.Sprintf("Deployment %s/%s has a conflicting controller owner; inspect its owner reference before retrying.", in.applicationNamespace, in.deploymentName)
@@ -132,20 +120,18 @@ func assessApplicationReady(in assessmentInput) assessmentResult {
 	}}
 }
 
-// Stopped is independent of routing and readiness. A newer running command
-// invalidates a prior stop even when the Application generation is unchanged.
+// Stopped is independent of routing and readiness. A positive count
+// supersedes a prior stop even when the workload is still draining.
 func assessStopped(in assessmentInput, ready metav1.ConditionStatus) metav1.Condition {
 	condition := metav1.Condition{Type: stoppedConditionType, ObservedGeneration: in.applicationGeneration,
-		Status: metav1.ConditionUnknown, Reason: "ControlUnavailable", Message: "Verify the current protected control before confirming termination."}
+		Status: metav1.ConditionUnknown}
 	switch {
-	case !in.controlValid:
-		return condition
-	case in.controlIntent == api.IntentRunning:
+	case in.desiredReplicas > 0:
 		condition.Status, condition.Reason = metav1.ConditionFalse, "Starting"
-		condition.Message = "Running intent is current. Awaiting the requested workload."
+		condition.Message = "A positive replica count is requested. Awaiting the requested workload."
 		if ready == metav1.ConditionTrue || in.availableReplicas > 0 {
 			condition.Reason = "Running"
-			condition.Message = "Running intent is current and workload capacity is available."
+			condition.Message = "A positive replica count is requested and workload capacity is available."
 		}
 	case in.drainFailure != "":
 		condition.Reason = in.drainFailure
@@ -181,37 +167,28 @@ func deploymentDeadlineExceeded(conditions []appsv1.DeploymentCondition) bool {
 	return false
 }
 
-func (r *ApplicationReconciler) observeApplication(ctx context.Context, app *api.Application, control *api.ApplicationControl, controlPresent, controlValid bool, operationErr error) (ctrl.Result, error) {
+func (r *ApplicationReconciler) observeApplication(ctx context.Context, app *api.Application, operationErr error) (ctrl.Result, error) {
 	in := assessmentInput{
 		applicationNamespace: app.Namespace, applicationName: app.Name, applicationUID: app.UID,
-		applicationGeneration: app.Generation, controlPresent: controlPresent, controlValid: controlValid,
+		applicationGeneration: app.Generation, desiredReplicas: replicaCount(app.Spec.Replicas),
+		readinessProbeSet: app.Spec.Probe != nil && app.Spec.Probe.Readiness != nil,
 	}
-	if controlPresent && control != nil {
-		in.controlUID = control.UID
-		in.controlGeneration = control.Generation
-		in.controlIntent = control.Spec.Intent
+	var err error
+	if in.desiredReplicas == 0 {
+		err = r.observeStoppedTarget(ctx, app, &in)
+		if err != nil {
+			in.drainFailure = statusFailureReason(err)
+		}
+	} else {
+		err = r.observeRunningTarget(ctx, app, &in)
 	}
-	in.desiredReplicas = replicaCount(app.Spec.Replicas)
-	in.controlUnreadable = !controlPresent && operationErr != nil
-	in.readinessProbeSet = app.Spec.Probe != nil && app.Spec.Probe.Readiness != nil
-
+	if errors.Is(err, errTargetChanged) {
+		return ctrl.Result{RequeueAfter: time.Second}, nil
+	}
 	if operationErr != nil {
 		in.failureReason = statusFailureReason(operationErr)
-	}
-	if controlValid && control.Spec.Intent == api.IntentStopped {
-		if err := r.observeStoppedTarget(ctx, app, &in); err != nil {
-			in.drainFailure = statusFailureReason(err)
-			if operationErr == nil {
-				operationErr = err
-			}
-		}
-	} else if controlValid && operationErr == nil {
-		if err := r.observeRunningTarget(ctx, app, &in); err != nil {
-			if errors.Is(err, errTargetChanged) {
-				return ctrl.Result{RequeueAfter: time.Second}, nil
-			}
-			in.failureReason = statusFailureReason(err)
-		}
+	} else if err != nil {
+		in.failureReason = statusFailureReason(err)
 	}
 
 	result := assessApplicationReady(in)
@@ -225,7 +202,7 @@ func (r *ApplicationReconciler) observeApplication(ctx context.Context, app *api
 	}
 	// A Pod can disappear after the last Deployment event. While a drain or
 	// start is pending, recheck descendants even if no watch event arrives.
-	if controlValid && result.stopped.Status != metav1.ConditionTrue && result.condition.Status != metav1.ConditionTrue {
+	if result.stopped.Status != metav1.ConditionTrue && result.condition.Status != metav1.ConditionTrue {
 		return ctrl.Result{RequeueAfter: 2 * time.Second}, nil
 	}
 	return ctrl.Result{}, nil
@@ -254,6 +231,11 @@ func (r *ApplicationReconciler) observeRunningTarget(ctx context.Context, app *a
 	in.serviceRequired = app.Spec.Port != nil
 	var deployment appsv1.Deployment
 	if err := r.Reader.Get(ctx, client.ObjectKeyFromObject(desired), &deployment); apierrors.IsNotFound(err) {
+		inventory, err := r.observeWorkload(ctx, app, nil)
+		in.replicas = inventory.replicas
+		if err != nil {
+			return err
+		}
 		in.serviceConverged, err = r.observeService(ctx, app)
 		return err
 	} else if err != nil {
@@ -278,15 +260,13 @@ func (r *ApplicationReconciler) observeRunningTarget(ctx context.Context, app *a
 		return err
 	}
 	in.deploymentOwned = true
-	if err := verifyWorkloadProfile(&deployment); err != nil {
-		return err
-	}
 	in.deploymentSpecMatches = matchesDeploymentTarget(&deployment, desired)
 
 	in.rolloutComplete = false
 	in.workloadObstacle = ""
-	if in.deploymentSpecMatches && in.deploymentObservedGeneration >= in.deploymentGeneration {
-		in.rolloutComplete, in.workloadObstacle, err = r.observeDeploymentRollout(ctx, app, &deployment, in.desiredReplicas)
+	in.rolloutComplete, in.workloadObstacle, err = r.observeDeploymentRollout(ctx, app, &deployment, in)
+	if err == nil {
+		err = verifyWorkloadProfile(&deployment)
 	}
 	if err != nil {
 		return err
@@ -355,7 +335,13 @@ func (r *ApplicationReconciler) observeService(ctx context.Context, app *api.App
 		equality.Semantic.DeepEqual(projected.Spec.Ports, current.Spec.Ports), nil
 }
 
-func (r *ApplicationReconciler) observeDeploymentRollout(ctx context.Context, app *api.Application, deployment *appsv1.Deployment, desiredReplicas int32) (bool, string, error) {
+func (r *ApplicationReconciler) observeDeploymentRollout(ctx context.Context, app *api.Application, deployment *appsv1.Deployment, in *assessmentInput) (bool, string, error) {
+	inventory, err := r.observeWorkload(ctx, app, deployment)
+	in.replicas = inventory.replicas
+	if err != nil {
+		return false, "", err
+	}
+	desiredReplicas := in.desiredReplicas
 	if deployment.Spec.Selector == nil {
 		return false, "", conflict(deployment, "SelectorMissing")
 	}
@@ -363,23 +349,12 @@ func (r *ApplicationReconciler) observeDeploymentRollout(ctx context.Context, ap
 	if err != nil || selector == nil || selector.Empty() {
 		return false, "", conflict(deployment, "SelectorInvalid")
 	}
-	var replicaSets appsv1.ReplicaSetList
-	if err := r.Reader.List(ctx, &replicaSets, client.InNamespace(app.Namespace), client.MatchingLabelsSelector{Selector: selector}); err != nil {
-		return false, "", fmt.Errorf("list current ReplicaSets: %w", err)
-	}
-	owned := make(map[types.UID]*appsv1.ReplicaSet, len(replicaSets.Items))
 	var target *appsv1.ReplicaSet
 	complete := true
-	for i := range replicaSets.Items {
-		replicaSet := &replicaSets.Items[i]
-		owner := metav1.GetControllerOf(replicaSet)
-		if !isControllerOwner(owner, appsv1.SchemeGroupVersion.String(), "Deployment", deployment.Name, deployment.UID) {
-			return false, "", conflict(replicaSet, "ControllerMismatch")
+	for _, replicaSet := range inventory.sets {
+		if !selector.Matches(labels.Set(replicaSet.Labels)) {
+			return false, "", conflict(replicaSet, "SelectorMismatch")
 		}
-		if replicaSet.UID == "" {
-			return false, "", conflict(replicaSet, "MissingIdentity")
-		}
-		owned[replicaSet.UID] = replicaSet
 		if sameDeploymentTemplate(&replicaSet.Spec.Template, &deployment.Spec.Template) {
 			if target != nil {
 				return false, "", conflict(replicaSet, "MultipleTargetReplicaSets")
@@ -394,27 +369,18 @@ func (r *ApplicationReconciler) observeDeploymentRollout(ctx context.Context, ap
 	}
 	complete = complete && replicaCount(target.Spec.Replicas) == desiredReplicas && target.Status.ObservedGeneration >= target.Generation &&
 		target.Status.Replicas == desiredReplicas && target.Status.ReadyReplicas == desiredReplicas && target.Status.AvailableReplicas == desiredReplicas
-	var pods corev1.PodList
-	if err := r.Reader.List(ctx, &pods, client.InNamespace(app.Namespace), client.MatchingLabelsSelector{Selector: selector}); err != nil {
-		return false, "", fmt.Errorf("list current workload Pods: %w", err)
-	}
 	targetPods := int32(0)
 	obstacle := ""
-	for i := range pods.Items {
-		pod := &pods.Items[i]
+	for _, pod := range inventory.pods {
 		// Retained terminal Pods count toward neither the active rollout
 		// nor the current target's ready replicas.
 		if pod.Status.Phase == corev1.PodFailed || pod.Status.Phase == corev1.PodSucceeded {
 			continue
 		}
-		owner := metav1.GetControllerOf(pod)
-		if owner == nil || owner.Kind != "ReplicaSet" || owner.APIVersion != appsv1.SchemeGroupVersion.String() {
-			return false, "", conflict(pod, "ControllerMismatch")
+		if !selector.Matches(labels.Set(pod.Labels)) {
+			return false, "", conflict(pod, "SelectorMismatch")
 		}
-		replicaSet := owned[owner.UID]
-		if replicaSet == nil || replicaSet.Name != owner.Name {
-			return false, "", conflict(pod, "ControllerMismatch")
-		}
+		replicaSet := inventory.sets[metav1.GetControllerOf(pod).UID]
 		// An old Pod still terminating is outside the Deployment's active
 		// count. A terminating target cannot contribute to availability.
 		if pod.DeletionTimestamp != nil && replicaSet.UID != target.UID {
@@ -498,15 +464,12 @@ func (r *ApplicationReconciler) writeAssessment(ctx context.Context, result asse
 		if statusBeforeConflict != nil && !equality.Semantic.DeepEqual(*statusBeforeConflict, current.Status) {
 			return errTargetChanged
 		}
-		if err := r.assessmentControlCurrent(ctx, &current, result.input); err != nil {
+		if err := r.assessmentCurrent(ctx, &current, result.input); err != nil {
 			return err
 		}
 		base := current.DeepCopy()
 		current.Status.ObservedGeneration = result.input.applicationGeneration
-		current.Status.ObservedControl = nil
-		if result.input.controlPresent && result.input.controlValid {
-			current.Status.ObservedControl = &api.ControlObservation{UID: result.input.controlUID, Generation: result.input.controlGeneration}
-		}
+		current.Status.Replicas = result.input.replicas
 		apiMeta.SetStatusCondition(&current.Status.Conditions, result.condition)
 		apiMeta.SetStatusCondition(&current.Status.Conditions, result.stopped)
 		if equality.Semantic.DeepEqual(base.Status, current.Status) {
@@ -516,7 +479,7 @@ func (r *ApplicationReconciler) writeAssessment(ctx context.Context, result asse
 			if err := r.completionEvidenceCurrent(ctx, &current, result); err != nil {
 				return err
 			}
-			if err := r.assessmentControlCurrent(ctx, &current, result.input); err != nil {
+			if err := r.assessmentCurrent(ctx, &current, result.input); err != nil {
 				return err
 			}
 		}
@@ -534,7 +497,6 @@ func (r *ApplicationReconciler) writeAssessment(ctx context.Context, result asse
 		}
 		ctrl.LoggerFrom(ctx).Info("application status observed", "namespace", current.Namespace, "application", current.Name,
 			"applicationUID", current.UID, "generation", current.Generation,
-			"controlUID", result.input.controlUID, "controlGeneration", result.input.controlGeneration,
 			"deploymentUID", result.input.deploymentUID, "deploymentGeneration", result.input.deploymentGeneration,
 			"ready", result.condition.Status, "reason", result.condition.Reason,
 			"stopped", result.stopped.Status, "lifecycle", result.stopped.Reason)
@@ -552,7 +514,7 @@ func (r *ApplicationReconciler) assessmentStillCurrent(ctx context.Context, resu
 	if current.UID != result.input.applicationUID || current.Generation != result.input.applicationGeneration || current.DeletionTimestamp != nil {
 		return errTargetChanged
 	}
-	if err := r.assessmentControlCurrent(ctx, &current, result.input); err != nil {
+	if err := r.assessmentCurrent(ctx, &current, result.input); err != nil {
 		return err
 	}
 	return r.completionEvidenceCurrent(ctx, &current, result)
@@ -587,35 +549,8 @@ func (r *ApplicationReconciler) readyEvidenceCurrent(ctx context.Context, app *a
 	return nil
 }
 
-func (r *ApplicationReconciler) assessmentControlCurrent(ctx context.Context, app *api.Application, in assessmentInput) error {
-	var control api.ApplicationControl
-	err := r.Reader.Get(ctx, client.ObjectKey{Namespace: api.SystemNamespace, Name: api.ControlName(app.UID)}, &control)
-	if in.controlUnreadable {
-		if err != nil && !apierrors.IsNotFound(err) {
-			return nil
-		}
-		return errTargetChanged
-	}
-	if !in.controlPresent {
-		if apierrors.IsNotFound(err) {
-			return nil
-		}
-		if err != nil {
-			return fmt.Errorf("verify missing Application control: %w", err)
-		}
-		return errTargetChanged
-	}
-	if apierrors.IsNotFound(err) {
-		return errTargetChanged
-	}
-	if err != nil {
-		return fmt.Errorf("verify current Application control: %w", err)
-	}
-	if control.UID != in.controlUID || control.Generation != in.controlGeneration {
-		return errTargetChanged
-	}
-	currentValid := VerifyControl(&control, app) == nil && (control.Spec.Intent == api.IntentRunning || control.Spec.Intent == api.IntentStopped) && control.DeletionTimestamp == nil
-	if currentValid != in.controlValid || control.Spec.Intent != in.controlIntent {
+func (r *ApplicationReconciler) assessmentCurrent(ctx context.Context, app *api.Application, in assessmentInput) error {
+	if replicaCount(app.Spec.Replicas) != in.desiredReplicas || r.Protected(ctx) != nil {
 		return errTargetChanged
 	}
 	return nil

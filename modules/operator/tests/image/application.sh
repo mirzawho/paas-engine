@@ -1,12 +1,13 @@
-# The standalone journey is for the native-scale target. Only the synthetic
-# test calls it until the runtime cutover. The caller must verify kind first.
+# The caller must verify the disposable kind endpoint and trust before use.
 application_fixture() (
   set -euo pipefail
   local manifest=$1 count live uid attempt
   [[ ${TEST_DISPOSABLE:?} == true && ${TEST_CONTEXT:?} == "kind-image-${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}" ]]
   [[ $TEST_CONTEXT == "${PAAS_RBAC_E2E_CONTEXT:?}" && ${OPERATOR_IMAGE:?} == "${IMAGE:?}" ]]
-  local -a client=(kubectl --kubeconfig "${KUBECONFIG:?}" --context "$TEST_CONTEXT" -n project-demo)
-  [[ $("${client[@]}" get namespace paas-engine-system -o jsonpath='{.metadata.uid}') == "${PAAS_RBAC_FIXTURE_UID:?}" ]]
+  local -a admin=(kubectl --kubeconfig "${KUBECONFIG:?}" --context "$TEST_CONTEXT" -n project-demo)
+  local -a client=("${admin[@]}" --user fixture-writer)
+  local -a scaler=("${admin[@]}" --user fixture-scaler)
+  [[ $("${admin[@]}" get namespace paas-engine-system -o jsonpath='{.metadata.uid}') == "${PAAS_RBAC_FIXTURE_UID:?}" ]]
   kubectl --kubeconfig "$KUBECONFIG" --context "$TEST_CONTEXT" -n paas-engine-system \
     get deployment paas-engine-operator -o json |
     jq -e --arg image "$IMAGE" '.spec.template.spec.containers[0].image == $image' >/dev/null
@@ -34,9 +35,11 @@ application_fixture() (
     return 1
   }
   wait_for_count 1
-  for count in 3 0 1; do
-    "${client[@]}" scale application nginx --replicas="$count"
+  for count in 2 3 0 1; do
+    "${scaler[@]}" scale application nginx --replicas="$count"
     wait_for_count "$count"
   done
   "${client[@]}" delete -f "$manifest"
+  "${client[@]}" wait --for=delete application/nginx --timeout=90s
+  echo 'One Application: apply, get, scale 1→2→3→0→1 and delete verified'
 )

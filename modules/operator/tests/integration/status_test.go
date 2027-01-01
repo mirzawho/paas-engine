@@ -33,7 +33,7 @@ func statusApplication(name string) *api.Application {
 func statusTestClient(t *testing.T) (client.Client, *api.Application) {
 	t.Helper()
 	_, cfg, kube := startAPI(t, "../../config/crd/bases")
-	for _, name := range []string{"project", api.SystemNamespace} {
+	for _, name := range []string{"project", systemNamespace} {
 		if _, err := kube.CoreV1().Namespaces().Create(t.Context(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name}}, metav1.CreateOptions{}); err != nil {
 			t.Fatal(err)
 		}
@@ -63,11 +63,10 @@ func TestStatusSubresource(t *testing.T) {
 	c, app := statusTestClient(t)
 	originalGeneration := app.Generation
 	originalSpec := app.Spec.DeepCopy()
-	// Simulate historical status from an earlier control without granting
-	// a new control or changing the Application generation.
+	// Simulate stale termination evidence for a running request.
 	app.Status.ObservedGeneration = app.Generation
-	app.Status.ObservedControl = &api.ControlObservation{UID: "old", Generation: 3}
-	apiMeta.SetStatusCondition(&app.Status.Conditions, metav1.Condition{Type: "Stopped", Status: metav1.ConditionTrue, ObservedGeneration: app.Generation, Reason: "PreviouslyObserved", Message: "Prior control observation"})
+	app.Status.Replicas = new(int32(3))
+	apiMeta.SetStatusCondition(&app.Status.Conditions, metav1.Condition{Type: "Stopped", Status: metav1.ConditionTrue, ObservedGeneration: app.Generation, Reason: "PreviouslyObserved", Message: "Prior workload observation"})
 	if err := c.Status().Update(t.Context(), app); err != nil {
 		t.Fatal(err)
 	}
@@ -80,14 +79,14 @@ func TestStatusSubresource(t *testing.T) {
 	if err := c.Get(t.Context(), client.ObjectKeyFromObject(app), &observed); err != nil {
 		t.Fatal(err)
 	}
-	if observed.Generation != originalGeneration || observed.Spec != *originalSpec {
+	if observed.Generation != originalGeneration || !equality.Semantic.DeepEqual(observed.Spec, *originalSpec) {
 		t.Fatal("status observation changed the Application spec or generation")
 	}
-	if observed.Status.ObservedGeneration != originalGeneration || observed.Status.ObservedControl != nil {
-		t.Fatal("missing-control status did not record the current Application generation and clear control correlation")
+	if observed.Status.ObservedGeneration != originalGeneration || observed.Status.Replicas == nil || *observed.Status.Replicas != 0 {
+		t.Fatal("status did not record the current Application generation and actual count")
 	}
-	if stopped := apiMeta.FindStatusCondition(observed.Status.Conditions, "Stopped"); stopped == nil || stopped.Status != metav1.ConditionUnknown || stopped.ObservedGeneration != originalGeneration {
-		t.Fatal("a missing control retained stale termination evidence")
+	if stopped := apiMeta.FindStatusCondition(observed.Status.Conditions, "Stopped"); stopped == nil || stopped.Status != metav1.ConditionFalse || stopped.ObservedGeneration != originalGeneration {
+		t.Fatal("positive replicas retained stale termination evidence")
 	}
 	condition := apiMeta.FindStatusCondition(observed.Status.Conditions, "Ready")
 	if condition == nil || condition.Status != metav1.ConditionFalse || condition.Reason != "Progressing" || condition.ObservedGeneration != originalGeneration {
@@ -105,7 +104,7 @@ func TestStatusSubresource(t *testing.T) {
 	}
 	// A previous writer may have left a condition without a correlation.
 	// Even when both shared observation fields stay unchanged, it is stale.
-	apiMeta.SetStatusCondition(&observed.Status.Conditions, metav1.Condition{Type: "Stopped", Status: metav1.ConditionTrue, ObservedGeneration: observed.Generation, Reason: "PreviouslyObserved", Message: "Prior control observation"})
+	apiMeta.SetStatusCondition(&observed.Status.Conditions, metav1.Condition{Type: "Stopped", Status: metav1.ConditionTrue, ObservedGeneration: observed.Generation, Reason: "PreviouslyObserved", Message: "Prior workload observation"})
 	if err := c.Status().Update(t.Context(), &observed); err != nil {
 		t.Fatal(err)
 	}
@@ -116,20 +115,13 @@ func TestStatusSubresource(t *testing.T) {
 		t.Fatal(err)
 	}
 	stopped := apiMeta.FindStatusCondition(observed.Status.Conditions, "Stopped")
-	if observed.Status.ObservedControl != nil || stopped == nil || stopped.Status != metav1.ConditionUnknown || stopped.ObservedGeneration != observed.Generation {
-		t.Fatal("uncorrelated Stopped evidence survived a missing control")
+	if observed.Status.Replicas == nil || *observed.Status.Replicas != 0 || stopped == nil || stopped.Status != metav1.ConditionFalse || stopped.ObservedGeneration != observed.Generation {
+		t.Fatal("stale Stopped evidence survived a positive replica request")
 	}
 }
 
 func TestStatusConflict(t *testing.T) {
 	c, app := statusTestClient(t)
-	control := &api.ApplicationControl{
-		ObjectMeta: metav1.ObjectMeta{Name: api.ControlName(app.UID), Namespace: api.SystemNamespace},
-		Spec:       api.ApplicationControlSpec{ApplicationRef: api.ApplicationReference{Name: app.Name, Namespace: app.Namespace, UID: app.UID}, Intent: api.IntentRunning},
-	}
-	if err := c.Create(t.Context(), control); err != nil {
-		t.Fatal(err)
-	}
 	reconciler := &operator.ApplicationReconciler{Client: c, Reader: c, Protected: func(context.Context) error { return nil }}
 	request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(app)}
 	if _, err := reconciler.Reconcile(t.Context(), request); err != nil {
@@ -193,8 +185,8 @@ func TestStatusConflict(t *testing.T) {
 	if condition := apiMeta.FindStatusCondition(readyApplication.Status.Conditions, "Ready"); condition == nil || condition.Status != metav1.ConditionTrue || condition.ObservedGeneration != readyApplication.Generation {
 		t.Fatal("could not prepare a current Ready assessment for the race")
 	}
-	if readyApplication.Status.ObservedControl == nil || readyApplication.Status.ObservedControl.Generation != control.Generation {
-		t.Fatal("prepared Ready status lacks its control correlation")
+	if readyApplication.Status.Replicas == nil || *readyApplication.Status.Replicas != 1 {
+		t.Fatal("prepared Ready status lacks its observed count")
 	}
 	// Even if Kubernetes counters still look healthy, an out-of-contract
 	// command is not the workload the Application requested.
@@ -234,22 +226,16 @@ func TestStatusConflict(t *testing.T) {
 	if cond := apiMeta.FindStatusCondition(readyApplication.Status.Conditions, "Ready"); cond == nil || cond.Status != metav1.ConditionTrue {
 		t.Fatal("restored target did not recover readiness")
 	}
-	var currentControl api.ApplicationControl
-	if err := c.Get(t.Context(), client.ObjectKeyFromObject(control), &currentControl); err != nil {
-		t.Fatal(err)
+	changed = *readyApplication.DeepCopy()
+	for _, count := range []int32{0, 1} {
+		changed.Spec.Replicas = &count
+		if err := c.Update(t.Context(), &changed); err != nil {
+			t.Fatal(err)
+		}
 	}
-	currentControl.Spec.Intent = api.IntentStopped
-	if err := c.Update(t.Context(), &currentControl); err != nil {
-		t.Fatal(err)
+	if changed.Generation <= readyApplication.Status.ObservedGeneration {
+		t.Fatal("generation did not advance for the status race")
 	}
-	currentControl.Spec.Intent = api.IntentRunning
-	if err := c.Update(t.Context(), &currentControl); err != nil {
-		t.Fatal(err)
-	}
-	if currentControl.Generation <= readyApplication.Status.ObservedControl.Generation {
-		t.Fatal("control revision did not advance for the status race")
-	}
-
 	tracing := &statusSpecRaceClient{Client: c, key: client.ObjectKeyFromObject(app)}
 	reconciler.Client = tracing
 	result, err := reconciler.Reconcile(t.Context(), request)
@@ -264,9 +250,9 @@ func TestStatusConflict(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !equality.Semantic.DeepEqual(current.Status, readyApplication.Status) {
-		t.Fatal("the losing patch changed the previous status or control observation")
+		t.Fatal("the losing patch changed the previous status")
 	}
-	if current.Generation != app.Generation+1 || current.Spec.Image != "nginx:updated" {
+	if current.Generation != changed.Generation+1 || current.Spec.Image != "nginx:updated" {
 		t.Fatal("concurrent spec update was not preserved")
 	}
 	if condition := apiMeta.FindStatusCondition(current.Status.Conditions, "Ready"); condition == nil || condition.ObservedGeneration == current.Generation || current.Status.ObservedGeneration == current.Generation {

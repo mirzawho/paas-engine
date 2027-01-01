@@ -36,8 +36,16 @@ func matchesReconciliation(line string, target *unstructured.Unstructured, messa
 		Namespace        string          `json:"namespace"`
 		Application      string          `json:"application"`
 		Generation       int64           `json:"generation"`
+		ApplicationUID   string          `json:"applicationUID"`
 	}
-	return json.Unmarshal([]byte(line), &record) == nil && record.Msg == message && record.Namespace == target.GetNamespace() && record.Application == target.GetName() && record.Generation == target.GetGeneration()
+	if json.Unmarshal([]byte(line), &record) != nil || record.Msg != message || record.Namespace != target.GetNamespace() ||
+		record.Application != target.GetName() || record.Generation != target.GetGeneration() {
+		return false
+	}
+	if message == "service reconciled" || message == "application status observed" {
+		return record.ApplicationUID == string(target.GetUID())
+	}
+	return true
 }
 
 func TestReconciliationLog(t *testing.T) {
@@ -45,14 +53,20 @@ func TestReconciliationLog(t *testing.T) {
 	target.SetNamespace("project")
 	target.SetName("app")
 	target.SetGeneration(2)
+	target.SetUID("fixture-uid")
 	var buf bytes.Buffer
 	log := zap.New(zap.UseDevMode(false), zap.WriteTo(&buf)).WithValues("Application", map[string]string{"name": "app", "namespace": "project"}, "namespace", "project", "name", "app")
-	log.Info("control missing", "namespace", "project", "application", "app", "generation", int64(2))
-	if !matchesReconciliation(buf.String(), target, "control missing") {
+	log.Info("application status observed", "namespace", "project", "application", "app", "generation", int64(2), "applicationUID", "fixture-uid")
+	if !matchesReconciliation(buf.String(), target, "application status observed") {
 		t.Fatal("could not identify the reconciled Application generation")
 	}
+	target.SetUID("foreign")
+	if matchesReconciliation(buf.String(), target, "application status observed") {
+		t.Fatal("accepted a stale Application UID")
+	}
+	target.SetUID("fixture-uid")
 	target.SetGeneration(3)
-	if matchesReconciliation(buf.String(), target, "control missing") {
+	if matchesReconciliation(buf.String(), target, "application status observed") {
 		t.Fatal("accepted a stale generation")
 	}
 }
