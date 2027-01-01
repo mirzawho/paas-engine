@@ -33,13 +33,13 @@ A separate disposable Kubernetes 1.37.0 API server used a minimal namespaced App
 
 | JSON request | Observed result |
 | --- | --- |
-| Application create or PUT with replicas omitted | Stored one replica. |
-| Application PUT with `replicas: 0` | Stored zero. |
-| Application PUT with `replicas: null` | Rejected. Count and generation stayed unchanged. |
-| Application merge PATCH with `replicas: null` | Removed the field and defaulted to one. |
-| Scale PUT with `spec: {}`, `replicas: null` or `replicas: 0` | Each delivered an `autoscaling/v1` Scale with `spec.replicas` omitted. Each stored zero and advanced generation by one. |
-| Scale merge PATCH with `replicas: null` | Stored zero and advanced generation by one. |
-| Scale PUT with a negative count, fraction, string, boolean or overflow | Rejected. Count and generation stayed unchanged. |
+| Application create or PUT with `.spec.replicas` omitted | Stored one replica. |
+| Application PUT with `.spec.replicas` set to `0` | Stored zero. |
+| Application PUT with `.spec.replicas` set to `null` | Rejected. Count and generation stayed unchanged. |
+| Application merge PATCH with `.spec.replicas` set to `null` | Removed the field and defaulted to one. |
+| Scale PUT with `.spec.replicas` omitted (`{"spec":{}}`), set to `null` (`{"spec":{"replicas":null}}`) or set to `0` (`{"spec":{"replicas":0}}`) | Each delivered an `autoscaling/v1` Scale with the same typed zero and `spec.replicas` omitted in the webhook JSON. Each stored zero and advanced generation by one. |
+| Scale merge PATCH with `{"spec":{"replicas":null}}` | Stored zero and advanced generation by one. |
+| Scale PUT with `.spec.replicas` set to a negative count, fraction, string, boolean or overflow | Rejected. Count and generation stayed unchanged. |
 
 The [Kubernetes 1.37.0 Scale type](https://github.com/kubernetes/kubernetes/blob/v1.37.0/staging/src/k8s.io/api/autoscaling/v1/types.go#L129-L137) uses an `int32` with `omitempty`. The [scale update path](https://github.com/kubernetes/kubernetes/blob/v1.37.0/staging/src/k8s.io/apiextensions-apiserver/pkg/registry/customresource/etcd.go#L286-L338) copies that value into the parent. These observations apply only to the tested requests and server. The synthetic CRD and webhook provide no evidence of the replacement Operator, its RBAC or workload behavior. [#157](https://github.com/mirzawho/paas-engine/issues/157) must repeat the cases against the generated schema and actual admission handler.
 
