@@ -224,13 +224,11 @@ jobs:
           # Selection precedes the immutable snapshot. Once it exists,
           # require the exact reviewed bytes and their matching provenance.
           snapshot=../../scripts/candidates/s02-native
-          if [[ -e $snapshot || -L $snapshot ]]; then
-            cmp dist/install.yaml "$snapshot/install.yaml"
-            jq -e --arg hash "$checksum" --slurpfile selected "$candidate" '
-              .bundle.sha256 == $hash and
-              $selected == [{sourceCommit, imageRepository, indexDigest, buildVersion, workflowRunUrl}]
-            ' "$snapshot/candidate.json" >/dev/null
-          fi
+          cmp dist/install.yaml "$snapshot/install.yaml"
+          jq -e --arg hash "$checksum" --slurpfile selected "$candidate" '
+            .bundle.sha256 == $hash and
+            $selected == [{sourceCommit, imageRepository, indexDigest, buildVersion, workflowRunUrl}]
+          ' "$snapshot/candidate.json" >/dev/null
           printf 'image=%s\nversion=%s\nchecksum=%s\n' "$image" "$version" "$checksum" >> "$GITHUB_OUTPUT"
           printf 'Native bundle %s, image %s, build %s at %s, install.yaml SHA256 %s\n' \
             "$SOURCE" "$image" "$version" "$RUNTIME" "$checksum" | tee -a "$GITHUB_STEP_SUMMARY"
@@ -297,18 +295,14 @@ jobs:
           export S02_BUNDLE_FILE="$RUNNER_TEMP/native/install.yaml"
           printf '%s  %s\n' "$S02_BUNDLE_SHA256" "$S02_BUNDLE_FILE" | sha256sum -c -
           snapshot=../../scripts/candidates/s02-native
-          if [[ -e $snapshot || -L $snapshot ]]; then
-            cmp "$S02_BUNDLE_FILE" "$snapshot/install.yaml"
-          fi
+          cmp "$S02_BUNDLE_FILE" "$snapshot/install.yaml"
           ../../scripts/release/verify-image.sh --image "$IMAGE" --commit "$RUNTIME" --version "$VERSION" |
             tee "$RUNNER_TEMP/verified-image"
-          if [[ -d $snapshot ]]; then
-            for arch in amd64 arm64; do
-              jq -er --arg arch "$arch" '
-                [$arch, .platformDigests["linux/" + $arch], .configDigests["linux/" + $arch]] | join(" ")
-              ' "$snapshot/candidate.json" | grep -Fx -f - "$RUNNER_TEMP/verified-image"
-            done
-          fi
+          for arch in amd64 arm64; do
+            jq -er --arg arch "$arch" '
+              [$arch, .platformDigests["linux/" + $arch], .configDigests["linux/" + $arch]] | join(" ")
+            ' "$snapshot/candidate.json" | grep -Fx -f - "$RUNNER_TEMP/verified-image"
+          done
           fixture=$PWD/tests/image/manager.sh
           git worktree add --detach "$RUNNER_TEMP/runtime" "$RUNTIME"
           cd "$RUNNER_TEMP/runtime/modules/operator"
