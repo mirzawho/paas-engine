@@ -63,7 +63,7 @@ For the full local and CI checks run `make check` at the repository root. See [C
 
 ### Disposable Deployment fixture
 
-The [native image workflow](../../../.github/workflows/operator-image.yml) runs the [manager fixture](../../../modules/operator/tests/image/manager.sh) on a fresh runner. It creates a disposable kind cluster, installs the generated CRD, RBAC, TLS and fail-closed registration, loads the current image and issues short-lived test identities. From modules/operator it runs the following command inside that fixture.
+The [native image workflow](../../../.github/workflows/operator-image.yml) runs the [manager fixture](../../../modules/operator/tests/image/manager.sh) on a fresh runner. It creates a disposable kind cluster, installs the CRDs for the source revision under test, configures RBAC, TLS and fail-closed admission, loads the current image and issues short-lived test identities. The earlier fixture installs two CRDs. The one-CRD fixture is pending [#157](https://github.com/mirzawho/paas-engine/issues/157). From modules/operator it runs the following command inside that fixture.
 
 ```sh
 TEST_CONTEXT="kind-$cluster" TEST_DISPOSABLE=true OPERATOR_IMAGE="$IMAGE" \

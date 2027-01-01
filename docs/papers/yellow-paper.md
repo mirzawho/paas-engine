@@ -119,7 +119,7 @@ The [schema and admission experiment](appendices/adr/0003-schema-and-admission.m
 
 ### Baseline admission installation
 
-Register the [admission handler](../../modules/operator/internal/webhook/application.go) for namespaced `paas.mhmirzaei.ir/v1alpha1` writes. Use `failurePolicy: Fail`, a five-second timeout, no bypass selectors and the reviewed TLS configuration. Kubernetes presents patches as updates. Match the resource, subresource, operation and object kind before decoding.
+The [admission handler](../../modules/operator/internal/webhook/application.go) still implements the earlier policy. [#157](https://github.com/mirzawho/paas-engine/issues/157) must update it for the revised rules below. Register it for namespaced `paas.mhmirzaei.ir/v1alpha1` writes. Use `failurePolicy: Fail`, a five-second timeout, no bypass selectors and the reviewed TLS configuration. Kubernetes presents patches as updates. Match the resource, subresource, operation and object kind before decoding.
 
 | Resource | Operations | Validation |
 | --- | --- | --- |
