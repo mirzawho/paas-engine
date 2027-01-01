@@ -111,6 +111,10 @@ kubectl() {
     "get applications -o json") echo "$inventory" ;;
     "get application nginx -o jsonpath={.metadata.uid}") echo synthetic ;;
     "get application nginx -o json")
+      local poll
+      poll=$(cat "$work/poll")
+      echo "$((poll + 1))" >"$work/poll"
+      if (( poll < 89 )); then export stale=1; fi
       jq -n --argjson count "$(cat "$work/count")" --argjson generation "$(wc -l <"$work/requests")" '
         {metadata:{uid:"synthetic", generation:$generation}, spec:{replicas:$count},
          status:{observedGeneration:($generation - ($ENV.stale // "0" | tonumber)), replicas:$count, conditions:[
@@ -136,11 +140,16 @@ reject env PAAS_RBAC_FIXTURE_UID=wrong bash -ec 'source tests/image/application.
 reject env fixture_image=other bash -ec 'source tests/image/application.sh; application_fixture tests/image/application.yaml'
 reject env 'inventory={"items":[{}]}' bash -ec 'source tests/image/application.sh; application_fixture tests/image/application.yaml'
 test ! -e "$work/requests"
+echo 0 >"$work/poll"
 reject env stale=1 bash -ec 'source tests/image/application.sh; application_fixture tests/image/application.yaml'
+test "$(cat "$work/poll")" -eq 90
 printf '%s\n' "apply -f $manifest" 'get applications' >"$work/expected"
 cmp "$work/expected" "$work/requests"
 rm "$work/requests"
+# The first current observation arrives on the last permitted poll.
+echo 0 >"$work/poll"
 application_fixture "$manifest"
+test "$(cat "$work/poll")" -eq 93
 cat >"$work/expected" <<EOF
 apply -f $manifest
 get applications

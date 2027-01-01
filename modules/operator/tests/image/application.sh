@@ -28,10 +28,10 @@ application_fixture() (
           .status == (if $count == 0 then "False" else "True" end)) and
         any(.status.conditions[]?; .type == "Stopped" and .observedGeneration == $generation and
           .status == (if $count == 0 then "True" else "False" end))
-      ' <<<"$live" >/dev/null; then break; fi
+      ' <<<"$live" >/dev/null; then return 0; fi
       sleep 1
     done
-    test "$attempt" -lt 90
+    return 1
   }
   wait_for_count 1
   for count in 3 0 1; do

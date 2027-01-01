@@ -564,17 +564,19 @@ run_suite "$security_suite" 15m
     echo 'Historical workload: scaling and invalid update preservation passed'
     set_readiness /missing
     verify_lifecycle 1 False False
+    observed_failure=false
     for attempt in {1..60}; do
       failed=$(client get pods -l "paas.mhmirzaei.ir/application-uid=$APP_UID" -o json |
         jq -r '.items[] | select(.spec.containers[0].readinessProbe.httpGet.path=="/missing" and
           .status.containerStatuses[0].ready==false) | .metadata.uid')
       if [[ -n $failed ]] && client get events --field-selector "involvedObject.uid=$failed" -o json |
         jq -e 'any(.items[]; .reason=="Unhealthy" and (.message | ascii_downcase | contains("readiness probe failed")))' >/dev/null; then
+        observed_failure=true
         break
       fi
       sleep 1
     done
-    test "$attempt" -lt 60
+    test "$observed_failure" = true
     set_readiness /
     verify_lifecycle 1 True False
     verify_http
