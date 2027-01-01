@@ -1,12 +1,12 @@
 # ADR 0001: Application contract and operating profile
 
-- **Status:** Accepted for the Operator Alpha. The Yellow Paper defines the contract and distinguishes it from experimental evidence.
+- **Status:** Accepted for the Operator Alpha. The S02 correction of 2027-01-01 supersedes the protected-control and positive-only replica decisions. The Yellow Paper specifies the replacement.
 - **Date:** 2026-12-28
 - **Canonical specification:** [Application API](../../yellow-paper.md).
 
 ## Context
 
-The Application Operator needs a small persisted contract for authorized configuration and protected control. Core owns Projects and their namespaces. Kubernetes enforces the installed policies. The contract must preserve JSON environment semantics, reject invalid requests before storage, avoid secret leakage, and remain implementable as a structural Kubernetes API. Kubernetes is the execution state store. The Operator does not add a Builder, Registry service, database, broker, tenant control plane, or raw Deployment-shaped API.
+The standalone Operator needs a small persisted contract for authorized execution. Kubernetes stores desired and observed state and enforces installed policies. The contract must preserve JSON environment semantics, reject invalid requests before storage, avoid secret leakage and remain implementable as a structural Kubernetes API.
 
 The [Yellow Paper](../../yellow-paper.md#field-table-and-decision-state) defines the fields, values and decision states. This record explains the trade-offs. The [schema and admission experiment](0003-schema-and-admission.md) records the tested representation and limitations.
 
@@ -15,7 +15,7 @@ The [Yellow Paper](../../yellow-paper.md#field-table-and-decision-state) defines
 | Area | Rationale and alternatives | Decision state |
 | --- | --- | --- |
 | [Application shape](../../yellow-paper.md#field-table-and-decision-state) | A single container and independent per-replica requests and limits keep the contract small for users and clients. A generic Pod template would expose an additional workload API. | Accepted |
-| [Deployment and probes](../../yellow-paper.md#deployment-and-rollout) | A small set of rollout choices covers ordinary web and worker workloads. Simple HTTP paths avoid a second port surface. Image tags can change, so a real pull must establish which bytes ran. | Separate management intent, replica bounds and default, strategies, rollout settings, pull policy, port and probe shapes accepted. Registry references and the probe port requirement accepted. Registry validation, probe timing and the separate availability interval are accepted. |
+| [Deployment and probes](../../yellow-paper.md#deployment-and-rollout) | A small set of rollout choices covers ordinary web and worker workloads. Simple HTTP paths avoid a second port surface. Image tags can change, so a real pull must establish which bytes ran. | Native scaling, replica bounds and default, strategies, rollout settings, pull policy, port and probe shapes accepted. Registry references and the probe port requirement accepted. Registry validation, probe timing and the separate availability interval are accepted. |
 | [Environment](../../yellow-paper.md#environment-values-and-precedence) | Preserving presence, number precision and ordering avoids data loss in generic maps and floating-point decoding. Keeping the winner's sensitivity protects shared Secret data. | Ordinary inline values, ordered input and external Secrets required. Shared resolution and winner-only overwrite are accepted. |
 | [Configuration revisions](0002-configuration-revisions.md) | A replacement Pod must receive the configuration selected by its ReplicaSet even after a failed rollout. | Accepted immutable split snapshots and default retention cap of 20. |
 | [Routing and trust](../../yellow-paper.md#routing-tls-and-trust) | Separating HTTP routing from certificate management avoids a mandatory external dependency. Same-namespace references still confer significant authority. | Routing shape, HTTP-only operation and workload restrictions accepted. The trust profile, conflict handling, opt-in TLS, redirects off and explicit issued-Secret cleanup are accepted. |
@@ -24,13 +24,11 @@ The [Yellow Paper](../../yellow-paper.md#field-table-and-decision-state) defines
 
 ## Lifecycle control
 
-**Accepted boundary.** The [Application lifecycle](../../yellow-paper.md#application-lifecycle) separates configuration from administrative control. Keep the requested positive count while stopped. An authorized operation changes the durable intent. Reconciliation alone manages execution.
+**Accepted correction.** The [Application lifecycle](../../yellow-paper.md#application-lifecycle) uses the stored replica count as the sole execution request. A writer can submit one manifest. Kubernetes RBAC governs access to the Application and its scale subresource. The Operator reconciles that request and reports observations. Commercial services decide customer eligibility outside the cluster execution contract.
 
-**Rejected public state.** An earlier design put `spec.state` on the Application. It preserved the requested count and supported a safe drain, but a user who could apply a manifest could reverse an administrative stop. Reapplying a saved running manifest or relying on a default could restart a workload during an unrelated edit. A user-controlled flag or annotation has the same problem. Status is an observation channel. Using it for commands would confuse intent with evidence and couple management writes to controller updates.
+**Superseded decision.** The [original record](https://github.com/mirzawho/paas-engine/blob/dab50685b751a02926def0c9a1fc71be88e78d32d86921aef83a54fd25298030/docs/papers/appendices/adr/0001-application-contract.md#lifecycle-control) kept a positive count and required a separate UID-bound ApplicationControl. A provisioner created both objects. A named management identity changed intent. Configuration edits could never reverse a stop. Missing control blocked activation and growth. Interrupted provisioning required a trusted recovery decision. The two writes and custom group checks made ordinary Kubernetes access insufficient. In the owner’s evaluation, admission rejected a cluster administrator’s plain apply with `writer role required`.
 
-**Trusted provisioning.** A trusted provisioner creates the Application and then an explicitly initialized control for its actual UID. Two writes can be interrupted. Missing control always blocks activation and growth. A trusted recovery decision is required. This avoids an enrollment marker, a claim protocol and extra permission to mutate Application metadata. The Operator observes intent and removes proven orphans with preconditions. No cross-namespace ownership is used.
-
-Restrict management to named records and verify the binding on every request. A permission to patch an object is broader than permission to change just its intent. Admission must reject all other mutations by a management identity. The [administrative procedure](../../../guides/en/administration.md) uses conditional JSON Patch and the [validation matrix](../../yellow-paper.md#required-lifecycle-validation) requires separate API and workload evidence.
+**Rationale.** A Kubernetes user with Application write access can now change replicas, including through apply. A narrow scale grant permits changing the count alone. This removes the need for enrollment, binding, command history and orphan control cleanup. A saved positive count can resume a workload. Users who intend to keep it stopped should specify zero. A public state switch, lifecycle annotation or status command would introduce another source of desired state.
 
 ## Resource and environment compatibility
 
@@ -40,21 +38,21 @@ The removed inline classifier gave a misleading impression of confidentiality ev
 
 ## Replicas and suspension
 
-**Decision.** The [replica contract](../../yellow-paper.md#replicas-and-scaling) requires a positive count and defaults to one. The [admission experiment](0003-schema-and-admission.md#admission) rejected zero. Only the API behavior was tested. Using zero as the public stop signal remains rejected.
+**Decision.** The [replica contract](../../yellow-paper.md#replicas-and-scaling) accepts zero through the maximum signed 32-bit integer and defaults an omitted count to one. A positive count starts execution. The [admission experiment](0003-schema-and-admission.md#admission) rejected zero under the earlier schema. Its findings remain historical.
 
-| Consideration | A — positive replicas alone (earlier design) | B — zero as suspension (rejected) |
+| Consideration | A — positive replicas alone (earlier design) | B — zero as suspension (accepted) |
 | --- | --- | --- |
-| User experience | A valid workload always requests at least one copy. There is no reversible stop operation. | Users can stop a worker or pause spending on application compute without deleting the Application. |
+| User experience | A valid workload always requests at least one copy. There is no reversible stop operation. | Users can stop a worker without deleting the Application. |
 | Kubernetes behavior | Positive scaling uses the ordinary Deployment path. | A zero count scales down the workload. The Operator must distinguish intentional suspension from a failed rollout and wait for Pods to drain. |
 | Configuration and recovery | Resolve inputs for a running target and protect referenced snapshots. | Stop even if a shared source is missing. Defer activation and resolve current sources on resume. A missing dependency can keep the workload stopped. |
 | Security | Running workloads retain their normal network and Secret access. | Stopping Pods removes running consumers after termination. Stored Secrets, routes and permissions remain. Resuming can activate changed shared data. |
-| Operations | A minimum of one reserves compute when scheduled. | No application compute after termination. Retained objects, network infrastructure and certificates can still cost money. A route may have no ready backend. |
+| Operations | A minimum of one reserves compute when scheduled. | Application Pods release scheduled requests after termination. Retained objects, network infrastructure and certificates still use resources. A route may have no ready backend. |
 
-Positive replicas alone avoided a second recovery path but offered no reversible stop. Protected lifecycle control retains the benefit of suspension without losing the requested count. The [required validation](../../yellow-paper.md#required-lifecycle-validation) covers interrupted updates, retained snapshots, endpoint drain and safe resumption.
+The earlier design used a separate control to retain the requested count. Native scale makes the next count explicit. The [required validation](../../yellow-paper.md#required-lifecycle-validation) covers interrupted updates, retained snapshots, endpoint drain and safe resumption.
 
 ### Earlier alternative: zero as suspension
 
-This historical alternative used zero as the requested count. The accepted management boundary reuses the drain and recovery rationale below. The Yellow Paper specifies the active contract. The Kubernetes `spec.paused` flag pauses rollouts while existing Pods can continue running.
+The following historical proposal explains the drain and recovery rationale adopted in S02. The Yellow Paper specifies the active contract. The Kubernetes `spec.paused` flag pauses rollouts while existing Pods can continue running.
 
 | Event | Proposed behavior under alternative B |
 | --- | --- |
@@ -80,7 +78,7 @@ The accepted design must test a start request during drain after a shared input 
 
 ## Execution and accounting
 
-A future commercial component can use the same authorized stop request as an administrator. This keeps policy out of reconciliation. A request can precede actual resource release by a termination grace period or a longer delay. The [billing boundary](../../yellow-paper.md#execution-and-billing-boundary) therefore uses observed completion. Condition timestamps provide evidence for accounting without establishing financial records.
+A future commercial component can submit an authorized scale request through Kubernetes. The [execution boundary](../../yellow-paper.md#execution-and-billing-boundary) keeps policy out of reconciliation. Observed drain can follow the request by a termination grace period or longer. Condition timestamps record observations for external consumers.
 
 ## Deployment and image choices
 
@@ -107,4 +105,4 @@ The accepted [image policy](../../yellow-paper.md#image-pull-policy) follows Kub
 
 ## Consequences
 
-The API table and fixtures share the same defaults and validation rules. The trust model assumes trusted namespace administrators and provides no hostile-tenant isolation.
+The S02 correction requires the live schema and fixtures to adopt the revised defaults and validation rules together. The trust model assumes trusted namespace administrators and provides no hostile-tenant isolation.

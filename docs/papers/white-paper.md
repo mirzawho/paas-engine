@@ -4,47 +4,36 @@
 
 ## Abstract
 
-PaaS Engine lets developers run an existing container image on Kubernetes from a short manifest. Platform teams can control when it runs. The Operator turns those two decisions into Kubernetes resources and reports what happened.
+PaaS Engine Operator is an open-source Kubernetes controller for running existing container images. A user describes the workload in one namespaced Application. Kubernetes stores the request and the Operator reports what happens.
 
-The [evaluation candidate](../guides/en/installation.md) runs one container per replica. It supports resource requests and limits, positive replica counts, optional HTTP probes, an internal Service and protected Stop and Start. See [supported fields](yellow-paper.md#baseline-api-coverage) for this candidate and the [Alpha specification](yellow-paper.md) for the wider design.
+The [accepted S02 correction](yellow-paper.md#baseline-api-coverage) uses ordinary Kubernetes access and native scaling. The replacement evaluation candidate is pending. The [earlier evaluation](appendices/releases.md#fixed-evaluation-snapshot) required a separate control and custom writer groups.
 
 ## The deployment problem
 
 A developer can change a container image in seconds. Finding out whether Kubernetes actually rolled out that image takes longer. The earlier Pods may still be serving traffic while the new ones fail to start. A successful write to the API server tells the developer very little about that outcome.
 
-An administrator faces a different problem. If an administrator has stopped a workload, a routine configuration change should leave it stopped. Putting a start switch in the same manifest as the image would let a configuration writer undo that decision.
-
 ## Motivation and objectives
 
-Give the developer a small description of what should run and the administrator a separate way to control execution. Make the outcome visible using the same Kubernetes tools that both already use. A team should be able to trace a failed rollout back to a particular request and recover by correcting it.
+Give developers one manifest for the image, resources and replica count. Let administrators use Kubernetes permissions to decide who can change it. Make progress and failure visible through the same tools that submitted the request.
 
 ## Design principles
 
 - **Use the cluster’s own mechanisms.** Kubernetes stores the desired state, schedules Pods and manages Deployment rollouts. The Operator checks ownership and reconciles the resources it manages.
-- **Keep intent durable.** A restart must preserve the latest configuration and the protected decision to run or stop.
+- **Keep intent durable.** After a restart, read the current Application and its owned resources from Kubernetes.
 - **Report the current target.** An old healthy Pod cannot prove that an update succeeded. A stop request cannot prove that termination finished.
-- **Keep authority explicit.** A configuration change cannot start a stopped workload. The Operator never makes commercial decisions.
+- **Keep authority explicit.** A writer who can update the Application can change the count. A narrower grant can allow scaling alone.
 
 ## System architecture
 
-A **Project** occupies one Kubernetes namespace. A trusted administrator prepares that namespace and grants access. Several Applications can share it. The Operator watches Applications across provisioned namespaces. It never creates, renames or deletes the namespaces. Names can repeat across namespaces.
+A trusted administrator prepares a namespace and grants access. Several Applications can share it. The Operator watches existing and new namespaces and leaves their lifecycle to the cluster administrator. Names can repeat across namespaces.
 
-An **Application** describes what to run. A trusted provisioner creates it and binds an **ApplicationControl** in the Operator namespace to the Application’s namespace, name and Kubernetes UID (unique identifier). Even a replacement with the same name needs its own control. The control records whether this instance may run. A manifest alone cannot start it.
+The API server authenticates the caller, checks Kubernetes permissions and sends covered writes to a validating webhook. The Operator compares the stored Application with its owned resources. This repeated process is **reconciliation**. Kubernetes rolls out Pods and routes internal traffic. The Operator reports observed replicas and conditions on the Application.
 
-![Application and ApplicationControl enter the Kubernetes API. The Operator reconciles the Deployment and optional Service, observes Kubernetes and reports status.](../diagrams/reconciliation.svg)
-
-The API server checks permissions and calls the admission webhook. The Operator reads both records and compares the authorized request with the resources it owns. This repeated process is **reconciliation**. Kubernetes rolls out the Pods and routes internal traffic. The Operator observes progress and writes the result to Application status.
-
-- **Trusted platform administrator** · Prepare the namespace, choose policy and grant scoped access.
-- **Trusted provisioner** · Create the Application and its control.
-- **Configuration writer** · Change permitted fields such as the image or replica count.
-- **Authorized management identity** · Request Start or Stop on a named control.
-
-Core is planned to own Projects, customer authentication, business authorization, namespace provisioning and secret provisioning. Until then, a trusted administrator handles provisioning. The Operator can reconcile stored intent without a live connection to Core. See the [resource ownership matrix](yellow-paper.md#component-and-resource-ownership).
+The Operator works independently of Core, Builder and Registry. A platform can use Core to manage Projects and submit authorized requests through Kubernetes. See the [resource ownership matrix](yellow-paper.md#component-and-resource-ownership).
 
 ## Kubernetes execution model
 
-In the baseline, a running Application produces a Deployment. Each replica runs one container. Requests reserve capacity for scheduling. Limits constrain consumption. A worker can omit the port. A web application can declare a port and receive a ClusterIP Service for traffic inside the cluster. The Service provides no public route or network isolation guarantee.
+In the S02 design, an Application with a positive count produces a Deployment. Each replica runs one container. Requests reserve capacity for scheduling. Limits constrain consumption. A worker can omit the port. A web application can declare a port and receive a ClusterIP Service for traffic inside the cluster. The Service provides no public route or network isolation guarantee.
 
 Kubernetes uses a rolling update for changes to the Pod template. Scaling alone changes the number of replicas. Optional startup and readiness probes check HTTP paths on the declared port. Without an application readiness probe, a ready Deployment alone cannot establish HTTP health.
 
@@ -52,32 +41,28 @@ The Alpha design also covers replacement updates, private registry references, e
 
 ## Starting and stopping an Application
 
-An authorized management identity can stop an unhealthy workload. The control records the authorized request. An existing workload drains before the Operator reports Stopped.
+The [one-manifest example](yellow-paper.md#examples) shows how to apply, inspect, scale and delete an Application. Omitting replicas on creation requests one copy. Scaling to zero requests a stop, even during an unhealthy rollout. A positive count requests execution. Each start specifies its count.
 
-![An authorized Stop leads to drain and observed termination. A later Start checks the latest target at zero before restoring capacity.](../diagrams/lifecycle.svg)
+The Operator keeps the existing Deployment and required Service. It scales the Deployment to zero, checks all owned ReplicaSets and waits for every owned Pod, including terminating Pods, to disappear. Only then can it report Stopped for the current generation. An Application created at zero starts no Pods. Temporary Pod data can disappear. Kubernetes observations cannot guarantee physical process exit on an unreachable node.
 
-A missing or invalid control blocks activation and growth. The Operator leaves existing capacity in place while the administrator checks the last authorized decision.
-
-When that identity requests Stop, the Operator scales an existing owned Deployment to zero even if the application is unhealthy. It checks the Deployment and owned ReplicaSets and waits until all owned Pods, including terminating ones, are gone before reporting Stopped. An initially stopped Application creates no workload. The requested replica count and configuration remain. A required Service keeps its identity. Temporary Pod data can disappear. Kubernetes observations cannot guarantee physical process exit on an unreachable node.
-
-An author can change the image or resources while stopped. On first Start, the Operator verifies absence and creates the workload. After an applied stop, it verifies the latest target at zero before restoring the requested count. Readiness refers to both the current Application generation and the control UID and generation. See the [administration guide](../guides/en/administration.md) for the procedure.
+An author can change the image or resources while keeping replicas at zero. After an applied stop, even if a start arrives during drain, the Operator verifies the latest template at zero before scaling up. Applying a manifest with positive replicas can resume execution. Check the [apply and scale rules](yellow-paper.md#replicas-and-scaling) before reusing a saved file.
 
 ## Security and trust
 
-The baseline assumes trusted project administrators. Selecting an image can let a writer run arbitrary code. Namespace boundaries alone do not isolate hostile tenants. A user with direct control over workloads or cluster administration can bypass the management boundary.
+The design assumes trusted namespace administrators. Choosing an image lets a writer run code. Namespace boundaries alone do not isolate hostile tenants. Restrict direct access to managed workloads and grant only the Kubernetes operations each identity needs.
 
-Kubernetes permissions restrict who can write each resource. A validating webhook checks the permitted changes. If it is unavailable, the API server rejects the covered writes. The Operator verifies ownership before acting. The workload has no automatic API token. See the [security model](../../SECURITY.md) for the trust assumptions and reporting route.
+The webhook checks technical constraints and the API server rejects covered writes if it cannot reach the webhook. The Operator checks controller ownership and the Application UID before acting. Workloads have automatic API token mounting disabled. See the [security model](../../SECURITY.md) for trust assumptions and the reporting route.
 
 ## Reliability and operation
 
 The Operator reports the requested version’s progress and failures. It does not change the requested configuration or roll back on the user’s behalf. When a rollout stalls, the previous Pods may still serve. Correct the request and check the new target.
 
-For future configuration support, immutable revisions will keep old and new Pods tied to the settings they expect. The baseline exposes manager health and readiness, conditions and logs. The platform owns collection and storage. Metrics, advanced monitoring and diagnostic bundles are planned. A separate administrator check is needed for a control left behind after deletion. See [baseline coverage](yellow-paper.md#baseline-api-coverage). Ordinary removal must preserve workloads, Applications, controls, shared data and the installation namespace.
+Future immutable configuration revisions will keep old and new Pods tied to the settings they expect. The baseline covers manager health and readiness, conditions and logs. The platform owns collection and storage. Metrics, advanced monitoring and diagnostic bundles are planned. Ordinary removal must preserve workloads, Applications, shared data and the installation namespace.
 
 ## Scope and limitations
 
-The Operator runs existing images. Builder and Registry are future components for image builds and hosting. Core and future commercial services own account and billing decisions. The Operator reports execution observations. It does not calculate prices, process payments or manage balances.
+Business systems decide which customer requests can reach their API or Kubernetes. They own customer authorization, subscriptions, wallets, billing and commercial scheduling. The Operator reports execution observations. Core can coordinate technical requests without becoming a runtime dependency.
 
-Under the [future billing policy](yellow-paper.md#execution-and-billing-boundary), CPU, RAM and network charges stop after confirmed termination. Retained persistent disk remains chargeable. Shared infrastructure can still cost the provider money. Persistent storage products, backups, autoscaling, customer interfaces and commercial services are outside the Alpha.
+Persistent storage products, backups, autoscaling, customer interfaces and commercial services are outside the Alpha.
 
-To try it, [deploy your first application](../guides/en/quickstart.md) with a trusted provisioner on a verified installation. The [installation run](https://github.com/mirzawho/paas-engine/actions/runs/52799095340) exercised the published image and bundle on disposable single-node kind clusters with Kubernetes 1.37.0 on Linux amd64 and arm64. The [technical evidence](yellow-paper.md#scope-and-validation-limits) distinguishes API-server experiments from workload tests. Neither establishes production capacity, multi-node compatibility or availability guarantees.
+The [historical installation run](https://github.com/mirzawho/paas-engine/actions/runs/52799095340) exercised the earlier image and bundle on disposable single-node kind clusters with Kubernetes 1.37.0 on Linux amd64 and arm64. The [validation matrix](yellow-paper.md#required-lifecycle-validation) specifies the evidence still needed for the corrected lifecycle. Production capacity, multi-node compatibility and availability guarantees require separate evidence.

@@ -1,6 +1,6 @@
 # Operator development dependencies
 
-The [schema experiment](adr/0003-schema-and-admission.md) uses a disposable API server and etcd. The native image workflow exercises workloads in disposable Kubernetes clusters. The separate [S02 bundle run](https://github.com/mirzawho/paas-engine/actions/runs/52799095340) tested installation and protected lifecycle operations with the published candidate. See the [validation limits](../yellow-paper.md#scope-and-validation-limits) for the tested environments.
+The [schema experiment](adr/0003-schema-and-admission.md) uses a disposable API server and etcd. The native image workflow exercises workloads in disposable Kubernetes clusters. The historical [S02 bundle run](https://github.com/mirzawho/paas-engine/actions/runs/52799095340) tested installation and protected lifecycle operations with the published candidate. See the [validation limits](../yellow-paper.md#scope-and-validation-limits) for the tested environments.
 
 ## Toolchain
 
@@ -63,7 +63,7 @@ For the full local and CI checks run `make check` at the repository root. See [C
 
 ### Disposable Deployment fixture
 
-The [native image workflow](../../../.github/workflows/operator-image.yml) runs the [manager fixture](../../../modules/operator/tests/image/manager.sh) on a fresh runner. It creates a disposable kind cluster, installs the generated CRDs, RBAC, TLS and protected registration, loads the current image and issues short-lived test identities. From modules/operator it runs the following command inside that fixture.
+The [native image workflow](../../../.github/workflows/operator-image.yml) runs the [manager fixture](../../../modules/operator/tests/image/manager.sh) on a fresh runner. It creates a disposable kind cluster, installs the generated CRD, RBAC, TLS and fail-closed registration, loads the current image and issues short-lived test identities. From modules/operator it runs the following command inside that fixture.
 
 ```sh
 TEST_CONTEXT="kind-$cluster" TEST_DISPOSABLE=true OPERATOR_IMAGE="$IMAGE" \
@@ -89,13 +89,15 @@ When upgrading, check upstream release tags and required Go versions. Resolve th
 
 ## Lifecycle control references
 
-The control design uses Kubernetes [custom resource generation](https://kubernetes.io/docs/tasks/extend-kubernetes/custom-resources/custom-resource-definitions/#status-subresource), [RBAC resource names](https://kubernetes.io/docs/reference/access-authn-authz/rbac/#referring-to-resources), [conditional API updates](https://kubernetes.io/docs/reference/using-api/api-concepts/#updates-to-existing-resources), [owner scope](https://kubernetes.io/docs/concepts/overview/working-with-objects/owners-dependents/) and [finalizers](https://kubernetes.io/docs/concepts/overview/working-with-objects/finalizers/). The [administrative procedure](../../guides/en/administration.md) uses kubectl, jq and OpenSSL. These references describe platform behavior. Production control admission, recovery and workload convergence require separate tests.
+The revised lifecycle uses Kubernetes [native scale](https://kubernetes.io/docs/tasks/extend-kubernetes/custom-resources/custom-resource-definitions/#scale-subresource), [custom resource generation](https://kubernetes.io/docs/tasks/extend-kubernetes/custom-resources/custom-resource-definitions/#status-subresource), [RBAC resource names](https://kubernetes.io/docs/reference/access-authn-authz/rbac/#referring-to-resources), [conditional API updates](https://kubernetes.io/docs/reference/using-api/api-concepts/#updates-to-existing-resources), [owner scope](https://kubernetes.io/docs/concepts/overview/working-with-objects/owners-dependents/) and [finalizers](https://kubernetes.io/docs/concepts/overview/working-with-objects/finalizers/). The [lifecycle validation matrix](../yellow-paper.md#required-lifecycle-validation) requires separate tests for actual access, admission, recovery and workload convergence.
 
 ### Isolated control probe
 
+This historical probe covered the superseded two-object workflow.
+
 An earlier disposable Kubernetes 1.37.0 API server probe with RBAC enabled, a synthetic control schema and separate client identities exercised the conditional JSON Patch operation. A configuration writer could not patch the control, Application status or Deployment. A management role scoped to one resource name could patch intent and could not read another record or delete the control. The schema rejected a changed binding and an invalid intent. The stop and start patches changed generation from 1 to 2 to 3. Replaying a stale patch failed.
 
-The management role could also patch metadata. This demonstrates why admission must enforce the field boundary. A follow-up used the revised Application schema and synthetic control to exercise the two create commands, UID binding and named conditional patches with explicit contexts. It used a projected sample without strategy or registry credentials. This checks API calls only. It did not install production policies or prove trusted provisioning, controller reconciliation, observed status or workload termination. Repeat with the actual roles and admission path before claiming support.
+The management role could also patch metadata. This demonstrates why admission must enforce the field boundary. A follow-up used the revised Application schema and synthetic control to exercise the two create commands, UID binding and named conditional patches with explicit contexts. It used a projected sample without strategy or registry credentials. This checks API calls only. It did not install production policies or prove trusted provisioning, controller reconciliation, observed status or workload termination. The revised API requires fresh tests with ordinary Kubernetes identities and the installed admission path.
 
 ## Platform semantics and compatibility
 

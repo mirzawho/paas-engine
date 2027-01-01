@@ -1,6 +1,6 @@
 # Operator candidate images
 
-For the S02 baseline, use the [installation guide](../../guides/en/installation.md) and its reviewed bundle. This page is for maintainers verifying a candidate. The [published image run](https://github.com/mirzawho/paas-engine/actions/runs/52782599394) and [bundle installation run](https://github.com/mirzawho/paas-engine/actions/runs/52799095340) record different steps. The first verifies the image, the second installs that image by digest. Both are candidate evidence.
+The corrected S02 evaluation is pending. The replacement requires a verified protected-main image, a matching one-CRD bundle, a new immutable snapshot and an independently verified installer. Keep the earlier image, installer and snapshot available by their original identities. The [published image run](https://github.com/mirzawho/paas-engine/actions/runs/52782599394) and [bundle installation run](https://github.com/mirzawho/paas-engine/actions/runs/52799095340) record separate steps for the earlier candidate.
 
 [Operator image](../../../.github/workflows/operator-image.yml) tests pull requests with read-only repository access. [Publish Operator candidate](../../../.github/workflows/operator-publish.yml) calls the same tests and is triggered only by a protected main push or an explicit dispatch on protected main. Both check the exact checkout. Publication also requires current main and ancestry from the [lifecycle implementation](https://github.com/mirzawho/paas-engine/commit/91f4be0907a3bc7ed026cd688801a6fcfcf2ef2b1bbe50518a84f7bb48240b18). The repository maintainers review and pin action upgrades in a pull request before they reach that workflow.
 
@@ -10,28 +10,30 @@ The publication job uses the run's short-lived GitHub token with package write a
 
 ## Fixed evaluation snapshot
 
-The [reviewed evaluation installer](https://raw.githubusercontent.com/mirzawho/paas-engine/c0771e9dceb370fd9ab86d411f93c2f76a259a89c2d5b98646b780dadb128ec3/scripts/install.sh) comes from [the merged installer revision](https://github.com/mirzawho/paas-engine/commit/c0771e9dceb370fd9ab86d411f93c2f76a259a89c2d5b98646b780dadb128ec3). Verify the SHA-256 values against a trusted copy of this record before execution. The [installation guide](../../guides/en/installation.md#get-the-bundle) includes both downloads.
+**Historical evidence.** These identities cover the earlier two-CRD evaluation only. The protected lifecycle and mandatory writer groups were superseded by the [S02 correction](../yellow-paper.md#application-lifecycle).
+
+The [reviewed evaluation installer](https://raw.githubusercontent.com/mirzawho/paas-engine/c0771e9dceb370fd9ab86d411f93c2f76a259a89c2d5b98646b780dadb128ec3/scripts/install.sh) comes from [the merged installer revision](https://github.com/mirzawho/paas-engine/commit/c0771e9dceb370fd9ab86d411f93c2f76a259a89c2d5b98646b780dadb128ec3). Verify the SHA-256 values against a trusted copy of this record before execution. The [installation guide at the evidence revision](https://github.com/mirzawho/paas-engine/blob/dab50685b751a02926def0c9a1fc71be88e78d32d86921aef83a54fd25298030/docs/guides/en/installation.md#get-the-bundle) includes both downloads.
 
 - `scripts/install.sh` · `d55e6c196591207a0440ad6ec122bac38d04d91e01845f835251b448a021f2ef`
 - `modules/operator/config/samples/application_minimal.yaml` · `8db49accfeb4028e01b840ad14306c9aada8c353d030754a7df0583b0816fb19`
 
-The script verifies the bundle and metadata independently of these two outer checks. Use the immutable links for installation. The original [image metadata artifact](https://github.com/mirzawho/paas-engine/actions/runs/52782599394/artifacts/18255334127) and [bundle artifact](https://github.com/mirzawho/paas-engine/actions/runs/52799095340/artifacts/18259119679) are historical CI evidence and can expire.
+The script verifies the bundle and metadata independently of these two outer checks. The immutable links identify the reviewed historical bytes. The original [image metadata artifact](https://github.com/mirzawho/paas-engine/actions/runs/52782599394/artifacts/18255334127) and [bundle artifact](https://github.com/mirzawho/paas-engine/actions/runs/52799095340/artifacts/18259119679) are historical CI evidence and can expire.
 
-The [generated bundle](https://raw.githubusercontent.com/mirzawho/paas-engine/4f4007e0d03f5a6330bdfaa8d79acb2f1b08f7707b18f12ae0a57d1bf4e479e3/scripts/candidates/s02/install.yaml) and [provenance](https://raw.githubusercontent.com/mirzawho/paas-engine/4f4007e0d03f5a6330bdfaa8d79acb2f1b08f7707b18f12ae0a57d1bf4e479e3/scripts/candidates/s02/candidate.json) preserve the reviewed evaluation candidate beyond the lifetime of the Actions artifacts. The snapshot is a distribution copy. The [bundle generator](../../../scripts/release/build-bundle.sh) and [selected image](../../../modules/operator/config/default/candidate.json) remain authoritative.
+The [generated bundle](https://raw.githubusercontent.com/mirzawho/paas-engine/4f4007e0d03f5a6330bdfaa8d79acb2f1b08f7707b18f12ae0a57d1bf4e479e3/scripts/candidates/s02/install.yaml) and [provenance](https://raw.githubusercontent.com/mirzawho/paas-engine/4f4007e0d03f5a6330bdfaa8d79acb2f1b08f7707b18f12ae0a57d1bf4e479e3/scripts/candidates/s02/candidate.json) preserve the reviewed evaluation candidate beyond the lifetime of the Actions artifacts. The snapshot is a distribution copy. The [bundle generator](https://github.com/mirzawho/paas-engine/blob/038cb1a70a9587f49d6cbd0513fdde480d3db8225d5d22bdf2b3f2a533968ef9/scripts/release/build-bundle.sh) and [selected image](https://github.com/mirzawho/paas-engine/blob/038cb1a70a9587f49d6cbd0513fdde480d3db8225d5d22bdf2b3f2a533968ef9/modules/operator/config/default/candidate.json) at the source revision define that bundle.
 
-The bundle came from [source 038cb1a](https://github.com/mirzawho/paas-engine/commit/038cb1a70a9587f49d6cbd0513fdde480d3db8225d5d22bdf2b3f2a533968ef9). Both independent renders matched the extracted artifact byte for byte. The SHA-256 of `install.yaml` is `b70f13c64574e3bc521439e534bce4abe84016878459fcf45938012a5553d667`. The bundle contains the inactive policy template and no serving Secret or live registration. Follow the [installation guide](../../guides/en/installation.md) for admission and access checks.
+The bundle came from [source 038cb1a](https://github.com/mirzawho/paas-engine/commit/038cb1a70a9587f49d6cbd0513fdde480d3db8225d5d22bdf2b3f2a533968ef9). Both independent renders matched the extracted artifact byte for byte. The SHA-256 of `install.yaml` is `b70f13c64574e3bc521439e534bce4abe84016878459fcf45938012a5553d667`. The bundle contains the inactive policy template and no serving Secret or live registration. The earlier guide describes the admission and access checks for that snapshot.
 
 The SHA-256 of `candidate.json` is `940dc4413c5e0ab295f85d84d8b2a0e37e8dceedf0f20daa03b6ca2a98d0d985`. Use the full reviewed snapshot commit for both downloads. The source link above identifies the generator revision. The [snapshot check](../../../scripts/release/verify-s02.py) compares both files to fixed independent hashes during `make check`. A checksum served with an untrusted download cannot authenticate its publisher. The [evaluation decision](adr/0004-evaluation-installer.md) describes separate verification of the executable. Future bundles can evolve independently. The [release assets](https://github.com/mirzawho/paas-engine/issues/68) and [release installer](https://github.com/mirzawho/paas-engine/issues/69) will replace this evaluation path.
 
 ## Identity and evidence
 
-For the evaluation, the public provenance record binds the `dev` build to `b389d3d5203b94748758db5dfb1c67d8f9bdf37736c26a63886a2ef631ee86f6`. Check the Pod image against this exact reference.
+For the historical evaluation, the public provenance record binds the `dev` build to `b389d3d5203b94748758db5dfb1c67d8f9bdf37736c26a63886a2ef631ee86f6`. Check the Pod image against this exact reference.
 
 ```text
 ghcr.io/mirzawho/paas-engine-operator@sha256:0be5cb0baf0d26daa2e8721d0ea7c58d1328ffb66c31a40c44aaee425a7f0774
 ```
 
-Compare the runtime image ID with the index or the corresponding `platformDigests` or `configDigests` entry for the node's architecture in the verified provenance. The following workflow details describe maintainer evidence.
+Compare the runtime image ID with the index or the corresponding `platformDigests` or `configDigests` entry for the node's architecture in the verified provenance. The following workflow details describe maintainer verification for a candidate.
 
 The [Operator Makefile](../../../modules/operator/Makefile) validates the source, version and UTC commit timestamp. The default `dev` build uses `sha-<fullsha>`. A named build uses `<buildVersion>-sha-<fullsha>`. Use a tag-compatible version of up to 59 characters starting with a letter or digit. A change to the embedded version requires a separate identity.
 

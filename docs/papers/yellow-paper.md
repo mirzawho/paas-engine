@@ -1,29 +1,28 @@
 # Yellow Paper — Application Operator technical specification
 
-This paper defines the intended behavior of the Application Operator. The [White Paper](white-paper.md) explains its purpose. The [English guide](../guides/en/README.md) introduces the interface.
+This paper defines the accepted Application Operator contract. The [White Paper](white-paper.md) explains its purpose. The [S02 correction](https://github.com/mirzawho/paas-engine/issues/155) supersedes the earlier protected lifecycle. Implementation and verification of the replacement candidate are pending.
 
 | Decision state | Meaning |
 | --- | --- |
 | Accepted or required | A product constraint. An implementation must satisfy it. |
 | Proposed or pending | A candidate rule, default or mechanism awaiting a decision. Examples that use it do not settle the choice. |
 | Experimental | A result observed for specific inputs on the disposable Kubernetes 1.37.0 API server. |
-| Implemented | The repository contains baseline Go types, generated CRDs, admission and a manager that reconciles a single Deployment under verified running intent and a ClusterIP Service when a port is configured. Its baseline Ready condition is correlated with the Application generation and control UID/generation and requires current Deployment rollout and baseline Service evidence. The manager supports positive scaling, protected stop, verified Kubernetes drain and guarded restart. The [S02 candidate](../guides/en/installation.md) has a tested evaluation installer with explicit admission trust. Production validation remains outstanding. |
+| Historical evidence | The [earlier evaluation](appendices/releases.md#fixed-evaluation-snapshot) tested the two-object API, protected Stop and Start and the fixed installer. Its results apply to the recorded revisions. |
 
-**Reading this specification.** Start with [baseline coverage](#baseline-api-coverage) for what the current candidate accepts. The [decision register](#decision-register) and [field table](#field-table-and-decision-state) cover the full Alpha. The [validation limits](#scope-and-validation-limits) separate experiments from live workload evidence. A requirement in this paper does not enable a field in the baseline.
+**Reading this specification.** Start with [baseline coverage](#baseline-api-coverage) for the revised S02 scope. The [decision register](#decision-register) and [field table](#field-table-and-decision-state) cover the full Alpha. The [validation limits](#scope-and-validation-limits) distinguish API experiments from workload evidence.
 
-The API describes a single application container using an existing image. Kubernetes stores configuration and protected lifecycle intent separately. The Operator manages the resources needed to realize it. The public interface excludes raw Deployment, Service, Ingress, image pull secret, probe and rollout objects.
+The public API is one namespaced `paas.mhmirzaei.ir/v1alpha1` Application. Kubernetes stores the desired spec and observed status. The Operator manages the resources for one application container per replica. The interface excludes raw Deployment, Service, Ingress, image pull secret, probe and rollout objects.
 
 ## Component and resource ownership
 
-Core owns the Project model. Each Project has exactly one Kubernetes Namespace, which can contain multiple Applications. Before Core exists a trusted platform administrator provisions the Namespace and its policy. Core later owns provisioning, customer authentication, membership, business authorization and the decision to deploy, resize, start or stop. It coordinates secret provisioning and writes authorized configuration and protected intent through Kubernetes.
+A trusted administrator prepares the namespace and grants access. A platform using Core assigns one Kubernetes Namespace to each Project. Multiple Applications can share it. Core can coordinate namespace and Secret provisioning and submit authorized requests. The standalone Operator requires only Kubernetes and the installed technical dependencies.
 
-The Operator observes Applications across existing and future provisioned namespaces, including `paas-engine-system`, with one shared all-namespace Application watch. It never creates, renames or deletes project namespaces. It validates the execution contract, reconciles authorized resources and reports observations. Kubernetes persists the inputs, so reconciliation continues without a live Core connection. Kubernetes and installed infrastructure controllers enforce policy and execute the resulting resources.
+The Operator watches Applications across existing and new namespaces, including `paas-engine-system`, with one shared all-namespace watch. It never creates, renames or deletes namespaces. It validates the execution contract, reconciles authorized resources and reports observations. Kubernetes and installed infrastructure controllers enforce policy and execute the resulting resources.
 
 | Resource | Create and modify | Reconcile, failure and removal |
 | --- | --- | --- |
-| Project Namespace | Platform administrator now, Core later. | Kubernetes manages namespace lifecycle. A missing namespace blocks provisioning. Project deletion is a separate destructive operation. |
-| Application | Trusted provisioner creates or deletes. Authorized configuration writers update permitted fields. The Operator writes status. | The Operator observes the current UID and generation. Invalid updates leave the stored spec intact. Deletion triggers owned cleanup. |
-| ApplicationControl | A trusted provisioner creates it for the Application UID. Authorized management changes intent. | Operator watches it and cleans up proven orphans. Missing or invalid control blocks activation and growth. |
+| Namespace | A trusted administrator or a platform such as Core prepares it. | Kubernetes manages its lifecycle. Namespace deletion is a separate destructive operation. |
+| Application | Kubernetes-authorized users create, update, scale or delete. The Operator writes status. | Reconcile the current UID and generation. Rejected updates preserve the stored spec. Deletion triggers owned cleanup. |
 | Deployment, ReplicaSets and Pods | Operator manages the Deployment. Kubernetes controllers create and manage descendants. | Kubernetes schedules, rolls out and terminates Pods. The Operator observes failures and repairs owned drift. Application deletion initiates owner-based cleanup. |
 | Service and Ingress | Operator manages the required objects. | Kubernetes and the selected ingress controller handle endpoints and traffic. Retain required routes on stop. Remove owned resources when disabled or deleted. |
 | Shared ConfigMaps and Secrets | Project administrators or the platform provision and rotate them. | Operator reads only authorized references. Missing inputs block preparation. Shared sources survive Application deletion. |
@@ -40,15 +39,15 @@ The Operator owns no accounts, organizations, commercial Projects, subscriptions
 
 | Status | Decision and practical consequence |
 | --- | --- |
-| Approved | Core owns Projects, one Namespace per Project, authorization and commercial policy. The Operator reconciles Kubernetes intent independently. |
-| Approved | One container, positive replicas, protected Start/Stop, native rollout strategies and explicit pull policy. A stopped workload stays stopped across manifest edits. |
+| Approved | The Operator runs independently. Where Core is used, it owns Projects, one Namespace per Project, customer authorization and commercial policy. |
+| Approved | One container, native rollout strategies and explicit pull policy. Replicas default to one. Zero requests a stop and a positive count requests execution. |
 | Approved | Independent requests and limits. Optional HTTP startup and readiness paths require a port. No automatic liveness probe. |
 | Approved | Ordinary inline JSON, ordered duplicates, external Secrets and winner-only overwrite. No inline secret field. Preserve old revisions and selected source sensitivity. |
-| Approved | Trusted explicit provisioning and a UID-bound control. No automatic creation on missing intent. This requires two writes and explicit recovery. |
+| Approved | One Application with native status and scale subresources. Kubernetes RBAC governs writes. An authorized apply can resume a stopped workload. |
 | Approved | All four resource quantities required. Keep previous floors on requests, use no defaults and validate parsed quantities. Small workloads below the floors are excluded. |
 | Approved | Preserve immutable split snapshots and a cap of 20. Require current source resolution and enforce the key and UTF-8 rules. Test retention and recovery under pressure. |
 | Approved | Use structural schema, CEL and strict fail-closed admission, restricted writers and trusted project administrators. Require protected installation and upgrade ordering. |
-| Approved | Keep the current probe timing and separate availability interval. Use generation-bound conditions and a control UID/generation pair. Verify failure and recovery observations. |
+| Approved | Keep the current probe timing and separate availability interval. Use generation-bound conditions and the current Application UID and generation. Verify failure and recovery observations. |
 | Approved | Validate registry and routing syntax before storage. Resolve live dependencies and conflicts during reconciliation. Keep TLS opt-in, redirects off and issued Secrets under explicit cleanup. |
 | Deferred | Revisit overwrite simplification only with a migration policy. Core, commercial services, builds, registry hosting, autoscaling and persistent storage products are outside this Alpha. |
 
@@ -62,7 +61,7 @@ metadata:
   namespace: project-demo
 ```
 
-`metadata.name` and `metadata.namespace` are Kubernetes identity. The Operator observes Applications in existing and future provisioned project namespaces. It does not manage Namespace lifecycle. Same-name Applications in different namespaces are independent. The group, version, kind, namespaced scope, and one-container limit are required.
+`metadata.name` and `metadata.namespace` are Kubernetes identity. The Operator observes Applications in existing and new namespaces. It does not manage Namespace lifecycle. Same-name Applications in different namespaces are independent. The group, version, kind, namespaced scope, and one-container limit are required.
 
 | Term | Meaning |
 | --- | --- |
@@ -75,11 +74,11 @@ metadata:
 
 ## Baseline API coverage
 
-The [generated CRDs](../../modules/operator/config/crd/bases/paas.mhmirzaei.ir_applications.yaml) and [control schema](../../modules/operator/config/crd/bases/paas.mhmirzaei.ir_applicationcontrols.yaml) define the current namespaced API. The [minimal example](../../modules/operator/config/samples/application_minimal.yaml) uses only image and resources. The baseline also represents optional replicas, port and HTTP probes, the Application status subresource and the control binding and intent. The baseline runs one container with a fixed rolling strategy. A port adds an internal ClusterIP Service. The protected lifecycle supports scaling, Stop and Start. Deleting an Application triggers Kubernetes garbage collection of same-namespace dependents. A cross-namespace ApplicationControl can remain. The baseline provides an orphan-cleanup helper but does not run it automatically. See the [retained control check](../guides/en/quickstart.md#check-for-a-retained-control) for the disposable exercise. The [cleanup task](https://github.com/mirzawho/paas-engine/issues/54) tracks the remaining work. See the [supported fields](../guides/en/application.md) for runnable examples.
+The revised S02 baseline requires one Application CRD with status and scale subresources. It covers image, four resource quantities, optional replicas, port and HTTP probes. A positive count uses a fixed rolling strategy. A port adds an internal ClusterIP Service. Kubernetes garbage collection handles owned dependents after deletion.
 
-The field table below specifies the complete intended interface. The baseline does not accept `domain`, `registrySecret`, `strategy`, `envFrom` or `env`. Add future fields with their behavior.
+The field table below specifies the complete intended interface. The baseline rejects `domain`, `registrySecret`, `strategy`, `envFrom` and `env`. Add future fields with their behavior.
 
-The baseline preserves unknown input and explicit null ports and replica counts for raw admission checks. The structural schema alone cannot reject these inputs. Use only a protected installation with strict admission and manager wiring. The [integration test](../../modules/operator/tests/integration/application_api_test.go) uses a disposable API server and a test-only admission boundary. It checks status, independent generations, binding immutability and selected authorization denials. It does not install production enforcement or execute workloads.
+The [historical candidate](appendices/releases.md#fixed-evaluation-snapshot) supported positive counts and required an ApplicationControl for each instance. Its admission policy rejected a cluster administrator’s ordinary apply without a custom writer group. Its cross-namespace control could outlive the Application. The [replacement work](https://github.com/mirzawho/paas-engine/issues/157) must change the [live schema](../../modules/operator/config/crd/bases/paas.mhmirzaei.ir_applications.yaml), admission, RBAC and controller together.
 
 ## Field table and decision state
 
@@ -92,7 +91,7 @@ The field rules and defaults are accepted. The status column identifies the scop
 | `spec.resources.requests.memory` | Quantity string | Memory reserved for scheduling per replica. | Required, at least `64Mi`. |
 | `spec.resources.limits.cpu` | Quantity string | CPU limit at least the request. | Required. |
 | `spec.resources.limits.memory` | Quantity string | Memory limit at least the request. | Required. |
-| `spec.replicas` | Optional integer; default `1` | Requested running count. Positive `int32`, minimum `1`. Reject zero, invalid types, fractions, negatives and overflow. No autoscaling. | Accepted |
+| `spec.replicas` | Optional integer, default `1` | Desired count from `0` through `2147483647` inclusive. Zero stops execution. A positive count starts or scales it. | Accepted |
 | `spec.port` | Optional integer | Range 1 through 65535. Explicit `null` is invalid. Absence means no Service and no Ingress; it is not network isolation. | Accepted |
 | `spec.domain` | Optional string; absent, `null`, or empty disables routing | A nonempty domain requires `port` and identifies one host. Route `/` with `Prefix`; ingress class comes from installation configuration. No multi-domain or user path field. Validate host syntax before storage and check for collisions during reconciliation. | Accepted |
 | `spec.registrySecret` | Optional Secret name | Same-namespace `kubernetes.io/dockerconfigjson` Secret reference; raw `imagePullSecrets` are not exposed. Validate the name before storage. Check existence and type during reconciliation. | Accepted |
@@ -108,72 +107,59 @@ The contract replaces the earlier flat `resources.cpu` and `resources.memory` fi
 
 Reject any `spec.env[].secret` field, including null, false and every earlier spelling or type. Never prune it and persist the value as ordinary configuration. Before migration, identify sensitive entries without printing their contents. Move them through an authorized secure process into existing project Secrets, remove the inline entries and reference the Secrets with `envFrom.secretRef`. Check collisions and the winning `overwrite` flag before applying. Review existing access and rotate exposed credentials through the platform's secret process. Do not include old values in diagnostics, migration logs or examples.
 
-Reject public lifecycle fields and aliases. A trusted provisioner must establish intent independently of the manifest. Existing instances require an explicit decision before activation. These are changes to a design and experimental schema. There is no published version to upgrade.
+Reject public lifecycle fields and aliases. The earlier protected API and the revised API use the same Application version with different execution semantics. Applying a legacy spec alone could start a previously stopped workload. Use the revised evaluation only on a fresh dedicated disposable cluster. Refuse legacy resources and incompatible records before writing. Migration requires a separate administrator decision and an explicit review of each desired count.
 
 ## Input validation and admission
 
-Reject malformed input before storage. Validate the declared fields, their types and bounds, then check relationships between fields. Reject unsupported fields and requests for unavailable capabilities rather than pruning or accepting them silently. An omission and an explicit JSON null may have different meanings. Validate the request before applying defaults.
+Reject malformed input before storage. Validate the declared fields, their types and bounds, then check relationships between fields. Reject unsupported fields and requests for unavailable capabilities rather than pruning or accepting them silently. An omission and an explicit JSON null may have different meanings. Preserve explicit nulls for validation and default only absent fields.
 
 For example, a nonempty domain requires a port. A malformed image reference fails validation even if the registry is reachable. A syntactically valid reference that cannot be pulled fails during execution. Admission must leave a previously valid spec and generation intact on rejection. Admission validates syntax before storage and reconciliation checks live registry Secret availability, type and host collisions. A missing dependency must not block stopping.
 
-The [schema and admission experiment](appendices/adr/0003-schema-and-admission.md) used structural OpenAPI rules, CEL for cross-field constraints and a temporary validating webhook for opaque values and strict decoding. The API server must preserve inputs that the validator needs to inspect. The experimental handler cannot recover a pruned field. Require structural OpenAPI, CEL and strict fail-closed validating admission for preserved input, unknown fields, authorization and semantic checks. This requires serving trust, admission endpoint readiness before registration, renewal, upgrade availability and safe removal. The baseline handler validates raw input and restricts writes. Actual installation and authorization depend on the manager, RBAC and protected registration.
+The [schema and admission experiment](appendices/adr/0003-schema-and-admission.md) used structural OpenAPI rules, CEL for cross-field constraints and a temporary validating webhook for opaque values and strict decoding. The API server must preserve inputs that the validator needs to inspect. The experimental handler cannot recover a pruned field. Require structural OpenAPI, CEL and strict fail-closed validating admission for preserved input, unknown fields and semantic checks. This requires serving trust, admission endpoint readiness before registration, renewal, upgrade availability and safe removal. Kubernetes authenticates and authorizes the caller before admission.
 
 ### Baseline admission installation
 
-The [admission handler](../../modules/operator/internal/webhook/application.go) checks the authenticated groups `paas-engine:provisioners` for creation, `paas-engine:configuration-writers` for Application updates and `paas-engine:management` for control intent updates. Grant only the corresponding operations through RBAC. Restrict management to authorized control names. Application deletion and status writes are separate RBAC operations. A control must bind a live Application UID at the canonical name. Admission rejects metadata edits on updates. Neither group membership nor a label alone grants access.
+Register the [admission handler](../../modules/operator/internal/webhook/application.go) for namespaced `paas.mhmirzaei.ir/v1alpha1` writes. Use `failurePolicy: Fail`, a five-second timeout, no bypass selectors and the reviewed TLS configuration. Kubernetes presents patches as updates. Match the resource, subresource, operation and object kind before decoding.
+
+| Resource | Operations | Validation |
+| --- | --- | --- |
+| `applications` | CREATE, UPDATE | Decode the full Application. Check shape, known fields, bounds, cross-field rules and technical ownership constraints. Preserve unknown input and nullable fields where needed for strict rejection. |
+| `applications/scale` | UPDATE | Decode `autoscaling/v1` Scale. Check the target identity and nonnegative `int32` desired count. Only the replica count can change in the spec. Ignore supplied status as a command. |
+
+Allow ordinary labels, annotations including `kubectl.kubernetes.io/last-applied-configuration`, and Kubernetes-managed fields. Metadata never selects execution or establishes child ownership. Kubernetes protects identity and isolates status writes through `applications/status`. The webhook requires no PaaS-specific groups.
+
+Admission sees the object Kubernetes delivers after decoding, defaulting and patch processing. Reject explicit null replicas in the full Application. A patch that removes a field can leave it absent and trigger defaulting. A typed Scale can lose the distinction between an omitted or null count and zero during decoding. The webhook cannot validate discarded wire input. Test the supported server’s actual behavior and require an explicit integer count from Scale clients.
 
 Install the [webhook Service](../../modules/operator/config/webhook/service.yaml) with the matching manager selector. Supply the serving pair as `tls.crt` and `tls.key` and public trust as `ca.crt` from protected storage. The certificate must identify `paas-engine-webhook.paas-engine-system.svc` and chain to the installation's trusted CA. The [server and registration](../../modules/operator/internal/webhook/certificates.go) validate the serving identity and construct the fail-closed registration with the public CA bundle. Verify that the serving endpoint is ready before registering. Wait for manager readiness after registration. Controller-runtime watches the serving pair for renewal. The endpoint readiness check reloads public trust and verifies the certificate actually served. For CA rotation, maintain overlapping trust during the transition and verify the replacement before removing old trust.
 
-The [admission test](../../modules/operator/tests/integration/application_admission_test.go) uses the real handler with disposable TLS and role-specific credentials on the API server. It substitutes a loopback endpoint for Service routing. It verifies denied writes, preserved state, rotation with overlapping trust and failure when admission is unavailable. It does not demonstrate a deployed manager, production policy or workloads.
+The [historical admission test](https://github.com/mirzawho/paas-engine/blob/dab50685b751a02926def0c9a1fc71be88e78d32d86921aef83a54fd25298030/modules/operator/tests/integration/application_admission_test.go) used a loopback TLS endpoint and separate credentials on the disposable API server. It checked denied writes, preserved state, rotation with overlapping trust and failure when admission was unavailable. The [revised validation](#required-lifecycle-validation) requires the installed Service and both payload paths.
 
 ## Application lifecycle
 
-The Application describes configuration. An authorized management request controls execution. The Operator must support Start and Stop in the first installable bundle. Reapplying a manifest, editing its image, resources or replica count, changing a shared source or restarting the Operator cannot authorize a start. Reject lifecycle fields, including `spec.state`, `spec.enabled`, `spec.paused`, `spec.suspend`, `spec.suspended`, `spec.running` and `spec.stopped`, before persistence. Labels, annotations and status never select an operational state.
+The stored `spec.replicas` is the sole execution request. The Operator reconciles it directly. Reject lifecycle fields including `spec.state`, `spec.enabled`, `spec.paused`, `spec.suspend`, `spec.suspended`, `spec.running` and `spec.stopped`. There is no lifecycle annotation, command status, saved resume count or second write.
 
-The management operations `StartApplication(ctx, identity)` and `StopApplication(ctx, identity)` take the Application namespace, name and Kubernetes UID. Verify authorization and identity, persist the requested intent and enqueue reconciliation through the control watch. Return the committed control revision. A successful write acknowledges the request. Completion requires separate workload observations. Repeating the same intent is a no-op. A newer committed request supersedes older work. Recheck both objects before mutating and after each write. There is no cross-object atomicity. A write already in flight can race a newer request. Reconcile promptly and never certify stale evidence. Future Core, REST and MCP callers must use the same authorized semantics. These are management-side operations. The Operator consumes the resulting control through its watch. No separate management service is required.
-
-### Durable control
-
-Use one namespaced `ApplicationControl` in `paas-engine-system` per Application instance. The API version is `paas.mhmirzaei.ir/v1alpha1` with plural `applicationcontrols`. The control is internal to the installation. Its only spec fields are an immutable `applicationRef` containing namespace, name and UID, and a required `intent` of `running` or `stopped`. No default applies to a missing intent. No command history, commercial data or credentials belong here.
-
-Hash the exact UTF-8 Application UID with SHA-256. Encode the full digest in lowercase hexadecimal. For digest `d`, use the DNS subdomain name `app-<first 32 characters of d>.<last 32 characters of d>`. Verify the full reference on every read and write. A collision, duplicate, malformed record or mismatched UID blocks activation. Only a record at the canonical name in the installation namespace is eligible. Reject noncanonical records at admission. Never adopt a record by name alone. Do not set a cross-namespace owner reference.
-
-Watch controls only in the installation namespace. Map events to the referenced Application and verify the live UID. Reconcile from authoritative reads after cache misses, conflicts, restarts or failover. Handle control deletion events and resync existing Applications. Startup must wait for the required watches and authorization checks. Keep ordinary workload and Secret reads within the Application namespace.
+A successful write acknowledges a request. Completion requires current [workload observations](#observed-lifecycle-and-conditions). A newer generation supersedes earlier work. Recheck the Application UID, generation and desired count before mutations and before reporting success. Use current resource versions for conditional writes. A write already in flight can race a newer request. Reassess after each write and reconcile promptly.
 
 ### Registration, loss and cleanup
 
-**Explicit provisioning.** A trusted platform administrator, later Core, creates the Application, reads its assigned UID and creates the matching control with explicit initial intent. The usual initial choice is `running`. A provisioner can choose `stopped` before any workload exists. Verify the live Application and control after each write. Use create-only operations. On a lost response, inspect existing objects and compare identities and intent. Never overwrite an existing decision or retry an uncertain create as an unconditional update.
+Kubernetes assigns the Application UID at creation. A retry after a lost response must inspect the live instance and spec before writing again. Reconcile from authoritative reads after cache misses, conflicts, restarts or failover. A failed read cannot establish absence.
 
-This removes the need for a one-use enrollment marker and claim protocol. The Operator never initializes intent. Missing control always has the same safe meaning, including during first provisioning. Only a trusted provisioner can distinguish an interrupted enrollment from control loss using independent evidence. Recovery requires verified prior intent or a fresh authorized decision. Never infer running from absence, age, status or a workload.
+Block new work for a deleting Application. Let Kubernetes collect its same-namespace dependents. A same-name replacement has a new UID and cannot inherit another instance’s workload or status. Report collisions until the old objects are gone. Use no cross-namespace owner references or registration finalizer.
 
-| Situation | Required behavior under the control model |
-| --- | --- |
-| Application exists first | Wait for a valid bound control. Report the missing input. Create no workload. |
-| Control arrives first or outlives the Application | Never create an Application from control data. Confirm absence or a different UID with an authoritative read. Treat the record as an orphan and clean it up safely. A later instance needs a fresh binding. |
-| Initial running or stopped intent | Prepare the current target only for running. Initially stopped creates no Deployment, ReplicaSet or Pod. Reconcile required networking independently. |
-| Missing, deleted, unreadable, malformed or wrong-UID control | Withhold activation, growth, template changes and current success. Preserve existing running capacity and keep zero at zero. Report uncertainty. Kubernetes can continue an existing rollout or replace Pods. A failed read is never proof of absence. |
-| Same-name recreation | Require a fresh Application UID and a new control. Never adopt old resources or reuse old status. |
-| Start during an applied stop | Wait for full drain, prepare and verify the current target at zero, then restore the latest positive count. |
-| Stop during rollout or pending start | Supersede stale work. Drain every owned revision without waiting on dependencies. Recheck intent before and after mutations. |
-| Configuration edits while stopped | Retain the requested settings. Do not start Pods or activate new snapshots. Resolve the latest inputs on authorized start. |
-| Restart during any transition | Reread both objects, workload descendants and protected configuration. Resume only verified work. Equivalent commands and reconciles are no-ops. |
-| Deletion or interrupted cleanup | Block new work on a deleting Application. Let Kubernetes collect same-namespace dependents. Recheck control identity and retry orphan cleanup after authoritative absence or UID replacement. |
-| Uninstall or purge | Preserve controls and workloads on ordinary removal. Explicit purge requires separate authorization, exact identities and verified cleanup. |
-
-The control watch and periodic orphan check cover missed deletion events. Limit the check to the installation namespace and use bounded live reads of referenced Applications. Delete only canonical records with proven orphaned bindings, using the control UID and resource version as preconditions. Quarantine ambiguous records. No cross-namespace owner reference or registration finalizer is needed. A future cleanup finalizer needs a specific responsibility, restart-safe completion evidence and a removal condition.
+The [superseded design](appendices/adr/0001-application-contract.md#lifecycle-control) required separate provisioning and could leave a control after deletion. Treat that control as legacy inventory. Leave it untouched and require separate administrator review.
 
 ### Lifecycle authorization
 
-Kubernetes RBAC must separate the provisioner, configuration writer, management identity and Operator. The provisioner alone creates and deletes Applications and creates controls. Ordinary writers may read and update permitted Application configuration. Deny them create, delete, status writes, control access, protected metadata changes, direct workload mutations, privilege escalation and access to Operator credentials. Restrict create and delete even when names are reused. An administrative stop cannot be protected against unrestricted namespace or cluster administrators.
+Grant Kubernetes permissions per namespace and resource. `get`, `list` and `watch` on `applications` allow inspection. Grant `create`, `patch`, `update` and `delete` according to the required operations. Apply uses the ordinary create or patch path. A writer with update or patch access can change replicas alongside other fields.
 
-Grant management `get` and `patch` on authorized control names in `paas-engine-system`. Admission must restrict those patches to intent and keep bindings immutable. RBAC alone cannot constrain a patch to a field or restrict top-level creation by name. Give the Operator only necessary reads and watches, Application status writes, owned workload operations and UID-safe control cleanup. It does not create controls, write intent or change Application configuration. Enforce the writer boundary through both permissions and admission. See the [administrative procedure](../guides/en/administration.md) and [decision record](appendices/adr/0001-application-contract.md#lifecycle-control).
+For scale-only access grant `get`, `patch` and `update` on `applications/scale` without writes to the parent, status or workloads. Direct scale requests need only the subresource grant. Named `kubectl scale` can also require `get` on `applications` to resolve the target. Limit access to named Applications where needed. Kubernetes RBAC controls access to each resource. Admission enforces the technical contract. Keep the Operator’s own permissions separate.
 
 ### Stopping and termination evidence
 
-1. After committing stopped intent, read the current control revision, Application UID and generation. Verify ownership before modifying the Deployment. Reject foreign objects and report conflicts. Process deletion separately.
-2. Before resolving workload inputs, set only the existing owned Deployment's replica count to zero. Preserve the template, selector, UID and configuration references. Let Kubernetes scale down every active ReplicaSet, including both sides of an interrupted rollout. Allow graceful termination. Never delete Pods directly. If stopped before initial workload creation, create no Deployment, ReplicaSet or Pod. Reconcile required networking independently.
-3. Observe the actual drain. Require the current zero-count Deployment generation to be observed, zero desired and observed replicas on every owned ReplicaSet, and no remaining owned Pods, including terminating Pods. Check the ownership chain and investigate missing parents or orphaned descendants. For an initially stopped Application, verify absence of the workload. A missing object or filtered cache miss alone cannot prove termination.
-4. Recheck the current control, Application and workload before reporting `Stopped`. Pending termination, missing evidence or conflicting identities keep the stop unconfirmed. Reconcile an external scale-up back to zero and invalidate the stopped observation while capacity exists. Repeated stops at zero must not restart Pods or rewrite the template.
+1. Read the current Application UID and generation and confirm zero replicas. Verify ownership before modifying the Deployment. Report foreign objects as conflicts. Process deletion separately.
+2. Before resolving workload inputs, set only the existing owned Deployment's replica count to zero. Preserve the template, selector, UID and configuration references. Let Kubernetes scale down every active ReplicaSet, including both sides of an interrupted rollout. Allow graceful termination. Never delete Pods directly. At initial zero, defer workload creation or create the Deployment at zero. Never start a Pod. Reconcile required networking independently.
+3. Observe the actual drain. Require the current zero-count Deployment generation to be observed, zero desired and observed replicas on every owned ReplicaSet, and no remaining owned Pods, including terminating Pods. Check the ownership chain and investigate missing parents or orphaned descendants. For an initially stopped Application without a Deployment, verify absence of the workload. A missing object or filtered cache miss alone cannot prove termination.
+4. Recheck the current Application and workload before reporting `Stopped`. Pending termination, missing evidence or conflicting identities keep the stop unconfirmed. Reconcile an external scale-up back to zero and invalidate the stopped observation while capacity exists. Repeated stops at zero must not restart Pods or rewrite the template.
 
 Stopping requires no registry access, successful pull, health check, shared ConfigMap or Secret, new snapshot or certificate issuance. Report independent resource errors separately. While stopped, the Operator must never request positive replicas or activate a new workload template. An external writer or an in-flight Kubernetes action can temporarily create Pods before reconciliation converges. Observe and correct that drift. Restrict write access to managed resources.
 
@@ -195,35 +181,32 @@ Stopping does not delete the Application, uninstall the Operator, purge data, re
 
 ### Starting and recovery
 
-While stopped, validate and store changes to image, CPU, memory, replicas, probes and inline configuration. Watch relevant shared sources without activating a new template or allocating a new snapshot. Retain the last Deployment template and its protected references. Resolve the latest inputs on start.
+While replicas stay at zero, validate and store changes to image, CPU, memory, probes and inline configuration. Watch relevant shared sources without activating a new template or allocating a new snapshot. Retain the last Deployment template and its protected references. Resolve the latest inputs on start.
 
-1. After committing running intent, read the latest valid spec. If a stop has been applied, wait for the full drain even when a start arrives during termination. A superseded stop that never reached the workload need not interrupt it. If there is no prior workload, verify absence and use ordinary initial creation after successful preparation.
+1. Read the latest valid spec and confirm a positive count. If a stop has been applied, wait for the full drain even when a start arrives during termination. A superseded stop that never reached the workload need not interrupt it. If there is no prior workload, verify absence and use ordinary initial creation after successful preparation.
 2. Resolve current dependencies, image policy and effective configuration. Check ownership and verify any pending snapshot against the latest inputs. Never activate stale or incomplete data. If a required input is unavailable, keep the drained workload at zero and report the obstacle.
 3. For an existing zero-count Deployment, apply the current strategy and verified template **at zero**. Wait for Kubernetes to observe that generation and identify the owned target ReplicaSet matching the template at zero. Confirm every old ReplicaSet remains at zero and no owned Pods remain. This prevents proportional scaling from reviving an obsolete revision.
-4. Recheck the control UID, revision and intent, Application UID and generation, effective inputs and target. If anything changed, reassess before scaling. Update only the count to the latest requested value using optimistic concurrency. On conflict, reread and retry. Observe convergence before reporting readiness.
+4. Recheck the Application UID, generation and replica count, effective inputs and target. If anything changed, reassess before scaling. Update only the count to the latest requested value using optimistic concurrency. On conflict, reread and retry. Observe convergence before reporting readiness.
 
 A registry outage may first appear when a Pod attempts a pull. Report the actual failure and allow Kubernetes to retry. Do not rewrite the spec, roll back or automatically stop. A restored dependency or corrected spec must allow convergence.
 
-After restart, reconstruct progress from the control, Application, owned resources and verified configuration intent. A zero-count Deployment with a running request must pass the same drain and preparation checks. Repeated starts on a converged workload are no-ops. A newer stop supersedes pending start work. A newer start must honor any drain already applied. Recheck before each mutation and before publishing status. Kubernetes has no transaction across the Application and Deployment. Reconcile races promptly and never certify a superseded target.
+After restart, reconstruct progress from the Application, owned resources and verified configuration intent. A zero-count Deployment with a running request must pass the same drain and preparation checks. Repeated starts on a converged workload are no-ops. A newer stop supersedes pending start work. A newer start must honor any drain already applied. Recheck before each mutation and before publishing status. Kubernetes has no transaction across the Application and Deployment. Reconcile races promptly and never certify a superseded target.
 
 ## Execution and billing boundary
 
-The Operator executes the protected intent and reports workload observations. A future Core or billing component may request Stop through the authorized management interface when credit runs out. The execution path is independent of the commercial reason. The Operator does not manage wallets, balances, pricing, payments, subscriptions, credit decisions, billing calculations or financial transactions.
+The Operator executes Kubernetes requests and reports workload observations. A commercial service must control access to its own API and Kubernetes separately. Business systems alone decide which customer requests can reach that boundary. They own accounts, wallets, pricing, payments, subscriptions, credit decisions, commercial scheduling and billing.
 
-While running, resource charges follow the PaaS billing policy. A stop request alone does not establish completion. Once stopping completes, the future customer policy is as follows.
-
-| Resource | Customer charge after completed stop |
-| --- | --- |
-| CPU, RAM and network | No ongoing charge |
-| Retained persistent disk | Charge continues |
-
-Retained routes and shared infrastructure can still incur provider costs and network activity. Disk charges concern retained persistent storage. Future billing determines accounting boundaries, usage, charges and financial records. An observed transition is an input to that system, never an authoritative financial transaction or ledger. No billing service, database, broker or commercial API is part of the Operator.
+A stop request can precede resource release by a termination grace period or longer. Retained resources can still consume infrastructure. An observed transition is evidence for external systems. Financial records and accounting policies remain outside the Operator.
 
 ## Replicas and scaling
 
-The optional `spec.replicas` is a JSON integer in the signed 32-bit range 1 through 2,147,483,647. Omission selects one replica. Reject zero, explicit `null`, strings such as `"3"`, booleans, fractional values, negatives and overflow before storage. Rejection preserves the stored spec and generation. The upper bound is independent of cluster capacity.
+`spec.replicas` is a JSON integer in the range 0 through 2,147,483,647. Use a structural default of one for an absent field and preserve explicit zero. Materialize the desired count so that scale reads have a value. Reject explicit `null`, strings such as `"3"`, booleans, fractions, negatives and overflow before storage. Rejection preserves the stored spec and generation. The upper bound is independent of cluster capacity.
 
-The [admission experiment](appendices/adr/0003-schema-and-admission.md#admission) rejected zero. [ADR 0001](appendices/adr/0001-application-contract.md#replicas-and-suspension) records the rationale for positive replicas and the rejected zero-as-suspension alternative. The first installable Operator requires [protected Stop and Start](#application-lifecycle).
+The [CRD subresources](https://kubernetes.io/docs/tasks/extend-kubernetes/custom-resources/custom-resource-definitions/#scale-subresource) are `status` and `scale`. Set `specReplicasPath` to `.spec.replicas` and `statusReplicasPath` to `.status.replicas`. Omit `labelSelectorPath`. The Scale selector is empty. The Deployment and Service use stable UID-based selectors. Autoscaling is outside scope.
+
+`kubectl scale application NAME -n NS --replicas=0` requests a stop. An explicit positive count starts or scales the workload. Scale reads expose the stored desired count and the latest observed count. Kubernetes returns zero for an absent status count, including before the first observation. Check the current generation and conditions for completion. Direct changes to the child Deployment count are drift to repair.
+
+[Client-side apply](https://kubernetes.io/docs/tasks/manage-kubernetes-objects/declarative-config/) sets an explicit count, so reapplying a positive count can restart a stopped workload. Omitting a count that was also absent from the last applied manifest leaves an independently scaled count alone. Removing a previously applied count can reset it to the default of one. [Server-side apply](https://kubernetes.io/docs/reference/using-api/server-side-apply/) tracks field managers. An explicit change can conflict with another owner. Removing the last owner’s count can restore the default. Check the stored count after applying. Use explicit zero to request a stopped workload.
 
 While running, set only the desired Deployment replica count when scaling alone. Keep the Pod template, selector, Service and configuration references stable. No new rollout or configuration revision is needed. Kubernetes adds Pods on scale-up and selects excess Pods for termination on scale-down. During an active rolling update, Kubernetes can distribute a scaling change across active ReplicaSets. Reevaluate readiness against the new count and target template. Never scale to zero as a response to failure. Autoscaling is outside scope.
 
@@ -377,7 +360,7 @@ Accepted security constraints: workloads must disable automatic ServiceAccount t
 
 The baseline workload uses the namespace's default ServiceAccount with automatic token mounting disabled. The Operator fixes the single container to `privileged: false`, `allowPrivilegeEscalation: false` and `seccompProfile: RuntimeDefault`; it adds no host namespaces, host ports or volumes. It does not impose non-root, a read-only root filesystem or a blanket capability drop on application images. Root entrypoints, runtime-default capabilities and writable image filesystems remain possible, subject to the cluster's own admission policy. This workload profile is separate from the non-root Operator manager profile and never overrides namespace policy. Actual nginx compatibility and admitted Pod behavior require the disposable-cluster tests; a passing builder or API test does not establish them.
 
-Only trusted provisioners with namespace-scoped Application create permission may create Applications, and only administrator-authorized configuration writers may change them. The baseline writer Role grants namespace-scoped get and patch, without the update verb. The admission UPDATE operation also covers Kubernetes PATCH requests. Admission additionally requires the corresponding provisioner or configuration-writer identity group; RBAC and fail-closed admission must both be installed and protected. Writing an image selects code to execute. Future Secret consumption can disclose namespace data to that code, so these grants belong only to identities trusted with the affected project resources. Before registry credentials, shared-source resolution or domains ship, their implementations must enforce the same authorization policy for registry, shared Secret and domain access and add corresponding authorization tests. Those features and checks are not present in the baseline.
+Grant Application writes only to identities trusted to run code in the namespace. Future Secret consumption can disclose namespace data to that code. Before registry credentials, shared sources or domains ship, enforce platform authorization for those resources and add corresponding authorization tests. Those features and checks are outside the baseline.
 
 Domains are allocated by an administrator; there is no DNS ownership service. Detect a conflicting host, including one in an unmanaged Ingress, and leave the foreign object untouched. HTTP routing is independent of TLS.
 
@@ -385,13 +368,11 @@ TLS requires an explicit installation setting and a configured ClusterIssuer. Fo
 
 ## Reconciliation and resource ownership
 
-A watch event requests a fresh evaluation of a namespace/name. It is not proof of the current state. Reevaluate on changes to the Application, its owned resources and relevant dependencies. Keep application data reads within the Application namespace. Use the dedicated installation namespace only for the protected control and installation resources. A filtered cache miss cannot establish that a name is free. Use an authoritative read when necessary, and avoid caching unrelated Secret payloads.
+A watch event requests a fresh evaluation of a namespace/name. It is not proof of the current state. Reevaluate on changes to the Application, its owned resources and relevant dependencies. Keep application data reads within the Application namespace. A filtered cache miss cannot establish that a name is free. Use an authoritative read when necessary, and avoid caching unrelated Secret payloads.
 
 The shared child helper uses `app-<prefix>-<digest>-<role>`: validate the Application name as a DNS subdomain, replace dots with hyphens, take the first 20 characters and trim edge hyphens for the prefix; the digest is the first 16 lowercase hexadecimal characters of SHA-256 over the complete original name. The role is a DNS label of at most 20 characters. The resulting label is at most 62 characters. Names depend only on the Application name and role, never its spec or generation. A collision cannot be bypassed by choosing another name. Revision resources must reserve any additional suffix space separately. Selectors use `paas.mhmirzaei.ir/application-uid` and `app.kubernetes.io/managed-by=paas-engine-operator`; neither mutable image, environment nor generation enters a selector. The container and named port use `app`.
 
 A same-namespace child is owned only when its controller reference has the Application group, kind, name and current UID. Labels do not establish ownership. A create collision is reread and verified. Updates recompute explicitly managed fields from a live read and use an optimistic resourceVersion patch; preserve unrelated metadata and API-allocated Service fields. Deletion verifies ownership and uses the observed child UID and resourceVersion as preconditions, protecting against both replacement and an ownership change. A conflict or missing object prompts a fresh reconciliation, never adoption or a stale retry. The shared helper returns a bounded ownership conflict containing only kind, namespace, name and a fixed reason.
-
-Protected controls are separate: they have no cross-namespace owner reference. A canonical control binds the exact Application namespace, name and UID and uses `ControlName` of that UID. Orphan cleanup requires an authoritative Application read showing absence or a different UID, and a canonical, unambiguous control. Delete with both the observed control UID and resourceVersion; on a failed precondition reread before retrying. The cleanup helper is available, but the manager has not yet wired its control watch or periodic orphan scan to deletion.
 
 Before writing a same-name object, verify its controller owner against the Application namespace, UID, name, kind and API group. Labels alone confer no authority. Never adopt an unowned, foreign or old-UID object. Use optimistic concurrency for updates. After `AlreadyExists` or a conflict, reread and repeat the ownership check. Use UID preconditions for deletion. Preserve Service allocations, unrelated metadata and fields owned by other actors.
 
@@ -399,10 +380,9 @@ The following ordering expresses the intended reconciliation behavior.
 
 ```text
 read current Application and relevant resources
-if absent: verify orphaned controls and let Kubernetes collect dependents
+if absent: let Kubernetes collect dependents
 else if deleting: block activation and follow ownership-based cleanup
-else if control is missing or uncertain: block activation and report uncertainty
-else if control intent is stopped:
+else if replicas equal zero:
     verify ownership and enforce zero before resolving workload inputs
     reconcile retained routing independently and observe termination
     publish the current stop evidence and resource conditions
@@ -419,7 +399,7 @@ else:
         publish the result for the current Application generation
 ```
 
-Recheck the instance, control revision and target before publishing success. If the input changed during processing, evaluate the new state. Repeating reconciliation with unchanged inputs and equivalent resources must cause no new rollout, redundant write or condition timestamp change. Independent API writes may succeed partially. A later pass must verify what exists and converge without assuming a transaction across resources.
+Recheck the Application UID, generation, count and target before publishing success. If the input changed during processing, evaluate the new state. Repeating reconciliation with unchanged inputs and equivalent resources must cause no new rollout, redundant write or condition timestamp change. Independent API writes may succeed partially. A later pass must verify what exists and converge without assuming a transaction across resources.
 
 Prefer Kubernetes garbage collection for owned resources. Add a finalizer only for a documented need beyond normal ownership. Removing a port or domain removes the corresponding owned networking resources. Shared inputs and foreign resources remain untouched.
 
@@ -429,9 +409,11 @@ Generation-correct readiness, UID-safe ownership, protecting healthy previous ca
 
 The status includes `observedGeneration` and conditions. Application and Deployment generations are independent. Compare the observed Deployment generation with its current generation, verify the desired template and owned resources, and evaluate current counters. A shared input can change the target without changing the Application generation. A Deployment `Progressing=True` condition alone is insufficient because it can persist after availability drops.
 
-For a running control intent with desired count `N`, report `Ready=True` only when all of the following hold.
+Set `status.replicas` to the observed number of non-terminating Pods across all owned ReplicaSets, including previous revisions and unready Pods. Verify the ownership chain. The count can exceed the desired count during a surge. When evidence is insufficient, omit the count and withhold success. Zero alone cannot prove drain because terminating Pods may remain.
 
-- The Application UID and generation and the control UID and generation still match the assessment. Required owned resources and the current desired template, including the selected configuration, are coherent.
+For a positive desired count `N`, report `Ready=True` only when all of the following hold.
+
+- The Application UID, generation and desired count still match the assessment. Required owned resources and the current desired template, including the selected configuration, are coherent.
 - The Deployment controller has observed the current Deployment generation. Its non-terminating total, updated, ready and available replica counts each equal `N`. No old or surplus active replicas remain in the rollout. Availability includes the stability interval.
 - The target belongs to the current ownership chain. A delayed event or an old ReplicaSet cannot establish success. Required routing and certificate operations have converged when applicable.
 
@@ -439,7 +421,7 @@ Readiness does not certify external DNS, uninterrupted traffic or identical imag
 
 ### Observed lifecycle and conditions
 
-The four observed states are required. Use the following condition mapping within the generation-aware status model. Derive the state from current observations and the control intent. No separate phase field is needed.
+Derive the four observed states from the current count and workload evidence. Publish conditions through the status subresource without a separate phase field.
 
 | Observation | Evidence | Readiness |
 | --- | --- | --- |
@@ -448,13 +430,11 @@ The four observed states are required. Use the following condition mapping withi
 | `Stopping` | Stop requested, drain pending, drift detected or termination unconfirmed. | False. Report uncertainty or failure separately from an ordinary drain. |
 | `Stopped` | Stop requested and verified termination evidence holds for the current instance. | False by intent. No application failure is implied. |
 
-The `status.observedControl` contains only `uid` and `generation` from the control metadata. Record the pair actually assessed alongside the Application's `observedGeneration` and conditions. A control spec change increments its generation without changing the Application generation. Recreating a control changes its UID even if the generation repeats. Treat resource versions as opaque write preconditions. Never compare generations across objects.
+Record the assessed Application generation in `status.observedGeneration` and each condition’s `observedGeneration`. Consumers must match the current Application UID and generation. Recheck them and the workload before publishing. A stale status write cannot certify a newer request.
 
-Require matching Application UID and generation, control UID and generation, current intent, owned workload and target evidence before accepting completion. Recheck both objects before publishing. If control is missing or uncertain, clear the current correlation, report the obstacle and withhold success. Consumers must compare observations with the current control. A stale status write cannot certify a newer command.
+Set `Ready=False` at zero. Set `Stopped=True` only for a current zero request with verified [termination evidence](#stopping-and-termination-evidence). Set it false for a positive request, including a start waiting for drain, or for observed active or terminating Pods. Use unknown for insufficient evidence at zero. Report independent errors separately so a missing input or pending certificate cannot mask termination.
 
-Use a dedicated `Stopped` condition for verified termination under a stopped intent. Set it false for a running intent or an observed active workload and unknown for insufficient evidence. During a start, distinguish a still-drained workload from an authorized stop. Keep readiness and bounded failure reasons separate so a missing source or pending certificate cannot mask completed termination. Status is read-only evidence for authors and never a command channel.
-
-Use the condition's `lastTransitionTime` for the observed change into or out of a verified stop. Preserve it across repeated reconciles and edits that leave the condition unchanged. Recheck evidence and advance the observed configuration or control revision even when the transition time stays unchanged. Correlate observations with the Application UID and generation and, where present, the Deployment UID, observed generation and target revision. Keep configuration identities opaque. The timestamp records observation, not exact process exit. A current condition is not a history of all transitions.
+Use the condition's `lastTransitionTime` for the observed change into or out of a verified stop. Preserve it across repeated reconciles and edits that leave the condition unchanged. Recheck evidence and advance the observed Application generation even when the transition time stays unchanged. Correlate observations with the Application UID and generation and, where present, the Deployment UID, observed generation and target revision. Keep configuration identities opaque. The timestamp records observation, not exact process exit. A current condition is not a history of all transitions.
 
 ### Failure and recovery scenarios
 
@@ -466,13 +446,13 @@ Retry transient errors with bounded backoff and limit API pressure. The followin
 | Broken image or failed readiness during a rolling update | Report the new target as unready. Preserve remaining healthy capacity where possible and protect the configuration of retained ReplicaSets. A partially advanced rollout may have fewer old Pods than it started with. |
 | Replacement image fails | Report the unavailable target and any loss of service. Old Pods may already have terminated. A later successful pull or corrected spec can restore capacity. |
 | Surge Pod cannot be scheduled | Report pending placement and a safe reason such as insufficient CPU or memory. Preserve the requested count and resources. If progress stalls, report `ProgressDeadlineExceeded` when observed. A pending Pod alone does not establish permanent failure. |
-| Stop with failed rollout or missing inputs | Drain the owned workload before resolving dependencies. Report stopping until verified. Retain the requested count and protected resources. |
+| Stop with failed rollout or missing inputs | Drain the owned workload before resolving dependencies. Report stopping until verified. Keep the desired count at zero and retain required resources. |
 | Start during drain or with a missing dependency | Wait for termination and a verified target. Report the obstacle. Do not scale stale replicas or change the request. |
 | User increases replicas while running | Scale the same Deployment. Withhold readiness until the additional target replicas are available. No replacement of healthy Pods is required solely for the count change. |
 | User decreases replicas while running | Let Kubernetes select excess Pods for termination. Reevaluate the new count without manually deleting Pods or rewriting the template. |
 | Same effective configuration submitted again | Reuse the valid matching snapshot. Avoid redundant writes, rollouts and condition transitions. |
 | Registry tag changes without an Application update | Do not start a rollout. A later container launch follows the selected pull policy and may use different bytes. |
-| Operator restarts during rollout | Read the current control, Application, owned Deployment, active ReplicaSets, Pods and snapshot intent from Kubernetes. Recompute the target and status. Continue only necessary work. Do not restart healthy Pods or assume the previous result is current. |
+| Operator restarts during rollout | Read the current Application, owned Deployment, active ReplicaSets, Pods and snapshot intent from Kubernetes. Recompute the target and status. Continue only necessary work. Do not restart healthy Pods or assume the previous result is current. |
 | Invalid request or unresolved dependency | Reject malformed input before persistence. For a valid request with a missing dependency or incomplete snapshot, report the obstacle and leave protected resources intact. Resume when the dependency is restored. |
 
 The following proposed reason names distinguish request rejection from runtime observations.
@@ -480,7 +460,6 @@ The following proposed reason names distinguish request rejection from runtime o
 | Stable reason | Use |
 | --- | --- |
 | `InvalidImage`, `InvalidResourceQuantity`, `ResourceBelowMinimum`, `RequestExceedsLimit`, `InvalidReplicas`, `InvalidPort`, `DomainRequiresPort`, `InvalidDomain`, `ProbeRequiresPort`, `InvalidProbePath`, `InvalidEnvName`, `InvalidEnvValue`, `InvalidEnvFrom`, `InvalidOverwrite`, `InvalidRegistrySecret` | Field-specific request rejection. Do not echo user values or Secret contents. |
-| `ControlUnavailable` | Missing, invalid or unreadable control. Preserve capacity and withhold activation or growth. |
 | `ContainerCrash`, `ProbeFailed` | Report a current crash or probe failure without exposing application output. |
 | `ReferenceNotFound` | A required same-namespace shared source or registry Secret is unavailable after admission. Include only safe source identity and field. |
 | `ImagePullBackOff`, `ErrImagePull` | A target container is waiting for an image. Report a safe observation without registry credentials or raw provider errors. |
@@ -501,11 +480,11 @@ Conditions must include the Application generation that produced the result and 
 - Disable automatic ServiceAccount token mounting in workloads. Exclude privileged and host access from the public API. Restrict references to the Application namespace. The administrator trust model must account for the ability to run code and read Secret data.
 - Keep environment values, Secret contents, credentials, sensitive annotations and complete objects out of diagnostics. Use bounded reasons and safe correlation fields in structured logs. Deduplicate and rate-limit events. Read-only diagnostic bundles use an explicit field allowlist and exclude application logs and last-applied annotations by default.
 - Expose metrics only with authenticated HTTPS access and a reader policy. Use a bounded set of labels. Exclude application names, UIDs, domains, image references, generations and error text. Disable profiling endpoints by default. Monitoring is optional.
-- Ordinary uninstall preserves CRDs, Applications, protected controls, workloads, shared data and the installation namespace. Preserve admission protection across removal and reinstall. Purge requires a separate explicit action.
+- Ordinary uninstall preserves the CRD, Applications, workloads, shared data and the installation namespace. Preserve admission protection across removal and reinstall. Purge requires a separate explicit action.
 
 ## Operational scope and installation
 
-The intended Alpha targets trusted, administratively managed clusters with one Namespace per Project. It supports existing images, one container, private registry references, positive scaling, protected Start and Stop, rolling and replacement updates, separate requests and limits, ordinary configuration and external Secrets. Workers can omit a port. A Service and single-domain Ingress are optional. TLS requires explicit installation configuration. The Operator must support ownership checks, bounded retries, interruption recovery and current-target readiness. Only tested distributions, versions, architectures, installation modes and measured limits may be advertised.
+The intended Alpha targets trusted, administratively managed clusters with one Namespace per Project when Core is used. The full Alpha covers existing images, one container, private registry references, native scaling including zero, rolling and replacement updates, separate requests and limits, ordinary configuration and external Secrets. Workers can omit a port. A Service and single-domain Ingress are optional. TLS requires explicit installation configuration. The Operator must support ownership checks, bounded retries, interruption recovery and current-target readiness. Only tested distributions, versions, architectures, installation modes and measured limits may be advertised.
 
 **Trust profile.** Use trusted project administrators and restricted configuration writers. A writer who can select an image and mount a Secret can expose project data. Do not rely on hiding Secret reads from a writer who can run arbitrary code with that Secret. Treat that ability as privileged. Limit references to authorized project inputs through platform authorization and admission. Restrict direct configuration writes to trusted project identities. Keep privileged credentials outside project namespaces and require platform controls for access, quotas, Pod Security and network isolation. Namespace separation alone is insufficient. Verify the cluster's RBAC, admission, network enforcement, ingress class and optional certificate dependencies. This design offers no hostile-tenant isolation guarantee.
 
@@ -513,21 +492,65 @@ The intended Alpha targets trusted, administratively managed clusters with one N
 
 Diagnose scheduling, image pulls, crashes, probe failures, missing dependencies, ownership conflicts and stalled rollouts using current conditions and safe workload observations. Report bounded reason codes and retry transient failures with backoff. Do not include environment values, credentials, raw provider errors, full objects or application logs in the bundle.
 
-**Evaluation installation.** The [evaluation installer decision](appendices/adr/0004-evaluation-installer.md) covers the fixed candidate and its admission trust. The [installation guide](../guides/en/installation.md) describes the available procedure.
+**Evaluation installation.** Use the [evaluation installer decision](appendices/adr/0004-evaluation-installer.md) for target checks, admission trust and bootstrap. The replacement must pair a verified image with its matching one-CRD bundle and immutable metadata. Verify exact inventory and identity before enabling access. Refuse a legacy CRD, legacy registration, partial installation or incompatible record. Preserve the earlier snapshot as [historical evidence](appendices/releases.md#fixed-evaluation-snapshot).
 
-**Release path.** The planned release installer selects an explicit GitHub Release version, fetches its published manifests and digest-pinned image references, and verifies integrity and provenance before applying. Check required tools, target context, permissions and prerequisites. Repeat installation of the same version must converge without unnecessary replacement. Use an explicit verified upgrade for version changes. No local Operator build is required. The fixed evaluation installer is available separately. The version-selectable release installer and final release are planned.
+**Release path.** The planned release installer selects an explicit GitHub Release version, fetches its published manifests and digest-pinned image references, and verifies integrity and provenance before applying. Check required tools, target context, permissions and prerequisites. Repeat installation of the same version must converge without unnecessary replacement. Use an explicit verified upgrade for version changes. No local Operator build is required. The evaluation installer follows a separate verification path. The version-selectable release installer and final release are planned.
 
-**Enforcement ordering.** Install CRDs, narrowly scoped permissions and admission dependencies first. Establish trusted serving certificates and a ready admission endpoint before registering fail-closed checks. Enable provisioning and workload reconciliation only after verifying protections. Keep admission available through upgrades. On a failure, suspend writes and restore the protected path before resuming. Never work around an outage with a fail-open policy.
+**Enforcement ordering.** Install the CRD, narrowly scoped permissions and admission dependencies first. Establish trusted serving certificates and a ready admission endpoint before registering fail-closed checks. Enable Application writes and workload reconciliation only after verifying protections. Keep admission available through upgrades. On a failure, suspend writes and restore the protected path before resuming. Never work around an outage with a fail-open policy.
 
-Ordinary uninstall preserves the CRDs, Applications, controls, workloads, shared data and installation namespace. Quiesce writers and revoke configuration and management writes before removing admission. Confirm enforcement is no longer needed for active writers, unregister webhook bindings before removing their backend, and verify removal. If writers cannot be isolated, retain working admission or defer removal. An absent enforcement mechanism cannot provide equivalent protection. Reinstall and verify safeguards before restoring access. Explicit purge is separate and must verify identity and retention rules.
+Ordinary uninstall preserves the CRD, Applications, workloads, shared data and installation namespace. Quiesce writers and revoke Application and scale writes before removing admission. Confirm enforcement is no longer needed for active writers, unregister webhook bindings before removing their backend, and verify removal. If writers cannot be isolated, retain working admission or defer removal. An absent enforcement mechanism cannot provide equivalent protection. Reinstall and verify safeguards before restoring access. Explicit purge is separate and must verify identity and retention rules.
 
 Core, billing, builds, registry hosting, autoscaling, persistent volume products and backups are outside this Alpha. No production capacity, recovery guarantee or supported distribution is established by the current experiments.
 
 ## Examples
 
-**Alpha illustration.** The baseline rejects the registry, strategy, routing and environment fields shown here. For a runnable example, use the [nginx quickstart](../guides/en/quickstart.md).
+**S02 target.** Use a verified replacement installation on a dedicated disposable cluster. Confirm the context and access to an empty `project-demo` namespace. Save this manifest as `application.yaml`. With replicas omitted, creation requests one nginx Pod.
 
-This full example illustrates the target contract. The image and paths are illustrative. No image availability, endpoint behavior or deployment is claimed. The provisioner supplies the Project namespace, authorized references and separate control.
+```yaml
+apiVersion: paas.mhmirzaei.ir/v1alpha1
+kind: Application
+metadata:
+  name: nginx
+  namespace: project-demo
+spec:
+  image: nginx
+  resources:
+    requests:
+      cpu: "100m"
+      memory: "64Mi"
+    limits:
+      cpu: "250m"
+      memory: "128Mi"
+  port: 80
+  probe:
+    readiness:
+      path: /
+```
+
+```sh
+kubectl apply -f application.yaml
+kubectl get applications -n project-demo
+kubectl get application nginx -n project-demo -o yaml
+```
+
+Check that `status.observedGeneration` and the Ready condition match `metadata.generation`. Wait for `Ready=True` and one observed replica. To update, edit the manifest and apply it again. To scale and stop, run each command separately and inspect the new generation after each write.
+
+```sh
+kubectl scale application nginx -n project-demo --replicas=3
+kubectl scale application nginx -n project-demo --replicas=0
+```
+
+Wait for `Stopped=True` and `Ready=False` at the current generation. To change resources while stopped, add `replicas: 0` under `spec` and apply the edited file. Start with an explicit count and verify readiness before deleting the example.
+
+```sh
+kubectl scale application nginx -n project-demo --replicas=1
+kubectl get application nginx -n project-demo -o yaml
+kubectl delete -f application.yaml
+```
+
+**Alpha illustration.** The baseline rejects the registry, strategy, routing and environment fields shown here.
+
+This full example illustrates the target contract. The image and paths are illustrative. No image availability, endpoint behavior or deployment is claimed. The administrator supplies the namespace and authorized references.
 
 ```yaml
 apiVersion: paas.mhmirzaei.ir/v1alpha1
@@ -568,7 +591,7 @@ spec:
       value: false
 ```
 
-The minimal worker omits routing and HTTP probes. With running intent and no replica count, it requests one copy.
+The minimal worker omits routing and HTTP probes. With no replica count, it requests one copy on creation.
 
 ```yaml
 apiVersion: paas.mhmirzaei.ir/v1alpha1
@@ -587,13 +610,11 @@ spec:
       memory: "128Mi"
 ```
 
-The [English guide](../guides/en/README.md#how-many-copies-would-run) shows a three-replica configuration and how to scale it to four.
-
 The [no-port fixture](../../modules/operator/tests/testdata/contracts/worker.yaml) uses a pinned image digest and omits HTTP probes. It illustrates the worker manifest shape using nginx as a schema example. The [precedence examples](../../modules/operator/tests/testdata/contracts/environment-precedence.json) include expected results for synthetic inputs.
 
 ## Scope and validation limits
 
-**Disposable workload evidence.** The [protected main run](https://github.com/mirzawho/paas-engine/actions/runs/52799095340) used bundle revision `038cb1a70a9587f49d6cbd0513fdde480d3db8225d5d22bdf2b3f2a533968ef9` and the [published image](https://github.com/mirzawho/paas-engine/actions/runs/52782599394) from `b389d3d5203b94748758db5dfb1c67d8f9bdf37736c26a63886a2ef631ee86f6`. The pinned OCI index was `sha256:0be5cb0baf0d26daa2e8721d0ea7c58d1328ffb66c31a40c44aaee425a7f0774`. Each single-node kind cluster ran Kubernetes 1.37.0 on Linux amd64 or arm64. The tests covered the installed admission and roles, repeat installation, current readiness, internal HTTP, scaling, protected drain, restart and resumption. They establish neither multi-node nor production compatibility.
+**Historical workload evidence.** The [protected main run](https://github.com/mirzawho/paas-engine/actions/runs/52799095340) used bundle revision `038cb1a70a9587f49d6cbd0513fdde480d3db8225d5d22bdf2b3f2a533968ef9` and the [published image](https://github.com/mirzawho/paas-engine/actions/runs/52782599394) from `b389d3d5203b94748758db5dfb1c67d8f9bdf37736c26a63886a2ef631ee86f6`. The pinned OCI index was `sha256:0be5cb0baf0d26daa2e8721d0ea7c58d1328ffb66c31a40c44aaee425a7f0774`. Each single-node kind cluster ran Kubernetes 1.37.0 on Linux amd64 or arm64. The tests covered the installed admission and roles, repeat installation, current readiness, internal HTTP, scaling, protected drain, restart and resumption. These results cover the earlier protected lifecycle. The replacement requires fresh evidence on both architectures. Multi-node and production compatibility remain unverified.
 
 **API-server experiments and remaining validation.** The [dependency appendix](appendices/dependencies.md) distinguishes Kubernetes client modules v0.37.4 from the tested 1.37.0 API server. Kubernetes 1.37.4 remains untested. The disposable server has no kubelet or controller manager. It cannot establish workload execution, garbage collection, network traffic, certificate issuance or production availability.
 
@@ -609,20 +630,23 @@ The [no-port fixture](../../modules/operator/tests/testdata/contracts/worker.yam
 
 ### Required lifecycle validation
 
-Use these scenarios to verify the baseline and repeat them as the remaining Alpha features become available. Use ordinary API-server create and update requests to verify positive integer bounds, omission, explicit null and rejection of lifecycle fields without changing the prior generation. Test immutable control identity, intent validation, conditional patches, admission protection and RBAC with distinct credentials and authorization enabled. Verify trusted create and denial of unauthorized replacement. Check denied writes to the control, status, protected metadata and managed Deployments. Test authorized writes and stale preconditions. A default privileged envtest client cannot prove these boundaries. The experiment checks rejection of selected lifecycle fields. It cannot prove Pod behavior.
-
-Use a disposable cluster with a real controller, scheduler and kubelets. Record the Operator image, Kubernetes version, Application and control UIDs and generations, Deployment UID and observed generation, ReplicaSet and Pod identities, requests and conditions. Use bounded waits and redacted diagnostics. Exercise the baseline on the first installable bundle. Repeat it with the complete configuration and networking features on the release candidate and verify the published release.
+Use a disposable API server with authorization enabled for persistence and admission. Use fresh dedicated clusters with real controllers, schedulers and kubelets for workload evidence. Record the Operator image, runtime identity, server version, Application UID and generation, Deployment UID and observed generation, ReplicaSet and Pod identities, requests and conditions. Use bounded waits and redacted diagnostics.
 
 | Scenario | Required observations |
 | --- | --- |
-| Register and start | Explicit running intent starts one replica when replicas are omitted. A positive count converges. An authorized stop before workload creation prevents startup. Watch for transient Pods across restart. |
-| Stop a healthy or unhealthy workload | Keep the spec and Service identity. Observe termination, zero owned ReplicaSet counts, no owned Pods and released CPU and memory requests in scheduler accounting. Check the stopped transition and absence of ready application endpoints after propagation. |
-| Stop during a failed or interrupted rollout | Drain all revisions despite failed pulls, readiness or missing shared sources. Protect referenced snapshots. Start during drain and verify that no obsolete revision scales up. |
-| Edit while stopped | Reapply the manifest and change image, CPU, memory, replicas, inline and shared inputs. Attempt user-controlled metadata overrides. Confirm no new Pods or snapshot activation. Restart the Operator and repeat the stop. Externally scale the Deployment and verify correction. |
-| Start and recover | Verify the latest requested count, actual image IDs, resources and effective configuration on every new Pod. Test unavailable dependencies, failed pulls, recovery, repeated requests, superseded generations and restarts during both transitions. Verify stable identities and no spec rewrite. |
-| Authorization and durable control | Use the native management procedure. Verify no patch follows a failed, empty, ambiguous or mismatched Application read. Deny an ordinary author a control patch, Application replacement, status write and direct scale operation. Restart or fail over the controller. Remove a control in an isolated fault test and verify no automatic start or scale-up. Preserve existing running capacity. |
-| Identity and supersession | Delete and recreate an Application with the same name. An old UID or orphan cannot govern its replacement. Interrupt provisioning between the Application and control writes. Verify that recovery cannot silently start. Interrupt cleanup and check UID-safe orphan handling. Race lifecycle requests and configuration updates. Verify stale control evidence cannot certify a newer command even with an unchanged Application generation. |
+| API and defaulting | Exercise create and update with omitted replicas, explicit zero, positive counts and the maximum. Reject null, fractions, strings, booleans, negatives, overflow and legacy fields without changing prior spec or generation. Verify status isolation. |
+| Native scale | Exercise get, update, patch and kubectl scale. Compare desired and observed values. Test invalid counts and stale preconditions. Record any typed decoding or patch normalization before admission. |
+| Apply and access | Use ordinary admin and scoped identities. Verify client-side and server-side apply, metadata, no-op reapply, explicit resume, omission and field conflicts. Deny unauthorized spec, status, workload and cross-namespace writes. Verify read-only and scale-only grants independently. |
+| Admission and installation | Check live TLS, fail-closed behavior for both write paths, actual manager permissions and owner references. Verify fresh and repeat installs in both trust modes. Refuse incompatible inventory and records. |
+| Initial execution | Apply one nginx manifest and observe one ready replica, then scale to two and three. Check HTTP, actual images and resources, stable Deployment and Service identities and no unnecessary template revision. Verify initial zero starts no Pods across restart. |
+| Stop a healthy or unhealthy workload | Scale to zero. Observe termination, zero owned ReplicaSet counts, no owned Pods and released CPU and memory requests in scheduler accounting. Verify current Stopped and unready conditions, retained Service allocation and no ready endpoints after propagation. |
+| Interrupted rollout | Drain all revisions despite failed pulls, readiness or missing shared sources. Protect referenced snapshots. Start during drain and verify no obsolete revision scales up. |
+| Edit at zero | Change image, CPU, memory and probes while keeping zero. Later exercise inline and shared inputs. Verify no activation or new snapshot. Restart the Operator, repeat the stop and check that external Deployment scaling is corrected. |
+| Start and recover | Verify the explicit count, latest template, actual image IDs, resources and effective configuration on every new Pod. Exercise failed readiness, continued traffic from healthy old Pods, corrected input, missing dependencies, repeated requests and restarts. |
+| Identity and supersession | Race zero, positive and zero requests with configuration edits. Reject stale writes and disregard stale success. Delete and recreate the same name. Check UID-safe cleanup, foreign collisions, same-name namespace isolation and a namespace created after startup. |
 | Uncertain termination | Exercise node loss and forced deletion in an isolated fault test. Verify honest uncertainty reporting and no claim of physical fencing. Check condition timestamps, generation correlation and absence of secret material. |
+
+Repeat applicable cases as configuration and networking features become available. Verify the release candidate and published release separately.
 
 Verify that the Operator contains no pricing, credit, payment or accounting logic. Record actual authorization and workload evidence separately.
 
@@ -632,18 +656,18 @@ Verify that the Operator contains no pricing, credit, payment or accounting logi
 | --- | --- |
 | Shape, quantities, field removal and JSON preservation | Run `make check`. Compare fixtures with the generated schema. Use ordinary API requests and verify rejected updates preserve the prior generation. |
 | Configuration precedence and sensitivity | Check the synthetic precedence cases. Future pure normalization tests and workload tests must prove selected values, immutable references and no leak on failed rollout. |
-| Authorization and lifecycle | Exercise distinct identities, actual admission and RBAC, missing control, stale requests, replacement UIDs and administrator commands. Run the lifecycle matrix on a disposable workload cluster. |
+| Authorization and lifecycle | Exercise distinct identities, actual admission and RBAC, native scale, stale requests, replacement UIDs and ordinary administrator commands. Run the lifecycle matrix on a disposable workload cluster. |
 | Execution and networking | Verify real image IDs, per-replica quantities, scheduling, startup and readiness behavior, rolling and replacement updates, Service identity, traffic and optional TLS. |
 | Operations and release | Verify redacted signals and bounded labels, failed dependency recovery, repeat installation, upgrade and removal using the actual release artifacts. Demonstrate the first bundle and final release independently. |
 | Production envelope | Publish only measured capacity, fault and soak results and verified distribution and architecture combinations. Synthetic and API-only evidence cannot establish them. |
 
 ## Module layout and verification
 
-The only Go module is `modules/operator`. The API tests live in `tests/integration` and `tests/testdata/contracts`. The baseline API, admission and protected workload lifecycle are implemented. The installation and workload checks live in `tests/e2e`. The tree includes planned `internal/env` and `internal/observability` packages and future work within existing packages. Create directories only when they have real responsibilities.
+The only Go module is `modules/operator`. The API tests live in `tests/integration` and `tests/testdata/contracts`. The installation and workload checks live in `tests/e2e`. The tree includes planned `internal/env` and `internal/observability` packages and future work within existing packages. Create directories only when they have real responsibilities.
 
 ```text
 modules/operator/
-  api/v1alpha1/          Application, control and status types, scheme and generated copies
+  api/v1alpha1/          Application and status types, scheme and generated copies
   cmd/manager/           process startup, manager wiring and health endpoints
   internal/config/       installation settings and validation
   internal/validation/   strict API checks and quantity comparison
@@ -659,7 +683,7 @@ modules/operator/
 
 ### Baseline Operator permission matrix
 
-This matrix describes the baseline permissions. The installed roles are exercised in disposable clusters. The matrix alone does not establish workload execution. `role.yaml` is generated from controller markers with `make manifests`; namespaced rules are generated from markers in the RBAC package. Bind the cluster role only to the Operator ServiceAccount, and bind the namespaced role only in `paas-engine-system`.
+This matrix describes the baseline permissions. Verify the installed roles in disposable clusters. The matrix alone does not establish workload execution. `role.yaml` is generated from controller markers with `make manifests`; namespaced rules are generated from markers in the RBAC package. Bind the cluster role only to the Operator ServiceAccount, and bind the namespaced role only in `paas-engine-system`.
 
 | Scope | API group and resource | Verbs | Purpose |
 | --- | --- | --- | --- |
@@ -670,16 +694,15 @@ This matrix describes the baseline permissions. The installed roles are exercise
 | Cluster | apps replicasets | get, list, watch | Observe workload descendants. |
 | Cluster | core pods | get, list, watch | Observe workload descendants. |
 | Cluster | admissionregistration.k8s.io validatingwebhookconfigurations, name `paas-engine-webhook` | get | Verify the fail-closed registration. |
-| System namespace | paas.mhmirzaei.ir applicationcontrols | get, list, watch, delete | Observe controls and delete verified orphans only. |
 | System namespace | coordination.k8s.io leases | get, create, update | Leader election. |
 
-Owner references use `blockOwnerDeletion: false`; they do not require Application finalizer permission or a custom finalizer. The API fixture must verify owner-reference admission under the Operator identity. RBAC cannot limit workload or control deletes to owned objects: authoritative UID and ownership checks are mandatory. The Operator has no Application spec write, Namespace, Secret, node, persistent volume, RBAC or impersonation permission. Future shared source, registry credential, domain, certificate or monitoring capabilities must explicitly revise the matrix, bundle and positive and negative authorization tests in the same change.
+Owner references use `blockOwnerDeletion: false`; they do not require Application finalizer permission or a custom finalizer. The API fixture must verify owner-reference admission under the Operator identity. RBAC cannot limit workload deletes to owned objects: authoritative UID and ownership checks are mandatory. The Operator has no Application spec or scale write permission and no Namespace, Secret, node, persistent volume, RBAC or impersonation permission. Future shared source, registry credential, domain, certificate or monitoring capabilities must explicitly revise the matrix, bundle and positive and negative authorization tests in the same change.
 
-Only trusted provisioners may create Applications, and configuration, management and Operator credentials remain separate. Creating an Application can launch code; image selection and future same-namespace Secret or shared-source references can expose project data. Same-namespace checks and runtime ownership checks do not authorize an end user or provide hostile-tenant isolation. Future features must enforce or clearly limit the reviewed administrator policy.
+Keep user and Operator credentials separate. Creating an Application can launch code. Future references to same-namespace Secrets or shared sources can expose project data. Same-namespace checks and runtime ownership checks provide no hostile-tenant isolation.
 
-The shared Application and Deployment watches require cluster-wide list/watch access; protected ApplicationControl reads and watches are limited to the installation namespace. The trusted-administrator profile still applies. Because Applications may reside in `paas-engine-system`, deleting that namespace can delete user workloads; ordinary uninstall must preserve it.
+The shared Application and Deployment watches require cluster-wide list and watch access. Applications may reside in `paas-engine-system`. Deleting that namespace can delete user workloads. Ordinary uninstall must preserve it.
 
-The manager starts the trusted admission endpoint before requiring the installed validating registration. Manager readiness requires the Application, Deployment, Service and system-namespace control watches and synchronized caches, trusted serving TLS and the matching fail-closed registration. Its current controller reconciles a Deployment for verified running intent and publishes a Ready condition only for the current Application generation and control UID/generation after owned Deployment rollout and baseline Service evidence converge. A configured readiness probe affects Pod readiness; without one, Ready does not prove HTTP application health. A non-running or missing control withholds Ready. A verified stop scales an existing owned Deployment to zero without preparing a new template. The controller reports Stopped only after observing zero replicas and no owned Pods. On Start it verifies the current template and matching ReplicaSet at zero before restoring the positive count. The manager source manifest uses an unconfigured image placeholder. The reviewed bundle pins the published image by digest. Disposable cluster tests cover this bundle, the baseline workload and installed roles. Production permissions and deployment remain unverified. See the [admission installation notes](../../modules/operator/config/webhook/README.md).
+The manager starts the trusted admission endpoint before requiring the installed validating registration. Readiness requires the Application, Deployment and Service watches, synchronized caches, trusted serving TLS and the matching fail-closed registration. The manager source manifest uses an unconfigured image placeholder. The bundle must pin a verified image by digest. Verify actual permissions and workload behavior on disposable clusters.
 
 Use the pinned [toolchain and libraries](appendices/dependencies.md). Use controller-runtime manager, clients, watches and reconciliation, Kubernetes API types and quantity helpers, and the existing logging and metrics facilities. Keep unit tests beside deterministic logic. Use live reads for decisions that cannot rely on cached observations. Do not introduce a plugin framework or Core packages.
 
@@ -691,4 +714,4 @@ Use the pinned [toolchain and libraries](appendices/dependencies.md). Use contro
 - [Pinned dependencies and reproducible verification](appendices/dependencies.md)
 - [Operator candidate images](appendices/releases.md)
 
-The [White Paper](white-paper.md) explains the product's motivation and high-level design. These appendices preserve design rationale and experimental evidence. The S02 candidate supports protected Stop and Start. Automatic orphan cleanup remains future work. Complete Alpha and production validation remain outstanding.
+The [White Paper](white-paper.md) explains the product’s motivation and high-level design. The appendices preserve rationale and experimental evidence. The corrected S02 evaluation and production validation remain pending.
