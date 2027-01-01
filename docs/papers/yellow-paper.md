@@ -111,7 +111,7 @@ Reject public lifecycle fields and aliases. The earlier protected API and the re
 
 ## Input validation and admission
 
-Reject malformed input before storage. Validate the declared fields, their types and bounds, then check relationships between fields. Reject unsupported fields and requests for unavailable capabilities rather than pruning or accepting them silently. An omission and an explicit JSON null may have different meanings. Preserve explicit nulls for validation and default only absent fields.
+Reject malformed Application input before storage. Validate the declared fields, their types and bounds, then check relationships between fields. Reject unsupported fields and requests for unavailable capabilities rather than pruning or accepting them silently. An omission and an explicit JSON null may have different meanings. Preserve explicit nulls for validation and default only absent fields where the contract supplies a default.
 
 For example, a nonempty domain requires a port. A malformed image reference fails validation even if the registry is reachable. A syntactically valid reference that cannot be pulled fails during execution. Admission must leave a previously valid spec and generation intact on rejection. Admission validates syntax before storage and reconciliation checks live registry Secret availability, type and host collisions. A missing dependency must not block stopping.
 
@@ -128,7 +128,9 @@ The [admission handler](../../modules/operator/internal/webhook/application.go) 
 
 Allow ordinary labels, annotations including `kubectl.kubernetes.io/last-applied-configuration`, and Kubernetes-managed fields. Metadata never selects execution or establishes child ownership. Kubernetes protects identity and isolates status writes through `applications/status`. The webhook requires no PaaS-specific groups.
 
-Admission sees the object Kubernetes delivers after decoding, defaulting and patch processing. Reject explicit null replicas in the full Application. A patch that removes a field can leave it absent and trigger defaulting. A typed Scale can lose the distinction between an omitted or null count and zero during decoding. The webhook cannot validate discarded wire input. Test the supported server’s actual behavior and require an explicit integer count from Scale clients.
+Admission sees the object Kubernetes delivers after decoding, defaulting and patch processing. On the full Application, reject explicit null replicas. A JSON merge patch with a null member removes that member, so an absent count can default to one.
+
+Scale clients must send an explicit integer count. Kubernetes uses a [typed Scale count](https://github.com/kubernetes/kubernetes/blob/v1.37.0/staging/src/k8s.io/api/autoscaling/v1/types.go#L129-L137) and [writes it to the parent](https://github.com/kubernetes/kubernetes/blob/v1.37.0/staging/src/k8s.io/apiextensions-apiserver/pkg/registry/customresource/etcd.go#L286-L338). The webhook must accept a valid zero even when serialization omits the count. Kubernetes can normalize null or omission to the same zero before admission. The webhook cannot reject those original wire forms independently of valid zero. See the [Kubernetes 1.37.0 probe](appendices/adr/0003-schema-and-admission.md#native-scale-probe).
 
 Install the [webhook Service](../../modules/operator/config/webhook/service.yaml) with the matching manager selector. Supply the serving pair as `tls.crt` and `tls.key` and public trust as `ca.crt` from protected storage. The certificate must identify `paas-engine-webhook.paas-engine-system.svc` and chain to the installation's trusted CA. The [server and registration](../../modules/operator/internal/webhook/certificates.go) validate the serving identity and construct the fail-closed registration with the public CA bundle. Verify that the serving endpoint is ready before registering. Wait for manager readiness after registration. Controller-runtime watches the serving pair for renewal. The endpoint readiness check reloads public trust and verifies the certificate actually served. For CA rotation, maintain overlapping trust during the transition and verify the replacement before removing old trust.
 
@@ -200,7 +202,7 @@ A stop request can precede resource release by a termination grace period or lon
 
 ## Replicas and scaling
 
-`spec.replicas` is a JSON integer in the range 0 through 2,147,483,647. Use a structural default of one for an absent field and preserve explicit zero. Materialize the desired count so that scale reads have a value. Reject explicit `null`, strings such as `"3"`, booleans, fractions, negatives and overflow before storage. Rejection preserves the stored spec and generation. The upper bound is independent of cluster capacity.
+In the full Application, `spec.replicas` is a JSON integer in the range 0 through 2,147,483,647. Use a structural default of one for an absent field and preserve explicit zero. Materialize the desired count so that scale reads have a value. Reject explicit `null`, strings such as `"3"`, booleans, fractions, negatives and overflow before storage. Rejection preserves the stored spec and generation. The upper bound is independent of cluster capacity.
 
 The [CRD subresources](https://kubernetes.io/docs/tasks/extend-kubernetes/custom-resources/custom-resource-definitions/#scale-subresource) are `status` and `scale`. Set `specReplicasPath` to `.spec.replicas` and `statusReplicasPath` to `.status.replicas`. Omit `labelSelectorPath`. The Scale selector is empty. The Deployment and Service use stable UID-based selectors. Autoscaling is outside scope.
 
@@ -634,8 +636,8 @@ Use a disposable API server with authorization enabled for persistence and admis
 
 | Scenario | Required observations |
 | --- | --- |
-| API and defaulting | Exercise create and update with omitted replicas, explicit zero, positive counts and the maximum. Reject null, fractions, strings, booleans, negatives, overflow and legacy fields without changing prior spec or generation. Verify status isolation. |
-| Native scale | Exercise get, update, patch and kubectl scale. Compare desired and observed values. Test invalid counts and stale preconditions. Record any typed decoding or patch normalization before admission. |
+| Application and defaulting | Exercise create and update with omitted replicas, explicit zero, positive counts and the maximum. Reject null in the full object, fractions, strings, booleans, negatives, overflow and legacy fields without changing prior spec or generation. Test field removal by merge patch separately. Verify status isolation. |
+| Native scale | In [#157](https://github.com/mirzawho/paas-engine/issues/157), exercise get, update, patch and kubectl scale with the generated CRD and real handler. Compare desired and observed values. Reject negative, fractional, string, boolean and overflow counts and stale writes without changing spec or generation. Repeat the [probe](appendices/adr/0003-schema-and-admission.md#native-scale-probe) for zero, omission and null. Record the admission payload and stored count for each. |
 | Apply and access | Use ordinary admin and scoped identities. Verify client-side and server-side apply, metadata, no-op reapply, explicit resume, omission and field conflicts. Deny unauthorized spec, status, workload and cross-namespace writes. Verify read-only and scale-only grants independently. |
 | Admission and installation | Check live TLS, fail-closed behavior for both write paths, actual manager permissions and owner references. Verify fresh and repeat installs in both trust modes. Refuse incompatible inventory and records. |
 | Initial execution | Apply one nginx manifest and observe one ready replica, then scale to two and three. Check HTTP, actual images and resources, stable Deployment and Service identities and no unnecessary template revision. Verify initial zero starts no Pods across restart. |

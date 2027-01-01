@@ -1,6 +1,6 @@
 # ADR 0003 — Application schema and admission
 
-**Status** Historical experimental evidence from Kubernetes 1.37.0. The [Yellow Paper](../../yellow-paper.md) distinguishes the accepted contract from these observations. The [dependencies](../dependencies.md) and [integration tests at the evaluation revision](https://github.com/mirzawho/paas-engine/blob/dab50685b751a02926def0c9a1fc71be88e78d32d86921aef83a54fd25298030/modules/operator/tests/integration/schema_spike_test.go) document the experiment.
+**Status** Experimental evidence from Kubernetes 1.37.0. The [Yellow Paper](../../yellow-paper.md) distinguishes the accepted contract from these observations. The [dependencies](../dependencies.md) and [integration tests at the evaluation revision](https://github.com/mirzawho/paas-engine/blob/dab50685b751a02926def0c9a1fc71be88e78d32d86921aef83a54fd25298030/modules/operator/tests/integration/schema_spike_test.go) document the experiment.
 
 ## Representation
 
@@ -27,9 +27,25 @@ The accepted production admission path requires a trusted serving certificate, r
 
 The experiment rejected zero under the positive-only schema. The [revised replica contract](../../yellow-paper.md#replicas-and-scaling) requires zero, defaulting only on omission, and separate validation of full Application and Scale writes. The [admission requirements](../../yellow-paper.md#baseline-admission-installation) account for inputs normalized before validation.
 
+## Native scale probe
+
+A separate disposable Kubernetes 1.37.0 API server used a minimal namespaced Application CRD with status and scale. Its replica field was a nullable integer with bounds 0 through 2147483647 and default 1. A loopback TLS validating webhook recorded the delivered object and rejected explicit null counts. Each update started with two replicas. The probe read back the stored count and generation after each request.
+
+| JSON request | Observed result |
+| --- | --- |
+| Application create or PUT with replicas omitted | Stored one replica. |
+| Application PUT with `replicas: 0` | Stored zero. |
+| Application PUT with `replicas: null` | Rejected. Count and generation stayed unchanged. |
+| Application merge PATCH with `replicas: null` | Removed the field and defaulted to one. |
+| Scale PUT with `spec: {}`, `replicas: null` or `replicas: 0` | Each delivered an `autoscaling/v1` Scale with `spec.replicas` omitted. Each stored zero and advanced generation by one. |
+| Scale merge PATCH with `replicas: null` | Stored zero and advanced generation by one. |
+| Scale PUT with a negative count, fraction, string, boolean or overflow | Rejected. Count and generation stayed unchanged. |
+
+The [Kubernetes 1.37.0 Scale type](https://github.com/kubernetes/kubernetes/blob/v1.37.0/staging/src/k8s.io/api/autoscaling/v1/types.go#L129-L137) uses an `int32` with `omitempty`. The [scale update path](https://github.com/kubernetes/kubernetes/blob/v1.37.0/staging/src/k8s.io/apiextensions-apiserver/pkg/registry/customresource/etcd.go#L286-L338) copies that value into the parent. These observations apply only to the tested requests and server. The synthetic CRD and webhook provide no evidence of the replacement Operator, its RBAC or workload behavior. [#157](https://github.com/mirzawho/paas-engine/issues/157) must repeat the cases against the generated schema and actual admission handler.
+
 ## Limits
 
-The results below describe the original experiment. The [historical S02 workload tests](../../yellow-paper.md#scope-and-validation-limits) exercised the earlier installed baseline separately.
+The following limits describe the original schema experiment. The [historical S02 workload tests](../../yellow-paper.md#scope-and-validation-limits) exercised the earlier installed baseline separately.
 
 The wire test sent invalid UTF-8 directly in a JSON string. The API server replaced the invalid byte with U+FFFD before admission. The handler rejects malformed UTF-8 when it receives it and rejects NUL in direct environment text. It cannot distinguish an upstream replacement character from a literal one. Strict rejection of malformed transport bytes requires a boundary before Kubernetes decoding. Do not silently reject valid U+FFFD text. Preserve the final text requirement and report this transport limitation.
 
