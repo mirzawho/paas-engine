@@ -788,8 +788,8 @@ func TestApplicationStopStart(t *testing.T) {
 		t.Fatal("expected graceful termination of the prior target", err)
 	}
 	t.Logf("terminating pod=%s gracePeriod=%ds Application generation=%d", old.UID, *old.Spec.TerminationGracePeriodSeconds, app.GetGeneration())
-	app = patchConfiguration(t, objects, app, `{"spec":{"image":"`+fixtureNginx+`","probe":{"readiness":{"path":"/"}},"resources":{"requests":{"cpu":"125m","memory":"80Mi"},"limits":{"cpu":"300m","memory":"160Mi"}}}}`)
 	observeTemplate := watchResumeTemplate(t, admin, app)
+	app = patchConfiguration(t, objects, app, `{"spec":{"image":"`+fixtureNginx+`","probe":{"readiness":{"path":"/"}},"resources":{"requests":{"cpu":"125m","memory":"80Mi"},"limits":{"cpu":"300m","memory":"160Mi"}}}}`)
 	app = scaleApplication(t, objects, app, 2)
 	terminating, err := pods.Get(ctx, old.Name, metav1.GetOptions{})
 	if err != nil || terminating.UID != old.UID || terminating.DeletionTimestamp == nil {
