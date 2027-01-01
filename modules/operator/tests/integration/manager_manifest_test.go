@@ -28,7 +28,7 @@ import (
 )
 
 func TestManagerManifest(t *testing.T) {
-	data, err := exec.Command("make", "-s", "-C", "../..", "render-manager").Output()
+	data, err := exec.Command("make", "--no-print-directory", "-s", "-C", "../..", "render-manager").Output()
 	if err != nil {
 		t.Fatal("render manager and RBAC components", err)
 	}
@@ -123,7 +123,11 @@ func checkManagerAccess(t *testing.T, objects map[string]unstructured.Unstructur
 		{"coordination.k8s.io", "leases", "", "update", systemNamespace, "", true},
 		{"coordination.k8s.io", "leases", "", "get", systemNamespace, "", true},
 		{api.GroupVersion.Group, "applications", "", "patch", "project", "", false},
+		{api.GroupVersion.Group, "applications", "", "create", "project", "", false},
+		{api.GroupVersion.Group, "applications", "", "update", "project", "", false},
+		{api.GroupVersion.Group, "applications", "", "delete", "project", "", false},
 		{api.GroupVersion.Group, "applications", "scale", "update", "project", "", false},
+		{api.GroupVersion.Group, "applications", "scale", "patch", "project", "", false},
 		{"", "secrets", "", "get", systemNamespace, "", false},
 		{"", "pods", "", "create", "project", "", false},
 		{"", "namespaces", "", "update", "", "", false},

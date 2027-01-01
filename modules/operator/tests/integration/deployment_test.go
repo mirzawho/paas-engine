@@ -474,6 +474,25 @@ func checkDeploymentWatch(t *testing.T, cfg *rest.Config, c client.Client, s *ru
 		cancel()
 		t.Fatal(err)
 	}
+	// Settle the initial status before starting the watches. The first cache
+	// event then performs a write-free reconcile with no timed retry.
+	app := &api.Application{ObjectMeta: metav1.ObjectMeta{Name: "observed", Namespace: "project"}, Spec: api.ApplicationSpec{Replicas: new(int32), Image: "nginx", Resources: api.Resources{Requests: api.Quantities{CPU: "100m", Memory: "64Mi"}, Limits: api.Quantities{CPU: "100m", Memory: "64Mi"}}}}
+	if err := c.Create(ctx, app); err != nil {
+		t.Fatal(err)
+	}
+	initial := operator.ApplicationReconciler{Client: c, Reader: c, Protected: func(context.Context) error { return nil }}
+	settled := func() {
+		t.Helper()
+		result, err := initial.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(app)})
+		if err != nil || !result.IsZero() {
+			t.Fatalf("unexpected retry while testing Deployment events: %v %v", result, err)
+		}
+	}
+	settled()
+	var stopped api.Application
+	if err := c.Get(ctx, client.ObjectKeyFromObject(app), &stopped); err != nil || !apiMeta.IsStatusConditionTrue(stopped.Status.Conditions, "Stopped") {
+		t.Fatalf("failed to establish an idle Application: %v", err)
+	}
 	done := make(chan error, 1)
 	go func() { done <- mgr.Start(ctx) }()
 	defer func() {
@@ -491,26 +510,31 @@ func checkDeploymentWatch(t *testing.T, cfg *rest.Config, c client.Client, s *ru
 			t.Fatalf("no fresh Application reads after %d: %v", previous, err)
 		}
 	}
-	app := &api.Application{ObjectMeta: metav1.ObjectMeta{Name: "observed", Namespace: "project"}, Spec: api.ApplicationSpec{Replicas: new(int32), Image: "nginx", Resources: api.Resources{Requests: api.Quantities{CPU: "100m", Memory: "64Mi"}, Limits: api.Quantities{CPU: "100m", Memory: "64Mi"}}}}
-	if err := c.Create(ctx, app); err != nil {
-		t.Fatal(err)
-	}
-	// One initial reconcile writes the initial zero observation. Its
-	// Application event triggers exactly one further, write-free reconcile.
-	expect(0)
-	if err := wait.PollUntilContextTimeout(ctx, 50*time.Millisecond, 10*time.Second, true, func(ctx context.Context) (bool, error) {
-		var live api.Application
-		if err := c.Get(ctx, client.ObjectKeyFromObject(app), &live); err != nil {
-			return false, err
+	// The initial cache event can still be finishing its last reads.
+	// Establish a quiet interval before attributing reads to a child event.
+	idle := func() int32 {
+		t.Helper()
+		current := reads.Load()
+		last := time.Now()
+		if err := wait.PollUntilContextTimeout(ctx, 50*time.Millisecond, 10*time.Second, true, func(context.Context) (bool, error) {
+			if next := reads.Load(); next != current {
+				current = next
+				last = time.Now()
+			}
+			return time.Since(last) >= 250*time.Millisecond, nil
+		}); err != nil {
+			t.Fatal("Application reads did not settle", err)
 		}
-		return apiMeta.IsStatusConditionTrue(live.Status.Conditions, "Stopped"), nil
-	}); err != nil {
-		t.Fatal(err)
+		return current
 	}
-	before := reads.Load()
+	expect(0)
+	before := idle()
+	// Use an owned child with a different name from the managed Deployment.
+	// Its watch events must enqueue the owner without changing drain evidence.
 	dep := &appsv1.Deployment{
 		ObjectMeta: metav1.ObjectMeta{Name: "owned", Namespace: app.Namespace, OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(app, api.GroupVersion.WithKind("Application"))}},
 		Spec: appsv1.DeploymentSpec{
+			Replicas: new(int32),
 			Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "owned"}},
 			Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "owned"}}, Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "app", Image: "nginx"}}}},
 		},
@@ -519,7 +543,8 @@ func checkDeploymentWatch(t *testing.T, cfg *rest.Config, c client.Client, s *ru
 		t.Fatal(err)
 	}
 	expect(before)
-	before = reads.Load()
+	settled()
+	before = idle()
 	generation := dep.Generation
 	dep.Status.ObservedGeneration = generation
 	if err := c.Status().Update(ctx, dep); err != nil {

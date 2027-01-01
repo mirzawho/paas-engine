@@ -10,6 +10,12 @@ verify_tests() {
   fi
 }
 
+read_runtime_blob() {
+  local digest=$1
+  docker exec "$cluster-control-plane" ctr -n k8s.io content get "$digest" >"$dir/runtime-manifest" || return 1
+  printf '%s  %s\n' "${digest#sha256:}" "$dir/runtime-manifest" | sha256sum -c -
+}
+
 # Resolve the running manager's image to the verified native build. A kind
 # import can have its own manifest digest even when the config is identical.
 verify_runtime_image() {
@@ -25,11 +31,21 @@ verify_runtime_image() {
     [[ $descriptor =~ ^sha256:[a-f0-9]{64}$ ]] || return 1
     [[ $digest == "$index" || $digest == "$descriptor" || $digest == "$config" ]] || return 1
   elif [[ $digest != "$config" ]]; then
-    # Query only the node created by this job. Match the actual manifest
-    # bytes to the digest reported by the Pod, then verify its config ID.
-    docker exec "$cluster-control-plane" ctr -n k8s.io content get "$digest" >"$dir/runtime-manifest" || return 1
-    printf '%s  %s\n' "${digest#sha256:}" "$dir/runtime-manifest" | sha256sum -c - || return 1
-    jq -e --arg config "$config" '.schemaVersion == 2 and .config.digest == $config' "$dir/runtime-manifest" >/dev/null || return 1
+    # The kind importer may expose an OCI index. Resolve only its native
+    # descriptor and verify both content hashes before comparing config IDs.
+    read_runtime_blob "$digest" || return 1
+    if jq -e 'has("manifests")' "$dir/runtime-manifest" >/dev/null; then
+      descriptor=$(jq -er --arg arch "$ARCH" '
+        select(.schemaVersion == 2) |
+        [.manifests[] | select(.platform.os == "linux" and .platform.architecture == $arch)] |
+        select(length == 1) | .[0].digest | select(test("^sha256:[a-f0-9]{64}$"))
+      ' "$dir/runtime-manifest") || return 1
+      read_runtime_blob "$descriptor" || return 1
+    fi
+    jq -e --arg config "$config" '.schemaVersion == 2 and .config.digest == $config' "$dir/runtime-manifest" >/dev/null || {
+      echo "Runtime manifest does not match the tested native config" >&2
+      return 1
+    }
   fi
   printf 'Verified runtime image ID: %s on linux/%s, config %s\n' "$id" "$ARCH" "$config"
 }

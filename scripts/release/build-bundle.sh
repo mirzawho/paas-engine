@@ -45,7 +45,7 @@ make -s -C "$copy" GIT_COMMIT="$source" COMMIT_DATE=unused SOURCE_DATE_EPOCH=0 g
 for file in api/v1alpha1/zz_generated.deepcopy.go config/crd/bases config/rbac/role.yaml config/rbac/system/role.yaml; do
   diff -qr "$mod/$file" "$copy/$file" || { echo "Generated drift in $file" >&2; exit 1; }
 done
-make -s -C "$mod" render-bundle > "$tmp/rendered"
+make --no-print-directory -s -C "$mod" render-bundle > "$tmp/rendered"
 python3 "$root/scripts/release/validate-bundle.py" "$tmp/rendered"
 python3 - "$tmp/rendered" "$tmp/install.yaml" "$image" "$version" "$source" <<'PY'
 import sys

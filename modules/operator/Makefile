@@ -92,7 +92,7 @@ check:
 	git diff --exit-code -- $(SCHEMA) $(API)/zz_generated.deepcopy.go $(CRDS) config/rbac/role.yaml config/rbac/system/role.yaml
 	$(GO) run $(KUSTOMIZE) build config/crd >/dev/null
 	$(GO) run $(KUSTOMIZE) build config/webhook >/dev/null
-	$(MAKE) -s render-bundle | python3 ../../scripts/release/validate-bundle.py /dev/stdin
+	$(MAKE) --no-print-directory -s render-bundle | python3 ../../scripts/release/validate-bundle.py /dev/stdin
 	bash tests/image/fixtures_test.sh
 	$(GO) test -tags=e2e ./tests/e2e -run '^TestReconciliationLog$$' -count=1
 	$(MAKE) test-integration

@@ -104,8 +104,8 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=$dns" -addext "subj
   -keyout "$dir/tls.key" -out "$dir/tls.crt" 2>"$dir/openssl.log"
 # The renderer and the tested image must come from the same checkout. No
 # published snapshot or installer is involved in this native build fixture.
-make -s render-bundle >"$dir/rendered.yaml"
-make -s render-bundle >"$dir/second.yaml"
+make --no-print-directory -s render-bundle >"$dir/rendered.yaml"
+make --no-print-directory -s render-bundle >"$dir/second.yaml"
 cmp "$dir/rendered.yaml" "$dir/second.yaml"
 python3 ../../scripts/release/validate-bundle.py "$dir/rendered.yaml"
 export TEST_BUNDLE_FILE="$dir/install.yaml"

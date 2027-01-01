@@ -93,17 +93,20 @@ func TestNativeScale(t *testing.T) {
 				t.Fatal(err)
 			}
 			path := "/apis/" + api.GroupVersion.String() + "/namespaces/" + app.Namespace + "/applications/" + app.Name + "/scale"
-			body := fmt.Sprintf(`{"apiVersion":"autoscaling/v1","kind":"Scale","metadata":{"name":%q,"namespace":%q,"resourceVersion":%q},"spec":%s}`, app.Name, app.Namespace, before.ResourceVersion, tc.spec)
+			// Scale clients can submit status, but it must never replace the
+			// observation stored through the Application status subresource.
+			const suppliedStatus = `"status":{"replicas":99,"selector":"wrong=value"}`
+			body := fmt.Sprintf(`{"apiVersion":"autoscaling/v1","kind":"Scale","metadata":{"name":%q,"namespace":%q,"resourceVersion":%q},"spec":%s,%s}`, app.Name, app.Namespace, before.ResourceVersion, tc.spec, suppliedStatus)
 			req := actors.rest.Put().AbsPath(path).Param("fieldValidation", "Strict").Body([]byte(body))
 			if tc.patch {
-				req = actors.rest.Patch(types.MergePatchType).AbsPath(path).Param("fieldValidation", "Strict").Body([]byte(`{"spec":` + tc.spec + `}`))
+				req = actors.rest.Patch(types.MergePatchType).AbsPath(path).Param("fieldValidation", "Strict").Body([]byte(`{"spec":` + tc.spec + `,` + suppliedStatus + `}`))
 			}
 			_, err := req.DoRaw(ctx)
 			if getErr := actors.writer.Get(ctx, key, &after); getErr != nil {
 				t.Fatal(getErr)
 			}
 			if tc.want < 0 {
-				if err == nil || after.Generation != before.Generation || !reflect.DeepEqual(after.Spec, before.Spec) {
+				if err == nil || after.Generation != before.Generation || !reflect.DeepEqual(after.Spec, before.Spec) || !reflect.DeepEqual(after.Status, before.Status) {
 					t.Fatal("invalid Scale changed stored Application", err)
 				}
 				read(2, 2)

@@ -23,7 +23,7 @@ import tempfile
 
 import yaml
 
-raw = subprocess.check_output(["make", "-s", "render-bundle"])
+raw = subprocess.check_output(["make", "--no-print-directory", "-s", "render-bundle"])
 objects = list(yaml.safe_load_all(raw))
 with tempfile.TemporaryDirectory() as temp:
     manifest = Path(temp) / "install.yaml"
@@ -101,11 +101,20 @@ export inventory='{"items":[]}'
     case "$*" in
       "image inspect -f {{.Id}} $IMAGE") echo "$config_id" ;;
       "exec fixture-control-plane ctr -n k8s.io content get $manifest_digest") cat "$dir/content" ;;
+      "exec fixture-control-plane ctr -n k8s.io content get ${imported_index:-none}") cat "$dir/index" ;;
       *) return 1 ;;
     esac
   }
   IMAGE=paas-engine/operator:dev
   verify_runtime_image "docker.io/library/import@$manifest_digest"
+  # The kind importer can expose the local OCI index rather than its manifest.
+  printf '{"schemaVersion":2,"manifests":[{"digest":"%s","platform":{"os":"linux","architecture":"%s"}}]}' \
+    "$manifest_digest" "$ARCH" >"$dir/index"
+  imported_index=sha256:$(sha256sum "$dir/index" | cut -d' ' -f1)
+  verify_runtime_image "docker.io/library/import@$imported_index"
+  ARCH=amd64
+  reject verify_runtime_image "docker.io/library/import@$imported_index"
+  ARCH=arm64
   reject verify_runtime_image "$index"
   reject verify_runtime_image invalid
   IMAGE="ghcr.io/mirzawho/paas-engine-operator@$index"
