@@ -31,6 +31,10 @@ type workloadInventory struct {
 // before publishing a count, including when the Deployment is absent.
 func (r *ApplicationReconciler) observeWorkload(ctx context.Context, app *api.Application, deployment *appsv1.Deployment) (workloadInventory, error) {
 	inventory := workloadInventory{sets: make(map[types.UID]*appsv1.ReplicaSet)}
+	deploymentName, err := ResourceName(app.Name, "deployment")
+	if err != nil {
+		return inventory, err
+	}
 	if deployment != nil {
 		if err := VerifyOwned(deployment, app); err != nil {
 			return inventory, err
@@ -50,7 +54,10 @@ func (r *ApplicationReconciler) observeWorkload(ctx context.Context, app *api.Ap
 		rs := &sets.Items[i]
 		owner := metav1.GetControllerOf(rs)
 		if deployment == nil || owner == nil || owner.UID != deployment.UID {
-			if rs.Labels[applicationUIDLabel] == string(app.UID) {
+			// A matching parent name can expose an orphan even after the
+			// workload labels were removed. It never proves ownership.
+			if rs.Labels[applicationUIDLabel] == string(app.UID) ||
+				(owner != nil && owner.Kind == "Deployment" && owner.Name == deploymentName) {
 				return inventory, conflict(rs, "ControllerMismatch")
 			}
 			continue

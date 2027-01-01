@@ -14,6 +14,51 @@ reject() {
 verify_tests 'TestOperatorRBACPositive|TestOperatorRBACNegative'
 reject bash -ec 'source tests/image/preflight.sh; verify_tests "TestOperatorRBACPositive|TestMissing"'
 
+# Reject privilege, trust and distribution drift in the generated installation.
+python3 -B - <<'PY'
+import copy
+from pathlib import Path
+import subprocess
+import tempfile
+
+import yaml
+
+raw = subprocess.check_output(["make", "-s", "render-bundle"])
+objects = list(yaml.safe_load_all(raw))
+with tempfile.TemporaryDirectory() as temp:
+    manifest = Path(temp) / "install.yaml"
+    def verify(resources, valid):
+        manifest.write_text(yaml.safe_dump_all(resources))
+        result = subprocess.run(["python3", "../../scripts/release/validate-bundle.py", str(manifest)],
+                                capture_output=True)
+        if (result.returncode == 0) != valid:
+            raise SystemExit("Incorrect bundle validation result")
+
+    verify(objects, True)
+    for kind, changes in [
+        ("Deployment", {"hostNetwork": True}),
+        ("Deployment", {"hostPID": True}),
+        ("Deployment", {"shareProcessNamespace": True}),
+        ("Service", {"type": "LoadBalancer"}),
+        ("ClusterRole", {"aggregationRule": {"clusterRoleSelectors": [{}]}}),
+        ("ServiceAccount", {"imagePullSecrets": [{"name": "unexpected"}]}),
+    ]:
+        modified = copy.deepcopy(objects)
+        obj = next(o for o in modified if o["kind"] == kind)
+        if kind == "Deployment":
+            obj = obj["spec"]["template"]["spec"]
+        elif kind == "Service":
+            obj = obj["spec"]
+        obj.update(changes)
+        verify(modified, False)
+    modified = copy.deepcopy(objects)
+    manager = next(o for o in modified if o["kind"] == "Deployment")
+    manager["spec"]["template"]["spec"]["containers"][0]["envFrom"] = [{"secretRef": {"name": "unexpected"}}]
+    verify(modified, False)
+    verify(objects + [objects[0]], False)
+    verify(objects[1:], False)
+PY
+
 # Record operations and serve synthetic observations without a real client.
 manifest=tests/image/application.yaml
 python3 - "$manifest" <<'PY'
@@ -42,6 +87,40 @@ export TEST_CONTEXT=kind-image-123-1 PAAS_RBAC_E2E_CONTEXT=kind-image-123-1
 export IMAGE=synthetic-operator
 export OPERATOR_IMAGE=$IMAGE PAAS_RBAC_FIXTURE_UID=synthetic-system KUBECONFIG=$work/config
 export inventory='{"items":[]}'
+# Simulate local kind import and registry identities without invoking Docker.
+(
+  dir=$work
+  RUNNER_TEMP=$work
+  ARCH=arm64
+  cluster=fixture
+  config_id=sha256:$(printf 'config' | sha256sum | cut -d' ' -f1)
+  index=sha256:$(printf 'index' | sha256sum | cut -d' ' -f1)
+  printf '{"schemaVersion":2,"config":{"digest":"%s"}}' "$config_id" >"$dir/content"
+  manifest_digest=sha256:$(sha256sum "$dir/content" | cut -d' ' -f1)
+  docker() {
+    case "$*" in
+      "image inspect -f {{.Id}} $IMAGE") echo "$config_id" ;;
+      "exec fixture-control-plane ctr -n k8s.io content get $manifest_digest") cat "$dir/content" ;;
+      *) return 1 ;;
+    esac
+  }
+  IMAGE=paas-engine/operator:dev
+  verify_runtime_image "docker.io/library/import@$manifest_digest"
+  reject verify_runtime_image "$index"
+  reject verify_runtime_image invalid
+  IMAGE="ghcr.io/mirzawho/paas-engine-operator@$index"
+  printf '%s %s %s\n' "$ARCH" "$manifest_digest" "$config_id" >"$RUNNER_TEMP/verified-image"
+  for id in "$index" "$manifest_digest" "$config_id"; do
+    verify_runtime_image "ghcr.io/mirzawho/paas-engine-operator@$id"
+  done
+  reject verify_runtime_image "sha256:$(printf 'other' | sha256sum | cut -d' ' -f1)"
+  ARCH=amd64
+  reject verify_runtime_image "$manifest_digest"
+  ARCH=arm64
+  printf '%s %s %s\n' "$ARCH" "$manifest_digest" "$index" >"$RUNNER_TEMP/verified-image"
+  reject verify_runtime_image "$manifest_digest"
+)
+
 touch "$KUBECONFIG"
 kubectl() {
   [[ $1 == --kubeconfig && $2 == "$KUBECONFIG" && $3 == --context && $4 == "$TEST_CONTEXT" && $5 == -n ]]

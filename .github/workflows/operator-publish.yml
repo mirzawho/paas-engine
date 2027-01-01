@@ -170,7 +170,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(docker version -f '{{.Server.Arch}}')" = "$ARCH"
-          scripts/release/verify-image.sh --image "$IMAGE" --commit "$GIT_COMMIT" --version "$VERSION"
+          scripts/release/verify-image.sh --image "$IMAGE" --commit "$GIT_COMMIT" --version "$VERSION" | tee "$RUNNER_TEMP/verified-image"
       - name: Exercise the published Operator
         working-directory: modules/operator
         run: |

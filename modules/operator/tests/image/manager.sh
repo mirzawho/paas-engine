@@ -158,6 +158,8 @@ verify_manager() {
     .items | select(length == 1) | .[0] |
     select(.metadata.deletionTimestamp == null and .spec.containers[0].image == $image and
       .status.containerStatuses[0].ready == true) | .metadata.name')
+  runtime_id=$(k get pod "$pod" -o json | jq -er '.status.containerStatuses | select(length == 1) | .[0] | select(.ready) | .imageID')
+  verify_runtime_image "$runtime_id"
   k logs "$pod" | jq -Rse --arg sha "$GIT_COMMIT" --arg arch "$ARCH" --arg date "$BUILD_DATE" --arg version "$VERSION" \
     'split("\n") | map(fromjson? | select(type == "object")) | any(.[]; .msg == "starting manager" and .build.gitCommit == $sha and .build.arch == $arch and .build.buildDate == $date and .build.version == $version)'
 }

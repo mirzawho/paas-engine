@@ -15,6 +15,7 @@ import (
 	api "github.com/mirzawho/paas-engine/modules/operator/api/v1alpha1"
 	operator "github.com/mirzawho/paas-engine/modules/operator/internal/controller"
 	appsv1 "k8s.io/api/apps/v1"
+	autoscalingv1 "k8s.io/api/autoscaling/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -264,18 +265,26 @@ func TestReplicaScaling(t *testing.T) {
 	}
 	service := waitService(t, admin, app, 80)
 	rs := metav1.GetControllerOf(readyDeploymentPod(t, admin, first)).UID
-	verifyScale := func(count int32) {
+	checkScale := func(count int32) {
 		t.Helper()
-		d := verifyRunning(t, admin, objects, app, count)
-		currentScale, err := fixtureUser(t, "scaler").Resource(apps).Namespace(app.GetNamespace()).Get(t.Context(), app.GetName(), metav1.GetOptions{}, "scale")
+		current, err := fixtureUser(t, "scaler").Resource(apps).Namespace(app.GetNamespace()).Get(t.Context(), app.GetName(), metav1.GetOptions{}, "scale")
 		if err != nil {
 			t.Fatal(err)
 		}
-		desired, _, _ := unstructured.NestedInt64(currentScale.Object, "spec", "replicas")
-		observed, _, _ := unstructured.NestedInt64(currentScale.Object, "status", "replicas")
-		if currentScale.GetUID() != app.GetUID() || desired != int64(count) || observed != int64(count) {
-			t.Fatal("Scale did not report desired and actual counts", desired, observed)
+		// Scale serializes typed zero with omitempty on both count fields.
+		var scale autoscalingv1.Scale
+		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(current.Object, &scale); err != nil {
+			t.Fatal(err)
 		}
+		if scale.UID != app.GetUID() || scale.Spec.Replicas != count || scale.Status.Replicas != count {
+			t.Fatal("Scale did not report desired and actual counts", scale.Spec.Replicas, scale.Status.Replicas)
+		}
+		t.Logf("Scale desired=%d observed=%d", scale.Spec.Replicas, scale.Status.Replicas)
+	}
+	verifyScale := func(count int32) {
+		t.Helper()
+		d := verifyRunning(t, admin, objects, app, count)
+		checkScale(count)
 		if d.UID != first.UID || !equality.Semantic.DeepEqual(d.Spec.Template, first.Spec.Template) ||
 			!reflect.DeepEqual(d.Spec.Selector, first.Spec.Selector) || metav1.GetControllerOf(readyDeploymentPod(t, admin, d)).UID != rs {
 			t.Fatal("scaling replaced the Deployment, selector, template or ReplicaSet")
@@ -293,6 +302,7 @@ func TestReplicaScaling(t *testing.T) {
 	app = scaleApplication(t, objects, app, 0)
 	waitLifecycle(t, objects, app, "False", "True")
 	verifyDrain(t, admin, app, service)
+	checkScale(0)
 	if held := currentDeployment(t, admin, app); held.UID != first.UID || !equality.Semantic.DeepEqual(held.Spec.Template, first.Spec.Template) || !reflect.DeepEqual(held.Spec.Selector, first.Spec.Selector) {
 		t.Fatal("zero scale replaced the Deployment, selector or template")
 	}

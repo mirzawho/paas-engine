@@ -42,17 +42,26 @@ func matchesTarget(req admission.Request, obj metav1.Object) bool {
 }
 
 func validateScale(req admission.Request) admission.Response {
-	var scale autoscalingv1.Scale
-	if !decodeStrict(req.Object.Raw, &scale) || !matchesTarget(req, &scale) {
-		return admission.Denied("invalid scale request")
-	}
 	// Kubernetes serializes an autoscaling/v1 zero count with omitempty.
 	// The typed object is authoritative, including when the field is absent.
 	var raw struct {
 		Spec map[string]json.RawMessage `json:"spec"`
 	}
-	if err := json.Unmarshal(req.Object.Raw, &raw); err != nil || raw.Spec == nil || string(raw.Spec["replicas"]) == "null" || scale.Spec.Replicas < 0 {
-		return invalid(req, field.ErrorList{field.Invalid(field.NewPath("spec", "replicas"), nil, "nonnegative replica count required")})
+	if err := json.Unmarshal(req.Object.Raw, &raw); err != nil || raw.Spec == nil {
+		return invalid(req, field.ErrorList{field.Invalid(field.NewPath("spec"), nil, "expected a Scale spec")})
+	}
+	if value, present := raw.Spec["replicas"]; present {
+		var count int32
+		if string(value) == "null" || json.Unmarshal(value, &count) != nil || count < 0 {
+			return invalid(req, field.ErrorList{field.Invalid(field.NewPath("spec", "replicas"), nil, "expected a nonnegative int32")})
+		}
+	}
+	var scale autoscalingv1.Scale
+	if !decodeStrict(req.Object.Raw, &scale) {
+		return invalid(req, field.ErrorList{field.Invalid(field.NewPath("spec"), nil, "unknown or invalid Scale field")})
+	}
+	if !matchesTarget(req, &scale) {
+		return admission.Denied("invalid scale request")
 	}
 	return admission.Allowed("")
 }

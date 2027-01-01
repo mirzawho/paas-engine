@@ -79,6 +79,9 @@ func TestNativeScale(t *testing.T) {
 		{"patch zero", `{"replicas":0}`, true, 0},
 		{"patch null", `{"replicas":null}`, true, 0},
 		{"patch negative", `{"replicas":-1}`, true, -1},
+		{"patch fraction", `{"replicas":1.5}`, true, -1},
+		{"patch string", `{"replicas":"2"}`, true, -1},
+		{"patch boolean", `{"replicas":true}`, true, -1},
 		{"patch overflow", `{"replicas":2147483648}`, true, -1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

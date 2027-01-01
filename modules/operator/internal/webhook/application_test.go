@@ -18,14 +18,24 @@ func TestNativeAdmission(t *testing.T) {
 	const scale = `{"apiVersion":"autoscaling/v1","kind":"Scale","metadata":{"name":"web","namespace":"demo","uid":"instance"},"spec":`
 	req.OldObject.Raw = []byte(scale + `{"replicas":1}}`)
 	for _, tc := range []struct {
-		spec string
-		ok   bool
+		spec    string
+		invalid string
 	}{
-		{`{}`, true}, {`{"replicas":0}`, true}, {`{"replicas":3}`, true}, {`{"replicas":-1}`, false}, {`{"replicas":"3"}`, false}, {`{"replicas":null}`, false}, {`{"replicas":2147483648}`, false}, {`{"replicas":3,"image":"hidden"}`, false},
+		{`{}`, ""}, {`{"replicas":0}`, ""}, {`{"replicas":3}`, ""},
+		{`{"replicas":-1}`, "spec.replicas"}, {`{"replicas":"3"}`, "spec.replicas"},
+		{`{"replicas":1.5}`, "spec.replicas"}, {`{"replicas":true}`, "spec.replicas"},
+		{`{"replicas":null}`, "spec.replicas"}, {`{"replicas":2147483648}`, "spec.replicas"},
+		{`{"replicas":3,"image":"hidden"}`, "spec"},
 	} {
 		req.Object.Raw = []byte(scale + tc.spec + `}`)
-		if answer := (Handler{}).Handle(t.Context(), req); answer.Allowed != tc.ok {
+		answer := (Handler{}).Handle(t.Context(), req)
+		if answer.Allowed != (tc.invalid == "") {
 			t.Errorf("scale %s: allowed=%t", tc.spec, answer.Allowed)
+		}
+		if tc.invalid != "" && (answer.Result == nil || answer.Result.Reason != metav1.StatusReasonInvalid ||
+			answer.Result.Details == nil || len(answer.Result.Details.Causes) != 1 ||
+			answer.Result.Details.Causes[0].Field != tc.invalid) {
+			t.Errorf("scale %s: expected invalid field %s", tc.spec, tc.invalid)
 		}
 	}
 	req.Object.Raw = []byte(scale + `{"replicas":3}}`)

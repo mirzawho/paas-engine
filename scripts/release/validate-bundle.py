@@ -36,7 +36,7 @@ def check_schema(crd):
             "Unexpected Application fields")
     replicas = desired["properties"]["replicas"]
     # Preserve null for admission. Only absence defaults to one.
-    require("replicas" not in desired["required"] and replicas["nullable"] is True and
+    require(type(replicas["default"]) is int and "replicas" not in desired["required"] and replicas["nullable"] is True and
             replicas["type"] == "integer" and replicas["format"] == "int32" and
             replicas["default"] == 1 and replicas["minimum"] == 0 and replicas["maximum"] == 2147483647 and
             observed["replicas"]["type"] == "integer" and observed["replicas"]["format"] == "int32" and
@@ -105,18 +105,33 @@ def check_manager(resources):
 
 
 def validate(path):
-    expected = {
-        ("Namespace", NS), ("ServiceAccount", MANAGER),
-        ("CustomResourceDefinition", f"applications.{GROUP}"),
-        ("ClusterRole", MANAGER), ("ClusterRole", MANAGER + "-system"),
-        ("ClusterRoleBinding", MANAGER), ("RoleBinding", MANAGER + "-system"),
-        ("ConfigMap", "paas-engine-admission"), ("Service", WEBHOOK), ("Deployment", MANAGER),
+    sources = [
+        "default/namespace.yaml", "rbac/service_account.yaml", f"crd/bases/{GROUP}_applications.yaml",
+        "rbac/role.yaml", "rbac/system/role.yaml", "rbac/role_binding.yaml", "webhook/service.yaml",
+    ]
+    expected = {}
+    for source in sources:
+        for obj in yaml.safe_load_all((CONFIG / source).read_text()):
+            expected[obj["kind"], obj["metadata"]["name"]] = obj
+    expected["ConfigMap", "paas-engine-admission"] = {
+        "apiVersion": "v1", "kind": "ConfigMap",
+        "metadata": {"name": "paas-engine-admission", "namespace": NS},
+        "data": {"registration.json": (CONFIG / "webhook/registration.json").read_text()},
     }
+    manager = yaml.safe_load((CONFIG / "manager/manager.yaml").read_text())
+    # Kustomize replaces only the manager arguments to enable leader election.
+    manager["spec"]["template"]["spec"]["containers"][0]["args"] = [
+        "--admission-cert-dir=/var/run/paas-engine/admission", "--leader-elect=true",
+        f"--leader-election-namespace={NS}",
+    ]
+    expected["Deployment", MANAGER] = manager
     objects = list(yaml.safe_load_all(path.read_text()))
     resources = {(obj["kind"], obj["metadata"]["name"]): obj for obj in objects}
-    require(len(objects) == len(expected) and resources.keys() == expected,
+    require(len(objects) == len(resources) == 10 and resources.keys() == expected.keys(),
             "Unexpected or duplicate installation resources")
     for (kind, name), obj in resources.items():
+        require(json.dumps(obj, sort_keys=True) == json.dumps(expected[kind, name], sort_keys=True),
+                f"Unexpected content for {kind}/{name}")
         namespace = NS if kind in {"ServiceAccount", "RoleBinding", "Deployment", "Service", "ConfigMap"} else None
         require(obj["metadata"].get("namespace") == namespace, f"Incorrect namespace for {kind}/{name}")
         if kind in {"RoleBinding", "ClusterRoleBinding"}:

@@ -31,6 +31,53 @@ func readyAssessmentInput() assessmentInput {
 	}
 }
 
+func TestMissingDeploymentWithUnlabeledDescendants(t *testing.T) {
+	s := runtime.NewScheme()
+	for _, register := range []func(*runtime.Scheme) error{api.AddToScheme, appsv1.AddToScheme, corev1.AddToScheme} {
+		if err := register(s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, count := range []int32{0, 1} {
+		t.Run(fmt.Sprintf("replicas=%d", count), func(t *testing.T) {
+			app := &api.Application{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "project", UID: "current", Generation: 1},
+				Spec: testWorkloadSpec()}
+			app.Spec.Replicas = &count
+			name, err := ResourceName(app.Name, "deployment")
+			if err != nil {
+				t.Fatal(err)
+			}
+			missing := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: app.Namespace, UID: "old"}}
+			rs := &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{Name: "old-revision", Namespace: app.Namespace, UID: "rs",
+				OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(missing, appsv1.SchemeGroupVersion.WithKind("Deployment"))}}}
+			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "old-pod", Namespace: app.Namespace, UID: "pod",
+				OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(rs, appsv1.SchemeGroupVersion.WithKind("ReplicaSet"))}},
+				Status: corev1.PodStatus{Phase: corev1.PodRunning}}
+			c := fake.NewClientBuilder().WithScheme(s).WithStatusSubresource(&api.Application{}).WithObjects(app, rs, pod).Build()
+			r := ApplicationReconciler{Client: c, Reader: c, Protected: func(context.Context) error { return nil }}
+			key := client.ObjectKeyFromObject(app)
+			_, _ = r.Reconcile(t.Context(), ctrl.Request{NamespacedName: key})
+			var live api.Application
+			if err := c.Get(t.Context(), key, &live); err != nil {
+				t.Fatal(err)
+			}
+			if live.Status.Replicas != nil || apiMeta.IsStatusConditionTrue(live.Status.Conditions, "Stopped") ||
+				!apiMeta.IsStatusConditionFalse(live.Status.Conditions, "Ready") {
+				t.Fatal("unverified inventory was treated as complete", live.Status)
+			}
+			var deployments appsv1.DeploymentList
+			if err := c.List(t.Context(), &deployments); err != nil || len(deployments.Items) != 0 {
+				t.Fatal("workload created over unverified descendants", err)
+			}
+			for _, child := range []client.Object{rs, pod} {
+				if err := c.Get(t.Context(), client.ObjectKeyFromObject(child), child); err != nil || len(child.GetOwnerReferences()) != 1 {
+					t.Fatal("unverified descendant modified", err)
+				}
+			}
+		})
+	}
+}
+
 func TestReadinessRequiresExactWorkload(t *testing.T) {
 	app := &api.Application{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "project", UID: "app-uid"}, Spec: api.ApplicationSpec{
 		Image: "nginx", Resources: api.Resources{Requests: api.Quantities{CPU: "100m", Memory: "64Mi"}, Limits: api.Quantities{CPU: "250m", Memory: "128Mi"}},
