@@ -90,6 +90,8 @@ func TestOwnership(t *testing.T) {
 	ref := metav1.OwnerReference{APIVersion: api.GroupVersion.String(), Kind: "Application", Name: "a", UID: app.UID, Controller: &yes}
 	old := ref
 	old.UID = "old"
+	wrongVersion := ref
+	wrongVersion.APIVersion = api.GroupVersion.Group + "/v2"
 	foreign := ref
 	foreign.Name = "foreign"
 	noncontroller := ref
@@ -99,7 +101,13 @@ func TestOwnership(t *testing.T) {
 		refs     []metav1.OwnerReference
 		valid    bool
 	}{
-		{"valid", "ns", []metav1.OwnerReference{ref}, true}, {"unowned", "ns", nil, false}, {"namespace", "other", []metav1.OwnerReference{ref}, false}, {"old", "ns", []metav1.OwnerReference{old}, false}, {"foreign", "ns", []metav1.OwnerReference{foreign}, false}, {"noncontroller", "ns", []metav1.OwnerReference{noncontroller}, false},
+		{"valid", "ns", []metav1.OwnerReference{ref}, true},
+		{"unowned", "ns", nil, false},
+		{"namespace", "other", []metav1.OwnerReference{ref}, false},
+		{"old", "ns", []metav1.OwnerReference{old}, false},
+		{"foreign", "ns", []metav1.OwnerReference{foreign}, false},
+		{"noncontroller", "ns", []metav1.OwnerReference{noncontroller}, false},
+		{"unserved owner version", "ns", []metav1.OwnerReference{wrongVersion}, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -11,7 +11,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -56,11 +55,6 @@ func conflict(obj client.Object, reason string) error {
 	return &OwnershipConflict{Kind: kind, Namespace: obj.GetNamespace(), Name: obj.GetName(), Reason: reason}
 }
 
-func schemaGroup(version string) (string, error) {
-	gv, err := schema.ParseGroupVersion(version)
-	return gv.Group, err
-}
-
 func VerifyOwned(child client.Object, app *api.Application) error {
 	if app.UID == "" || app.Name == "" || app.Namespace == "" || child.GetNamespace() != app.Namespace {
 		return conflict(child, "NamespaceOrIdentityMismatch")
@@ -69,8 +63,7 @@ func VerifyOwned(child client.Object, app *api.Application) error {
 	if owner == nil {
 		return conflict(child, "ControllerMissing")
 	}
-	gv, err := schemaGroup(owner.APIVersion)
-	if err != nil || gv != api.GroupVersion.Group || owner.Kind != "Application" || owner.Name != app.Name || owner.UID != app.UID {
+	if !isControllerOwner(owner, api.GroupVersion.String(), "Application", app.Name, app.UID) {
 		return conflict(child, "ControllerMismatch")
 	}
 	return nil
