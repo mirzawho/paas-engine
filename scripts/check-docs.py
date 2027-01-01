@@ -71,8 +71,11 @@ def check_examples(directory):
                 raise SystemExit(f"{path}: lifecycle field in example")
             if any("secret" in entry for entry in spec.get("env", [])):
                 raise SystemExit(f"{path}: inline secret field in example")
-            if spec.get("replicas", 1) < 1 or ("probe" in spec and "port" not in spec):
-                raise SystemExit(f"{path}: invalid replica count or probe")
+            replicas = spec.get("replicas", 1)
+            if type(replicas) is not int or not 0 <= replicas <= 2**31 - 1:
+                raise SystemExit(f"{path}: invalid replica count")
+            if "probe" in spec and "port" not in spec:
+                raise SystemExit(f"{path}: probe requires a port")
             resources = spec["resources"]
             if set(resources) != {"requests", "limits"} or any(
                 set(pair) != {"cpu", "memory"} or not all(isinstance(v, str) for v in pair.values())

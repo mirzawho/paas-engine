@@ -33,7 +33,7 @@ The [retention policy](../../yellow-paper.md#retention-and-recovery) bounds stor
 
 ## Lifecycle interaction
 
-The [stop and start contract](../../yellow-paper.md#starting-and-recovery) takes priority over configuration resolution. Check the current control revision before activating any prepared snapshot. A newer stop invalidates an in-flight start. An unavailable source must never prevent stopping. Preserve all referenced revisions, including zero-count ReplicaSets. Defer activation during a stop. At start, recheck current inputs and verify the target template at zero before restoring the requested count.
+The [stop and start contract](../../yellow-paper.md#starting-and-recovery) takes priority over configuration resolution. Recheck the Application UID, generation, positive replica count and current inputs before activating a prepared snapshot. A newer zero request supersedes pending start work. An unavailable source must never prevent stopping. Preserve all referenced revisions, including zero-count ReplicaSets. Defer activation during a stop. At start, recheck current inputs and verify the target template at zero before restoring the requested count.
 
 ## Simplification assessment
 
