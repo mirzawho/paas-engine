@@ -135,10 +135,13 @@ verify_workload() {
 }
 
 patch_configuration() {
-  local change=$1 live patch
+  local change=$1 live uid patch
   live=$(observe get "$app" "$APP_NAME" -o json) || return 1
-  test "$(application_uid <<<"$live")" = "$APP_UID" || return 1
+  uid=$(application_uid <<<"$live") || return 1
+  test "$uid" = "$APP_UID" || return 1
   patch=$(jq -ce --argjson change "$change" '
+    select(.metadata.resourceVersion | strings | length > 0) |
+    select($change.path != "/spec/probe" or (.spec.port == 80 and .spec.probe.startup == null)) |
     [{op:"test",path:"/metadata/uid",value:.metadata.uid},
      {op:"test",path:"/metadata/resourceVersion",value:.metadata.resourceVersion}, $change]' <<<"$live") ||
     return 1
@@ -150,8 +153,6 @@ change_replicas() {
 }
 
 set_readiness() {
-  observe get "$app" "$APP_NAME" -o json | jq -e '.spec.port == 80 and .spec.probe.startup == null' >/dev/null ||
-    return 1
   patch_configuration "$(jq -cn --arg path "$1" '{op:"add",path:"/spec/probe",value:{readiness:{path:$path}}}')"
 }
 

@@ -94,6 +94,45 @@ touch "$KUBECONFIG"
   }
   reject delete_orphan wrong
   test ! -e "$work/requests"
+
+  # A second read would see a different port, startup probe and version.
+  valid='{"kind":"Application","metadata":{"name":"web","namespace":"project-demo",
+    "uid":"instance","resourceVersion":"1"},"spec":{"port":80}}'
+  observation=$valid
+  observe() {
+    if [[ $1 == get ]]; then
+      if [[ -e $work/read ]]; then
+        touch "$work/second-read"
+        jq '.metadata.resourceVersion="2" | .spec.port=81 | .spec.probe.startup.path="/startup"' <<<"$valid"
+        return
+      fi
+      touch "$work/read"
+      test -n "$observation" || return 1
+      echo "$observation"
+    else
+      test "$1" = patch
+      echo "${!#}" >"$work/patch"
+    fi
+  }
+  set_readiness /missing
+  jq -e '. == [
+    {op:"test",path:"/metadata/uid",value:"instance"},
+    {op:"test",path:"/metadata/resourceVersion",value:"1"},
+    {op:"add",path:"/spec/probe",value:{readiness:{path:"/missing"}}}
+  ]' "$work/patch" >/dev/null
+  rm "$work/patch"
+  for invalid in 'del(.metadata.uid)' '.metadata.uid="foreign"' 'del(.metadata.resourceVersion)' \
+      '.spec.port=81' '.spec.probe.startup.path="/startup"'; do
+    rm "$work/read"
+    observation=$(jq "$invalid" <<<"$valid")
+    reject set_readiness /
+    test ! -e "$work/patch"
+  done
+  rm "$work/read"
+  observation=
+  reject set_readiness /
+  test ! -e "$work/patch"
+  test ! -e "$work/second-read"
 )
 
 kubectl() {
